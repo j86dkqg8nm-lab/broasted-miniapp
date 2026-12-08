@@ -375,10 +375,12 @@ export default {
 
     const items = [];
     let total = 0;
+    const sharedMenu = await env.PHONE_BOOK.get("shared:menu", "json");
+    const menuCatalog = Object.fromEntries((sharedMenu?.products || []).map(p => [String(p.id), { name: String(p.n || ""), price: Number(p.p) || 0 }]));
     for (const row of body.items) {
       const id = String(row.id);
       const qty = Number(row.qty);
-      const product = CATALOG[id];
+      const product = menuCatalog[id] || CATALOG[id];
       if (!product || !Number.isInteger(qty) || qty < 1 || qty > 20) {
         return json({ ok: false, error: "В заказе обнаружена некорректная позиция" }, 400, allowedOrigin);
       }
