@@ -491,13 +491,23 @@ function playBell(){if(!alarmContext||alarmContext.state!=="running")return;cons
 function syncOrderAlarm(){const pending=serverOrders.some(order=>order.status==="pending");if(pending&&alarmEnabled){if(!alarmTimer){playBell();alarmTimer=setInterval(playBell,1500);}}else if(!pending){if(alarmTimer){clearInterval(alarmTimer);alarmTimer=null;}if(alarmContext){alarmContext.close().catch(()=>{});alarmContext=null;}alarmEnabled=false;}}
 async function enableOrderAlarm(){try{const AudioContextClass=window.AudioContext||window.webkitAudioContext;if(!AudioContextClass){showToast("Звук недоступен","Браузер не поддерживает аудио.");return;}if(!alarmContext)alarmContext=new AudioContextClass();if(alarmContext.state==="suspended")await alarmContext.resume();alarmEnabled=true;syncOrderAlarm();if(!serverOrders.some(order=>order.status==="pending"))showToast("Сигнал включён","Звук сработает при новом заказе.");}catch(e){showToast("Не удалось включить звук","Проверь настройки звука устройства.");}}
 function safeText(value){return String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));}
+function orderStatusLabel(status){
+ const labels={pending:"Новый",accepted:"Принят",preparing:"Готовится",ready:"Готов",completed:"Выдан",cancelled:"Отменён"};
+ return labels[status]||"Неизвестный статус";
+}
+function orderNextAction(status){
+ const actions={pending:["accepted","Принять заказ"],accepted:["preparing","Начать готовить"],preparing:["ready","Отметить готовым"],ready:["completed","Заказ выдан"]};
+ return actions[status]||null;
+}
 function renderAdmin(){
  const target=document.getElementById("adminOrders");
  if(!serverOrders.length){target.innerHTML='<p class="muted">Пока нет заказов. Новые заказы появятся здесь автоматически.</p>';return;}
  target.innerHTML=serverOrders.map(order=>{
   const lines=(order.items||[]).map(item=>'<div class="row"><span>'+safeText(item.name)+' × '+Number(item.qty||0)+'</span><b>'+money(Number(item.price||0)*Number(item.qty||0))+'</b></div>').join("");
-  const accepted=order.status==="accepted";
-  return '<article class="admin-order" id="order-card-'+safeText(order.orderId)+'"><h3>'+safeText(order.orderId)+' · <span class="status">'+(accepted?"Принят":"Новый")+'</span></h3><div class="muted">'+safeText(new Date(order.createdAt).toLocaleString("ru-RU"))+' · Самовывоз</div>'+lines+'<div class="row"><b>Итого</b><b>'+money(order.total)+'</b></div><div class="muted">Клиент: '+safeText(order.customer)+' · '+safeText(order.phone)+'</div>'+(order.comment?'<div class="muted">Комментарий: '+safeText(order.comment)+'</div>':'')+'<div class="admin-actions"><button data-accept-order="'+safeText(order.orderId)+'" '+(accepted?"disabled":"")+'>'+(accepted?"Заказ принят":"Принять заказ")+'</button></div></article>';
+  const action=orderNextAction(order.status);
+  const controls=action?'<button data-order-status="'+safeText(order.orderId)+'" data-next-status="'+action[0]+'">'+action[1]+'</button>':"";
+  const cancelButton=!["completed","cancelled"].includes(order.status)?'<button data-cancel-order="'+safeText(order.orderId)+'">Отменить</button>':"";
+  return '<article class="admin-order" id="order-card-'+safeText(order.orderId)+'"><h3>'+safeText(order.orderId)+' · <span class="status">'+orderStatusLabel(order.status)+'</span></h3><div class="muted">'+safeText(new Date(order.createdAt).toLocaleString("ru-RU"))+' · Самовывоз</div>'+lines+'<div class="row"><b>Итого</b><b>'+money(order.total)+'</b></div><div class="muted">Клиент: '+safeText(order.customer)+' · '+safeText(order.phone)+'</div>'+(order.comment?'<div class="muted">Комментарий: '+safeText(order.comment)+'</div>':'')+'<div class="admin-actions">'+controls+cancelButton+'</div></article>';
  }).join("");
 }
 document.querySelectorAll("[data-work-mode]").forEach(button=>button.onclick=()=>{workMode=button.dataset.workMode;try{localStorage.setItem(WORK_MODE_KEY,workMode);}catch{}updateWorkStatus();renderMenu();showToast("Режим работы изменён",workMode==="auto"?"Работаем по расписанию 11:30–22:30":workMode==="open"?"Приём заказов открыт вручную":"Приём заказов закрыт вручную");});
@@ -519,16 +529,20 @@ document.getElementById("enableAlarm").onclick=enableOrderAlarm;
 document.getElementById("stockManager").addEventListener("click",event=>{const button=event.target.closest("[data-save-stock]");if(!button)return;const id=button.dataset.saveStock,input=document.querySelector('[data-stock-value="'+id+'"]'),raw=input?.value.trim(),product=products.find(p=>String(p.id)===id);if(!product)return;if(raw===""){delete productStocks[id];}else{const value=Number(raw);if(!Number.isInteger(value)||value<0){alert("Укажи целое неотрицательное количество.");return;}productStocks[id]=value;if((cart[id]||0)>value){cart[id]=value;if(!cart[id])delete cart[id];updateCart();}}saveStocks();renderStockManager();renderMenu();showToast("Остаток обновлён",product.n+": "+(raw===""?"без ограничения":raw+" шт."));});
 document.getElementById("stopManager").addEventListener("click",event=>{const apply=event.target.closest("[data-stop-product]");if(!apply)return;const id=apply.dataset.stopProduct,select=document.querySelector('[data-stop-duration="'+id+'"]'),duration=select?.value;if(duration==="remove"){delete stoppedProducts[id];showToast("Стоп-лист обновлён","Позиция снова доступна в меню.");}else{const ms=Number(duration);stoppedProducts[id]={until:ms===0?null:Date.now()+ms};showToast("Позиция скрыта",products.find(x=>x.id===Number(id)).n+" добавлена в стоп-лист.");}saveStopList();renderStopManager();renderMenu();});
 document.getElementById("adminOrders").addEventListener("click",async event=>{
- const button=event.target.closest("[data-accept-order]");
+ const button=event.target.closest("[data-order-status],[data-cancel-order]");
  if(!button)return;
- const orderId=button.dataset.acceptOrder;
- button.disabled=true;button.textContent="Принимаем…";
+ const orderId=button.dataset.orderStatus||button.dataset.cancelOrder;
+ const nextStatus=button.dataset.nextStatus||(button.dataset.cancelOrder?"cancelled":"");
+ if(!nextStatus)return;
+ if(nextStatus==="cancelled"&&!confirm("Отменить заказ "+orderId+"?"))return;
+ const originalText=button.textContent;
+ button.disabled=true;button.textContent="Сохраняем…";
  try{
-  const result=await adminApi("/api/admin/accept",{orderId});
-  if(!result.ok)throw new Error(result.error||"Сервер не подтвердил заказ.");
+  const result=await adminApi("/api/admin/status",{orderId,status:nextStatus});
+  if(!result.ok)throw new Error(result.error||"Сервер не сохранил статус.");
   await syncServerOrderStatuses();
-  showToast("Заказ принят",orderId+" сохранён в системе.");
- }catch(error){button.disabled=false;button.textContent="Принять заказ";alert(error.message||"Не удалось принять заказ.");}
+  showToast("Статус обновлён",orderId+" · "+orderStatusLabel(result.order.status));
+ }catch(error){button.disabled=false;button.textContent=originalText;alert(error.message||"Не удалось изменить статус заказа.");}
 });
 
 (async()=>{await loadSharedMenu();await initAdminAccess();if(!sharedMenuExists&&currentAdminAccess?.owner)await persistSharedMenu();renderMenu();renderProductManager();renderCategoryManager();updateCart();updateAdminBadge();updateWorkStatus();renderStockManager();openLinkedServerOrder();syncServerOrderStatuses();})();setInterval(()=>{refreshExpiredStops();updateWorkStatus();syncServerOrderStatuses();},15000);document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshExpiredStops();syncServerOrderStatuses();}});
