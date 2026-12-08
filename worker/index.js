@@ -123,6 +123,16 @@ async function handleAdminApi(request, env, pathname) {
   if (!user?.id || String(user.id) !== String(env.ADMIN_CHAT_ID)) {
     return { status: 403, data: { ok: false, error: "Доступ разрешён только администратору ресторана" } };
   }
+  if (pathname === "/api/admin/orders") {
+    const listed = await env.PHONE_BOOK.list({ prefix: "order:", limit: 1000 });
+    const orders = [];
+    for (const entry of listed.keys || []) {
+      const order = await env.PHONE_BOOK.get(entry.name, "json");
+      if (order) orders.push(order);
+    }
+    orders.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+    return { status: 200, data: { ok: true, orders } };
+  }
   const orderId = String(body.orderId || "").trim();
   if (!/^BR-[A-Za-z0-9-]{4,24}$/.test(orderId)) {
     return { status: 400, data: { ok: false, error: "Некорректный номер заказа" } };
@@ -229,7 +239,7 @@ export default {
       return json({ ok: true, service: "BROASTED API", phoneVerification: Boolean(env.PHONE_BOOK) }, 200, allowedOrigin);
     }
 
-    if ((url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept") && request.method === "POST") {
+    if ((url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/orders") && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.ADMIN_CHAT_ID || !env.PHONE_BOOK) {
         return json({ ok: false, error: "Админ-сервис ещё не настроен" }, 503, allowedOrigin);
       }
