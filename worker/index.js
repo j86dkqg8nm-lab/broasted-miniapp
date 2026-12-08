@@ -75,46 +75,60 @@ async function telegramCall(env, method, payload) {
 }
 
 
-const COMPLETED_ORDER_RETENTION_MS = 5 * 24 * 60 * 60 * 1000;
-const CANCELLED_ORDER_RETENTION_MS = 3 * 24 * 60 * 60 * 1000;
+const ORDER_RETENTION_MS = 3 * 24 * 60 * 60 * 1000;
+const CUSTOMER_PHONE_VERIFICATION_TTL_SECONDS = 10 * 60;
 const TEMPORARY_DATA_RETENTION_SECONDS = 3 * 24 * 60 * 60;
 const ORDER_CLEANUP_BATCH_SIZE = 100;
 
 function orderExpiryTime(order) {
-  if (!order || !["completed", "cancelled"].includes(order.status)) return null;
-  const isCompleted = order.status === "completed";
-  const terminalAt = isCompleted
-    ? (order.completedAt || order.statusUpdatedAt || order.createdAt)
-    : (order.cancelledAt || order.statusUpdatedAt || order.createdAt);
-  const timestamp = Date.parse(terminalAt || "");
-  const retention = isCompleted ? COMPLETED_ORDER_RETENTION_MS : CANCELLED_ORDER_RETENTION_MS;
-  return Number.isFinite(timestamp) ? timestamp + retention : Date.now() + retention;
+  if (!order) return null;
+  const timestamp = Date.parse(order.createdAt || "");
+  return Number.isFinite(timestamp) ? timestamp + ORDER_RETENTION_MS : null;
 }
 
 async function saveOrder(env, order) {
   const key = "order:" + order.orderId;
   const expiresAt = orderExpiryTime(order);
   if (expiresAt !== null) {
-    const remainingSeconds = Math.ceil((expiresAt - Date.now()) / 1000);
-    if (remainingSeconds <= 0) {
+    if (expiresAt <= Date.now()) {
       await env.PHONE_BOOK.delete(key);
       return false;
     }
-    await env.PHONE_BOOK.put(key, JSON.stringify(order), { expirationTtl: Math.max(60, remainingSeconds) });
+    await env.PHONE_BOOK.put(key, JSON.stringify(order), { expiration: Math.ceil(expiresAt / 1000) });
     return true;
   }
   await env.PHONE_BOOK.put(key, JSON.stringify(order));
   return true;
 }
 
+async function cleanupLegacyCustomerPhoneRecords(env) {
+  if (await env.PHONE_BOOK.get("telegram:cleanup:v1:done")) return;
+  let cursor = await env.PHONE_BOOK.get("telegram:cleanup:v1:cursor");
+  const page = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 500, ...(cursor ? { cursor } : {}) });
+  for (const entry of page.keys || []) {
+    const userId = entry.name.slice("telegram:".length);
+    const record = await env.PHONE_BOOK.get(entry.name, "json");
+    const digits = normalizeAdminPhone(record?.phone);
+    const isOwner = userId && userId === String(env.ADMIN_CHAT_ID || "");
+    const isAllowedAdmin = digits && await env.PHONE_BOOK.get("admin-phone:" + digits, "json");
+    if (!isOwner && !isAllowedAdmin) await env.PHONE_BOOK.delete(entry.name);
+  }
+  if (page.list_complete || !page.cursor) {
+    await env.PHONE_BOOK.put("telegram:cleanup:v1:done", "1");
+    await env.PHONE_BOOK.delete("telegram:cleanup:v1:cursor");
+  } else {
+    await env.PHONE_BOOK.put("telegram:cleanup:v1:cursor", page.cursor, { expirationTtl: TEMPORARY_DATA_RETENTION_SECONDS });
+  }
+}
+
 async function cleanupOldOrders(env, now) {
-  if (await env.PHONE_BOOK.get("orders:cleanup:v2:done")) return { scanned: 0, deleted: 0, complete: true };
+  if (await env.PHONE_BOOK.get("orders:cleanup:v3:done")) return { scanned: 0, deleted: 0, complete: true };
   const ids = await env.PHONE_BOOK.get("orders:index", "json");
   if (!Array.isArray(ids) || !ids.length) {
-    await env.PHONE_BOOK.put("orders:cleanup:v2:done", "1");
+    await env.PHONE_BOOK.put("orders:cleanup:v3:done", "1");
     return { scanned: 0, deleted: 0, complete: true };
   }
-  const savedCursor = Number(await env.PHONE_BOOK.get("orders:cleanup:v2:cursor")) || 0;
+  const savedCursor = Number(await env.PHONE_BOOK.get("orders:cleanup:v3:cursor")) || 0;
   const start = savedCursor >= ids.length ? 0 : savedCursor;
   const batch = ids.slice(start, start + ORDER_CLEANUP_BATCH_SIZE);
   let deleted = 0;
@@ -134,10 +148,10 @@ async function cleanupOldOrders(env, now) {
   }
   const complete = start + batch.length >= ids.length;
   if (complete) {
-    await env.PHONE_BOOK.put("orders:cleanup:v2:done", "1");
-    await env.PHONE_BOOK.delete("orders:cleanup:v2:cursor");
+    await env.PHONE_BOOK.put("orders:cleanup:v3:done", "1");
+    await env.PHONE_BOOK.delete("orders:cleanup:v3:cursor");
   } else {
-    await env.PHONE_BOOK.put("orders:cleanup:v2:cursor", String(start + batch.length), { expirationTtl: TEMPORARY_DATA_RETENTION_SECONDS });
+    await env.PHONE_BOOK.put("orders:cleanup:v3:cursor", String(start + batch.length), { expirationTtl: TEMPORARY_DATA_RETENTION_SECONDS });
   }
   return { scanned: batch.length, deleted, complete };
 }
@@ -463,11 +477,21 @@ async function handleTelegramWebhook(request, env) {
   }
 
   const phone = String(contact.phone_number).trim().slice(0, 40);
-  await env.PHONE_BOOK.put("telegram:" + sender.id, JSON.stringify({
+  const digits = normalizeAdminPhone(phone);
+  const isAdminPhone = String(sender.id) === String(env.ADMIN_CHAT_ID) ||
+    Boolean(await env.PHONE_BOOK.get("admin-phone:" + digits));
+  const contactRecord = {
     telegramId: String(sender.id),
     phone,
     verifiedAt: new Date().toISOString()
-  }));
+  };
+  if (isAdminPhone) {
+    await env.PHONE_BOOK.put("telegram:" + sender.id, JSON.stringify(contactRecord));
+  } else {
+    await env.PHONE_BOOK.put("telegram:" + sender.id, JSON.stringify(contactRecord), {
+      expirationTtl: CUSTOMER_PHONE_VERIFICATION_TTL_SECONDS
+    });
+  }
   await telegramCall(env, "sendMessage", {
     chat_id: sender.id,
     text: "✅ Номер подтверждён. Вернитесь в мини-приложение BROASTED — регистрация продолжится автоматически.",
@@ -879,6 +903,7 @@ export default {
     if (!env.PHONE_BOOK || !env.BOT_TOKEN) return;
     const now = Date.now();
     await cleanupOldOrders(env, now).catch(() => {});
+    await cleanupLegacyCustomerPhoneRecords(env).catch(() => {});
     let orderIds = await env.PHONE_BOOK.get("orders:index", "json");
     if (!Array.isArray(orderIds) || !orderIds.length) return;
     for (const orderIdFromIndex of orderIds.slice(-1000)) {
