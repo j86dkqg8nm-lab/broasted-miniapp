@@ -98,7 +98,8 @@ document.getElementById("adminOrders").addEventListener("click",event=>{
  const del=event.target.closest("[data-delete]");if(del){demoOrders=demoOrders.filter(x=>x.id!==del.dataset.delete);saveDemoOrders();renderAdmin();syncOrderAlarm();}
 });
 placeOrder.onclick=()=>{
- if(!isRestaurantOpen()){alert("Сейчас ресторан закрыт. Приём заказов — ежедневно с 11:30 до 22:30 по московскому времени.");return;}\n if(!Object.values(cart).some(x=>x>0)){alert("Добавьте блюда в корзину");return;}
+ if(!isRestaurantOpen()){alert("Сейчас ресторан закрыт. Приём заказов — ежедневно с 11:30 до 22:30 по московскому времени.");return;}
+ if(!Object.values(cart).some(x=>x>0)){alert("Добавьте блюда в корзину");return;}
  if(!customer.value.trim()||!phone.value.trim()||(mode==="delivery"&&!address.value.trim())){alert("Заполните имя, телефон и адрес доставки");return;}
  const items=Object.entries(cart).filter(([id,qty])=>qty>0).map(([id,qty])=>{const product=products.find(x=>x.id===Number(id));return {id:Number(id),name:product.n,price:product.p,qty};});
  const total=items.reduce((sum,item)=>sum+item.price*item.qty,0);
