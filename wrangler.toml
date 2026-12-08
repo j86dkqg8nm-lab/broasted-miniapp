@@ -5,6 +5,7 @@ workers_dev = true
 
 [vars]
 ALLOWED_ORIGIN = "https://j86dkqg8nm-lab.github.io"
+MINI_APP_URL = "https://j86dkqg8nm-lab.github.io/broasted-miniapp/"
 
 [[kv_namespaces]]
 binding = "PHONE_BOOK"
