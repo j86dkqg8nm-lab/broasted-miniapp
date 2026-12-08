@@ -12,3 +12,6 @@ id = "6a2d81bdf2bd426daf64616c9d1c987b"
 
 # BOT_TOKEN, WEBHOOK_SECRET, and ADMIN_CHAT_ID are managed as
 # Cloudflare secrets and must not be stored in this repository.
+
+[triggers]
+crons = ["* * * * *"]
