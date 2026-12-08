@@ -475,6 +475,31 @@ async function handleTelegramWebhook(request, env) {
   const sender = message?.from;
   if (!message || !sender?.id || message.chat?.type !== "private") return new Response("OK");
 
+  const messageText = String(message.text || "").trim();
+  if (!contact && /^\\/start(?:@\\w+)?(?:\\s+\\S+)?$/i.test(messageText)) {
+    const saved = await env.PHONE_BOOK.get("telegram:" + sender.id, "json");
+    if (saved?.phone) {
+      await telegramCall(env, "sendMessage", {
+        chat_id: sender.id,
+        text: "Вы уже подтвердили номер телефона. Откройте BROASTED, чтобы продолжить.",
+        reply_markup: {
+          inline_keyboard: [[{ text: "🍗 Открыть BROASTED", web_app: { url: env.MINI_APP_URL } }]]
+        }
+      });
+    } else {
+      await telegramCall(env, "sendMessage", {
+        chat_id: sender.id,
+        text: "Добро пожаловать в BROASTED! Для регистрации подтвердите свой номер телефона кнопкой ниже.",
+        reply_markup: {
+          keyboard: [[{ text: "📱 Поделиться моим номером", request_contact: true }]],
+          resize_keyboard: true,
+          one_time_keyboard: true
+        }
+      });
+    }
+    return new Response("OK");
+  }
+
   if (!contact) return new Response("OK");
 
   // Accept only the sender's own Telegram contact, never a contact forwarded from another person.
@@ -504,8 +529,10 @@ async function handleTelegramWebhook(request, env) {
   }
   await telegramCall(env, "sendMessage", {
     chat_id: sender.id,
-    text: "✅ Номер подтверждён. Вернитесь в мини-приложение BROASTED — регистрация продолжится автоматически.",
-    reply_markup: { remove_keyboard: true }
+    text: "✅ Номер подтверждён! Теперь можно открыть BROASTED и завершить регистрацию.",
+    reply_markup: {
+      inline_keyboard: [[{ text: "🍗 Открыть BROASTED", web_app: { url: env.MINI_APP_URL } }]]
+    }
   }).catch(() => {});
   return new Response("OK");
 }
