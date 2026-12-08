@@ -228,8 +228,16 @@ async function handleTelegramWebhook(request, env) {
     const callbackUserId = String(callback.from?.id || "");
     const match = /^accept:(BR-[A-Za-z0-9-]{4,24})$/.exec(String(callback.data || ""));
     const access = await getAdminAccess({ id: callbackUserId }, env);
-    if (!callbackChatId || callbackChatId !== callbackUserId || !access.allowed || !match) {
-      await telegramCall(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Нет доступа к этому действию." }).catch(() => {});
+    // The configured admin chat is trusted (it may be a private chat or a staff group).
+    // Other private chats require the clicking Telegram user to have verified admin access.
+    const isConfiguredAdminChat = callbackChatId && callbackChatId === String(env.ADMIN_CHAT_ID || "");
+    const isVerifiedAdminPrivateChat = callbackChatId && callbackChatId === callbackUserId && access.allowed;
+    if (!match || (!isConfiguredAdminChat && !isVerifiedAdminPrivateChat)) {
+      await telegramCall(env, "answerCallbackQuery", {
+        callback_query_id: callback.id,
+        text: "Нет доступа к принятию этого заказа.",
+        show_alert: true
+      }).catch(() => {});
       return new Response("OK");
     }
     const result = await markOrderAccepted(env, match[1], callbackChatId, callback.message.message_id);
