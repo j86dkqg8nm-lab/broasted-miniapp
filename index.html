@@ -443,37 +443,30 @@ function setLocationButtonBusy(busy){const button=document.getElementById("locat
 function applyUserLocation(lat,lon){if(!Number.isFinite(lat)||!Number.isFinite(lon))throw new Error("Геолокация вернула некорректные координаты");deliveryMap.setView([lat,lon],18,{animate:true});setTimeout(()=>{deliveryMap.invalidateSize();updateMapHint();},120);showToast("Местоположение найдено","Карта перемещена к вашей геолокации.");}
 function moveMapToUser(){
  setLocationButtonBusy(true);
- let finished=false;
- const finish=()=>{if(finished)return;finished=true;setLocationButtonBusy(false);};
- const success=(lat,lon)=>{if(finished)return;try{applyUserLocation(Number(lat),Number(lon));finish();}catch(e){finish();showToast("Ошибка геолокации","Не удалось использовать полученные координаты.");}};
- const telegramFallback=()=>{
-  const manager=window.Telegram&&window.Telegram.WebApp&&window.Telegram.WebApp.LocationManager;
-  if(!manager||typeof manager.init!=="function"||typeof manager.getLocation!=="function"){finish();showToast("Геолокация недоступна","Разреши доступ к местоположению в настройках iPhone и Telegram.");return;}
-  try{
-   manager.init(()=>{
-    if(finished)return;
-    try{manager.getLocation(location=>{
-     if(location&&Number.isFinite(Number(location.latitude))&&Number.isFinite(Number(location.longitude)))success(location.latitude,location.longitude);
-     else{finish();showToast("Нет доступа к геолокации","Проверь разрешение на местоположение для этого бота в Telegram.");}
-    });}catch(e){finish();showToast("Геолокация недоступна","Проверь разрешения Telegram и iPhone.");}
-   });
-  }catch(e){finish();showToast("Геолокация недоступна","Проверь разрешения Telegram и iPhone.");}
- };
- const fallbackTimer=setTimeout(()=>{if(!finished)telegramFallback();},11000);
- if(!navigator.geolocation){clearTimeout(fallbackTimer);telegramFallback();return;}
+ const finish=()=>setLocationButtonBusy(false);
+ const fail=()=>{finish();showToast("Не удалось определить геолокацию","Проверь разрешение на геолокацию для Telegram или выбери точку вручную.");};
  try{
+  const tg=window.Telegram&&window.Telegram.WebApp;
+  const manager=tg&&tg.LocationManager;
+  if(manager&&typeof manager.init==="function"&&typeof manager.getLocation==="function"){
+   manager.init(()=>{
+    manager.getLocation(location=>{
+     if(location&&Number.isFinite(Number(location.latitude))&&Number.isFinite(Number(location.longitude))){try{applyUserLocation(Number(location.latitude),Number(location.longitude));finish();}catch(e){fail();}}
+     else fail();
+    });
+   });
+   setTimeout(()=>{if(document.getElementById("locateDeliveryMap")?.disabled)fail();},12000);
+   return;
+  }
+  if(!navigator.geolocation){fail();return;}
   navigator.geolocation.getCurrentPosition(position=>{
-   clearTimeout(fallbackTimer);
-   success(position.coords.latitude,position.coords.longitude);
-  },()=>{
-   clearTimeout(fallbackTimer);
-   telegramFallback();
-  },{enableHighAccuracy:true,timeout:10000,maximumAge:0});
- }catch(e){clearTimeout(fallbackTimer);telegramFallback();}
+   try{applyUserLocation(position.coords.latitude,position.coords.longitude);finish();}catch(e){fail();}
+  },fail,{enableHighAccuracy:false,timeout:10000,maximumAge:120000});
+ }catch(error){fail();}
 }
 function openDeliveryMap(){
  const overlay=document.getElementById("deliveryMapOverlay");overlay.classList.add("open");
- try{ensureDeliveryMap();const center=selectedDeliveryPoint||DELIVERY_MAP_DEFAULT;deliveryMap.setView([center.lat,center.lon],selectedDeliveryPoint?18:15);setTimeout(()=>{deliveryMap.invalidateSize();updateMapHint();},180);}
+ try{ensureDeliveryMap();const center=selectedDeliveryPoint||DELIVERY_MAP_DEFAULT;deliveryMap.setView([center.lat,center.lon],selectedDeliveryPoint?18:15);setTimeout(()=>{deliveryMap.invalidateSize();updateMapHint();if(!selectedDeliveryPoint)moveMapToUser();},180);}
  catch(error){overlay.classList.remove("open");alert(error.message||"Не удалось открыть карту.");}
 }
 async function confirmMapDeliveryPoint(){
@@ -481,26 +474,20 @@ async function confirmMapDeliveryPoint(){
  button.disabled=true;button.textContent="Определяем адрес…";
  const fetchWithTimeout=async(url,ms)=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),ms);try{return await fetch(url,{signal:controller.signal,headers:{"Accept":"application/json"}});}finally{clearTimeout(timer);}};
  try{
-  let street="",house="";
+  let properties=null;
   try{
-   const response=await fetchWithTimeout("https://photon.komoot.io/reverse?lon="+encodeURIComponent(point.lon)+"&lat="+encodeURIComponent(point.lat)+"&lang=default",4500);
-   if(response.ok){const data=await response.json(),p=data.features?.[0]?.properties||{};street=p.street||p.name||"";house=p.housenumber||"";}
-  }catch(e){}
-  if(!street){
-   try{
-    const url="https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat="+encodeURIComponent(point.lat)+"&lon="+encodeURIComponent(point.lon);
-    const response=await fetchWithTimeout(url,5500);
-    if(response.ok){const data=await response.json(),a=data.address||{};street=a.road||a.pedestrian||a.residential||a.footway||a.path||a.neighbourhood||"";house=a.house_number||"";}
-   }catch(e){}
-  }
+   const response=await fetchWithTimeout("https://photon.komoot.io/reverse?lon="+encodeURIComponent(point.lon)+"&lat="+encodeURIComponent(point.lat)+"&lang=default",6500);
+   if(response.ok){const data=await response.json();properties=data.features?.[0]?.properties||null;}
+  }catch(e){/* use coordinates if the reverse-geocoding service is unavailable */}
+  let street=properties&&(properties.street||properties.name),house=properties&&properties.housenumber;
   selectedDeliveryPoint={lat:point.lat,lon:point.lon};
   if(street){selectedStreet=street;selectedHouse=house||"На карте";streetInput.value=street;houseInput.value=selectedHouse;}
   else{selectedStreet=streetInput.value.trim()||"Точка на карте";selectedHouse=houseInput.value.trim()||"На карте";if(!streetInput.value.trim())streetInput.value=selectedStreet;if(!houseInput.value.trim())houseInput.value=selectedHouse;}
   saveDeliveryAddress();
   const status=document.getElementById("mapAddressStatus");
-  if(status)status.textContent=street?"📍 "+street+(house?", дом "+house:"")+" · Координаты сохранены":"📍 Координаты сохранены, но адрес не найден. Укажи улицу и дом вручную.";
+  if(status)status.textContent=street?"📍 "+street+(house?", дом "+house:"")+" · Координаты сохранены":"📍 Точка сохранена по координатам. Если адрес не подставился, укажи улицу и дом вручную.";
   document.getElementById("deliveryMapOverlay").classList.remove("open");
-  showToast(street?"Адрес определён":"Точка сохранена",street?(street+(house?", дом "+house:"")):"Координаты точки сохранены; адрес не удалось распознать.");
+  showToast(street?"Адрес выбран":"Точка сохранена",street?(street+(house?", дом "+house:"")):"Не удалось распознать адрес, но координаты точки сохранены.");
  }catch(error){showToast("Не удалось сохранить точку","Попробуй ещё раз.");}
  finally{button.disabled=false;button.textContent="Подтвердить адрес";}
 }
