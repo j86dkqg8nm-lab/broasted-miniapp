@@ -116,12 +116,45 @@ async function markOrderAccepted(env, orderId, chatId, messageId) {
   return { ok: true, order };
 }
 
+function normalizeAdminPhone(value) { return String(value || "").replace(/\\D/g, "").slice(0, 15); }
+
+async function getAdminAccess(user, env) {
+  if (!user?.id) return { allowed: false, owner: false, phone: null };
+  if (String(user.id) === String(env.ADMIN_CHAT_ID)) return { allowed: true, owner: true, phone: null };
+  const verified = await env.PHONE_BOOK.get("telegram:" + user.id, "json");
+  const digits = normalizeAdminPhone(verified?.phone);
+  if (!digits) return { allowed: false, owner: false, phone: null };
+  const record = await env.PHONE_BOOK.get("admin-phone:" + digits, "json");
+  return { allowed: Boolean(record), owner: false, phone: verified.phone || null };
+}
+
 async function handleAdminApi(request, env, pathname) {
   let body;
   try { body = await request.json(); } catch { return { status: 400, data: { ok: false, error: "Некорректный запрос" } }; }
   const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
-  if (!user?.id || String(user.id) !== String(env.ADMIN_CHAT_ID)) {
-    return { status: 403, data: { ok: false, error: "Доступ разрешён только администратору ресторана" } };
+  const access = await getAdminAccess(user, env);
+  if (!access.allowed) return { status: 403, data: { ok: false, error: "Доступ к админ-панели не предоставлен. Номер телефона должен быть подтверждён в Telegram." } };
+  if (pathname === "/api/admin/access") {
+    return { status: 200, data: { ok: true, allowed: true, owner: access.owner, phone: access.phone } };
+  }
+  if (pathname === "/api/admin/contacts") {
+    if (!access.owner) return { status: 403, data: { ok: false, error: "Управлять доступом может только владелец." } };
+    if (body.action === "add") {
+      const digits = normalizeAdminPhone(body.phone);
+      if (digits.length < 10 || digits.length > 15) return { status: 400, data: { ok: false, error: "Введите корректный номер телефона с кодом страны." } };
+      await env.PHONE_BOOK.put("admin-phone:" + digits, JSON.stringify({ phone: String(body.phone).trim(), addedAt: new Date().toISOString() }));
+    } else if (body.action === "remove") {
+      const digits = normalizeAdminPhone(body.phone);
+      if (!digits) return { status: 400, data: { ok: false, error: "Некорректный номер телефона." } };
+      await env.PHONE_BOOK.delete("admin-phone:" + digits);
+    }
+    const listed = await env.PHONE_BOOK.list({ prefix: "admin-phone:", limit: 500 });
+    const contacts = [];
+    for (const entry of listed.keys || []) {
+      const item = await env.PHONE_BOOK.get(entry.name, "json");
+      contacts.push({ phone: item?.phone || entry.name.slice("admin-phone:".length), addedAt: item?.addedAt || null });
+    }
+    return { status: 200, data: { ok: true, contacts } };
   }
   if (pathname === "/api/admin/orders") {
     const listed = await env.PHONE_BOOK.list({ prefix: "order:", limit: 1000 });
@@ -239,7 +272,7 @@ export default {
       return json({ ok: true, service: "BROASTED API", phoneVerification: Boolean(env.PHONE_BOOK) }, 200, allowedOrigin);
     }
 
-    if ((url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/orders") && request.method === "POST") {
+    if ((url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/contacts") && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.ADMIN_CHAT_ID || !env.PHONE_BOOK) {
         return json({ ok: false, error: "Админ-сервис ещё не настроен" }, 503, allowedOrigin);
       }
