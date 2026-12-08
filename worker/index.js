@@ -107,6 +107,44 @@ async function markOrderAccepted(env, orderId, chatId, messageId) {
   return { ok: true, order };
 }
 
+async function updateOrderStatus(env, orderId, nextStatus) {
+  const allowedStatuses = ["pending", "accepted", "preparing", "ready", "completed", "cancelled"];
+  if (!allowedStatuses.includes(nextStatus)) return { ok: false, error: "Неизвестный статус заказа." };
+  const key = "order:" + orderId;
+  const order = await env.PHONE_BOOK.get(key, "json");
+  if (!order) return { ok: false, notFound: true, error: "Заказ не найден." };
+  const current = order.status || "pending";
+  const transitions = {
+    pending: ["accepted", "cancelled"],
+    accepted: ["preparing", "cancelled"],
+    preparing: ["ready", "cancelled"],
+    ready: ["completed", "cancelled"],
+    completed: [],
+    cancelled: []
+  };
+  if (current === nextStatus) return { ok: true, order };
+  if (!(transitions[current] || []).includes(nextStatus)) {
+    return { ok: false, error: "Недопустимый переход статуса: " + current + " → " + nextStatus };
+  }
+  const now = new Date().toISOString();
+  order.status = nextStatus;
+  order.statusUpdatedAt = now;
+  const timestampFields = {
+    accepted: "acceptedAt",
+    preparing: "preparingAt",
+    ready: "readyAt",
+    completed: "completedAt",
+    cancelled: "cancelledAt"
+  };
+  if (timestampFields[nextStatus]) order[timestampFields[nextStatus]] = now;
+  if (nextStatus === "accepted") {
+    // Keep the existing persistent marker so scheduled reminders stop permanently.
+    await env.PHONE_BOOK.put("accepted:" + orderId, JSON.stringify({ acceptedAt: now }));
+  }
+  await env.PHONE_BOOK.put(key, JSON.stringify(order));
+  return { ok: true, order };
+}
+
 async function getAdminChatIds(env) {
   const ids = new Set([String(env.ADMIN_CHAT_ID || "")].filter(Boolean));
   const listed = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 1000 });
@@ -201,6 +239,11 @@ async function handleAdminApi(request, env, pathname) {
   if (pathname === "/api/admin/accept") {
     const result = await markOrderAccepted(env, orderId);
     return { status: result.ok ? 200 : 404, data: result };
+  }
+  if (pathname === "/api/admin/status") {
+    const result = await updateOrderStatus(env, orderId, String(body.status || ""));
+    const statusCode = result.ok ? 200 : (result.notFound ? 404 : 400);
+    return { status: statusCode, data: result };
   }
   return { status: 404, data: { ok: false, error: "Not found" } };
 }
@@ -308,7 +351,7 @@ async function runIntegrityAudit(env) {
     const order = await readJson(entry.name);
     if (!order || typeof order !== "object") { issues.push("ORDER_JSON_INVALID"); continue; }
     if (order.orderId !== id) issues.push("ORDER_ID_MISMATCH");
-    if (!["pending", "accepted"].includes(order.status)) issues.push("ORDER_STATUS_INVALID");
+    if (!["pending", "accepted", "preparing", "ready", "completed", "cancelled"].includes(order.status)) issues.push("ORDER_STATUS_INVALID");
     if (!order.createdAt || !Number.isFinite(Date.parse(order.createdAt))) issues.push("ORDER_DATE_INVALID");
     if (!Array.isArray(order.items) || order.items.length < 1 || order.items.length > 20) issues.push("ORDER_ITEMS_INVALID");
     else {
@@ -444,7 +487,7 @@ export default {
       return json({ ok: true, products: menu?.products || null, categories: menu?.categories || null, updatedAt: menu?.updatedAt || null }, 200, allowedOrigin);
     }
 
-    if ((url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu") && request.method === "POST") {
+    if ((url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu") && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.ADMIN_CHAT_ID || !env.PHONE_BOOK) {
         return json({ ok: false, error: "Админ-сервис ещё не настроен" }, 503, allowedOrigin);
       }
