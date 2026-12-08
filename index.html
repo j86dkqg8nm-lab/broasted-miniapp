@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111111"><title>BROASTED — заказ</title>
+<style>
+:root{color-scheme:dark;--bg:#101010;--panel:#1b1b1b;--muted:#a5a5a5;--accent:#ff6b22;--line:#303030}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#fff;font:16px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}button,input{font:inherit}header{padding:26px 18px 18px;background:linear-gradient(135deg,#242424,#111);position:sticky;top:0;z-index:2;border-bottom:1px solid var(--line)}.brand{font-size:30px;font-weight:900;letter-spacing:2px}.sub{color:var(--muted);font-size:13px;margin-top:5px}.wrap{max-width:760px;margin:auto;padding:16px}.chips{display:flex;gap:8px;overflow:auto;padding:8px 0 16px}.chip{white-space:nowrap;border:1px solid var(--line);background:#191919;color:#ddd;padding:9px 14px;border-radius:22px}.chip.active{background:var(--accent);border-color:var(--accent);color:#111;font-weight:700}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.item{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden}.food{height:112px;background:linear-gradient(135deg,#4a2718,#211711);display:grid;place-items:center;font-size:48px}.info{padding:12px}.name{font-weight:750}.desc{font-size:12px;color:var(--muted);min-height:32px;margin:6px 0 12px}.buy{display:flex;align-items:center;justify-content:space-between;gap:8px}.price{font-weight:800}.add,.primary{border:0;background:var(--accent);color:#151515;font-weight:800;border-radius:11px;padding:10px 13px}.section{font-size:20px;font-weight:800;margin:12px 0}.cartbar{position:sticky;bottom:10px;margin:20px 0 10px}.cartbar button{width:100%;padding:16px;border-radius:14px;font-weight:850;background:var(--accent);border:0;color:#111;display:flex;justify-content:space-between}.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:15px;margin:12px 0}.hidden{display:none!important}.field{width:100%;padding:13px;border-radius:10px;background:#111;border:1px solid #444;color:white;margin:6px 0 12px}.choice{display:flex;gap:10px}.choice button{flex:1;background:#111;border:1px solid #444;color:white;padding:12px;border-radius:10px}.choice button.selected{border-color:var(--accent);color:var(--accent)}.row{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}.muted{color:var(--muted);font-size:13px}footer{text-align:center;color:#777;font-size:12px;padding:24px}
+@media(min-width:600px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}.food{height:135px}}
+</style></head>
+<body>
+<header><div class="brand">BROASTED<span style="color:var(--accent)">.</span></div><div class="sub">Хрустящая курица · Санкт-Петербург, Крыленко, 1С</div></header>
+<main class="wrap">
+<div class="chips" id="categories"></div><div class="section" id="heading">Меню</div><div class="grid" id="menu"></div>
+<div class="cartbar"><button id="openCart"><span>Корзина · <b id="count">0</b></span><span id="sum">0 ₽ →</span></button></div>
+<section class="panel hidden" id="checkout"><div class="section">Ваш заказ</div><div id="cartLines"></div><div class="row"><b>Итого</b><b id="total">0 ₽</b></div>
+<div class="section" style="margin-top:20px">Получение заказа</div><div class="choice"><button class="selected" data-mode="pickup">Самовывоз</button><button data-mode="delivery">Доставка</button></div>
+<div id="addressWrap" class="hidden"><label class="muted">Адрес доставки</label><input class="field" id="address" placeholder="Улица, дом, квартира"></div>
+<label class="muted">Имя</label><input class="field" id="customer" placeholder="Как к вам обращаться">
+<label class="muted">Телефон</label><input class="field" id="phone" type="tel" placeholder="+7">
+<label class="muted">Комментарий к заказу</label><input class="field" id="comment" placeholder="Необязательно">
+<button class="primary" style="width:100%;padding:15px" id="placeOrder">Подтвердить заказ</button>
+<p class="muted">Демонстрационный режим: заказ пока не отправляется в ресторан и не оплачивается.</p></section>
+</main><footer>© BROASTED · Демо-версия меню</footer>
+<script>
+const products=[
+{id:1,c:"Курица",n:"Broasted Original",d:"Фирменная хрустящая курица",p:289,e:"🍗"},
+{id:2,c:"Курица",n:"Куриное крыло",d:"Сочное крылышко в панировке",p:119,e:"🍗"},
+{id:3,c:"Курица",n:"Куриная ножка",d:"Золотистая хрустящая корочка",p:179,e:"🍗"},
+{id:4,c:"Комбо",n:"Broasted Box",d:"Курица, картофель и соус",p:499,e:"🍱"},
+{id:5,c:"Бургеры",n:"Chicken Burger",d:"Курица, салат и фирменный соус",p:329,e:"🍔"},
+{id:6,c:"Гарниры",n:"Картофель фри",d:"Хрустящий картофель",p:149,e:"🍟"},
+{id:7,c:"Соусы",n:"BBQ",d:"Соус барбекю",p:49,e:"🥫"},
+{id:8,c:"Напитки",n:"Cola 0,5 л",d:"Газированный напиток",p:119,e:"🥤"}];
+let cart={},category="Все",mode="pickup";
+const money=n=>n.toLocaleString("ru-RU")+" ₽";
+function renderCats(){let cats=["Все",...new Set(products.map(x=>x.c))];categories.innerHTML=cats.map(c=>'<button class="chip '+(c===category?'active':'')+'" data-cat="'+c+'">'+c+'</button>').join("");}
+function renderMenu(){renderCats();let list=products.filter(x=>category==="Все"||x.c===category);menu.innerHTML=list.map(x=>'<article class="item"><div class="food">'+x.e+'</div><div class="info"><div class="name">'+x.n+'</div><div class="desc">'+x.d+'</div><div class="buy"><span class="price">'+money(x.p)+'</span><button class="add" data-add="'+x.id+'">＋</button></div></div></article>').join("");}
+function updateCart(){let entries=Object.entries(cart).filter(([id,q])=>q>0);let qty=entries.reduce((s,[id,q])=>s+q,0),total=entries.reduce((s,[id,q])=>s+products.find(x=>x.id==id).p*q,0);count.textContent=qty;sum.textContent=money(total)+" →";document.getElementById("total").textContent=money(total);cartLines.innerHTML=entries.length?entries.map(([id,q])=>{let x=products.find(p=>p.id==id);return '<div class="row"><span>'+x.n+'<br><small class="muted">'+money(x.p)+'</small></span><span><button class="chip" data-dec="'+id+'">−</button> '+q+' <button class="chip" data-inc="'+id+'">＋</button></span><b>'+money(x.p*q)+'</b></div>'}).join(""):'Корзина пока пуста';}
+document.addEventListener("click",e=>{let c=e.target.closest("[data-cat]");if(c){category=c.dataset.cat;renderMenu()}let a=e.target.closest("[data-add]");if(a){let id=a.dataset.add;cart[id]=(cart[id]||0)+1;updateCart()}let inc=e.target.closest("[data-inc]");if(inc){let id=inc.dataset.inc;cart[id]=(cart[id]||0)+1;updateCart()}let dec=e.target.closest("[data-dec]");if(dec){let id=dec.dataset.dec;cart[id]=Math.max(0,(cart[id]||0)-1);updateCart()}});
+openCart.onclick=()=>{checkout.classList.toggle("hidden");checkout.scrollIntoView({behavior:"smooth",block:"start"})};
+document.querySelectorAll("[data-mode]").forEach(b=>b.onclick=()=>{mode=b.dataset.mode;document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("selected",x===b));addressWrap.classList.toggle("hidden",mode!=="delivery")});
+placeOrder.onclick=()=>{if(!Object.values(cart).some(x=>x>0)){alert("Добавьте блюда в корзину");return}if(!customer.value.trim()||!phone.value.trim()||(mode==="delivery"&&!address.value.trim())){alert("Заполните имя, телефон и адрес доставки");return}alert("Это демонстрация интерфейса. Подключение отправки заказов, оплаты и курьера — следующий этап.");};
+renderMenu();updateCart();
+</script></body></html>
