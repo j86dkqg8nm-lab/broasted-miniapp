@@ -1,0 +1,7 @@
+name = "broasted-orders-api"
+main = "worker/index.js"
+compatibility_date = "2026-12-08"
+workers_dev = true
+
+[vars]
+ALLOWED_ORIGIN = "https://j86dkqg8nm-lab.github.io"
