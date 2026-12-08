@@ -136,8 +136,9 @@ export default {
           allowed_updates: ["message"]
         });
         return json({ ok: true, webhookConfigured: Boolean(configured) }, 200, allowedOrigin);
-      } catch {
-        return json({ ok: false, error: "Telegram could not register the webhook" }, 502, allowedOrigin);
+      } catch (error) {
+        const detail = String(error?.message || "Unknown Telegram API error").slice(0, 240);
+        return json({ ok: false, error: "Telegram could not register the webhook", detail }, 502, allowedOrigin);
       }
     }
 
