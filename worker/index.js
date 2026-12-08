@@ -147,7 +147,14 @@ async function updateOrderStatus(env, orderId, nextStatus) {
 
 async function getAdminChatIds(env) {
   const ids = new Set([String(env.ADMIN_CHAT_ID || "")].filter(Boolean));
-  const listed = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 1000 });
+  let listed;
+  try {
+    listed = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 1000 });
+  } catch (error) {
+    // KV list quotas can be exhausted on the free plan. Keep order intake available
+    // and notify the owner; additional staff recipients can be refreshed later.
+    return [...ids];
+  }
   for (const entry of listed.keys || []) {
     const userId = entry.name.slice("telegram:".length);
     const verified = await env.PHONE_BOOK.get(entry.name, "json");
