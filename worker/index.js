@@ -71,54 +71,129 @@ async function verifyTelegramInitData(initData, botToken) {
   }
 }
 
+async function telegramCall(env, method, payload) {
+  const response = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/" + method, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.ok) throw new Error("Telegram API request failed");
+  return result.result;
+}
+
+async function handleTelegramWebhook(request, env) {
+  if (!env.WEBHOOK_SECRET || request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {
+    return new Response("Forbidden", { status: 403 });
+  }
+  if (!env.PHONE_BOOK || !env.BOT_TOKEN) return new Response("Not configured", { status: 503 });
+
+  let update;
+  try { update = await request.json(); } catch { return new Response("Bad request", { status: 400 }); }
+  const message = update?.message;
+  const contact = message?.contact;
+  const sender = message?.from;
+  if (!message || !sender?.id || message.chat?.type !== "private") return new Response("OK");
+  if (!contact) return new Response("OK");
+
+  // Accept only the sender's own Telegram contact, never a contact forwarded from another person.
+  if (!contact.user_id || Number(contact.user_id) !== Number(sender.id) || !contact.phone_number) {
+    await telegramCall(env, "sendMessage", {
+      chat_id: sender.id,
+      text: "Не удалось подтвердить номер. Нажмите кнопку и отправьте именно свой контакт."
+    }).catch(() => {});
+    return new Response("OK");
+  }
+
+  const phone = String(contact.phone_number).trim().slice(0, 40);
+  await env.PHONE_BOOK.put("telegram:" + sender.id, JSON.stringify({
+    telegramId: String(sender.id),
+    phone,
+    verifiedAt: new Date().toISOString()
+  }));
+  await telegramCall(env, "sendMessage", {
+    chat_id: sender.id,
+    text: "✅ Номер подтверждён. Вернитесь в мини-приложение BROASTED — регистрация продолжится автоматически.",
+    reply_markup: { remove_keyboard: true }
+  }).catch(() => {});
+  return new Response("OK");
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const origin = request.headers.get("Origin") || "";
     const allowedOrigin = env.ALLOWED_ORIGIN || "https://j86dkqg8nm-lab.github.io";
 
+    if (url.pathname === "/api/telegram-webhook" && request.method === "POST") {
+      return handleTelegramWebhook(request, env);
+    }
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders(allowedOrigin) });
     }
+    if (origin && origin !== allowedOrigin) return json({ ok: false, error: "Origin not allowed" }, 403, allowedOrigin);
 
     if (url.pathname === "/api/health" && request.method === "GET") {
-      return json({ ok: true, service: "BROASTED orders API" }, 200, allowedOrigin);
+      return json({ ok: true, service: "BROASTED API", phoneVerification: Boolean(env.PHONE_BOOK) }, 200, allowedOrigin);
+    }
+
+    if (url.pathname === "/api/request-phone" && request.method === "POST") {
+      if (!env.BOT_TOKEN || !env.PHONE_BOOK) return json({ ok: false, error: "Проверка телефона ещё не настроена на сервере" }, 503, allowedOrigin);
+      let body;
+      try { body = await request.json(); } catch { return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin); }
+      const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
+      if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
+      const saved = await env.PHONE_BOOK.get("telegram:" + user.id, "json");
+      if (saved?.phone) return json({ ok: true, verified: true, phone: saved.phone }, 200, allowedOrigin);
+      try {
+        await telegramCall(env, "sendMessage", {
+          chat_id: user.id,
+          text: "Для регистрации в BROASTED подтвердите номер телефона. Нажмите кнопку ниже и отправьте свой контакт.",
+          reply_markup: {
+            keyboard: [[{ text: "📱 Поделиться моим номером", request_contact: true }]],
+            resize_keyboard: true,
+            one_time_keyboard: true
+          }
+        });
+      } catch {
+        return json({ ok: false, error: "Не удалось написать вам. Сначала откройте чат с @BroastedZakaz_bot и нажмите «Старт», затем повторите." }, 502, allowedOrigin);
+      }
+      return json({ ok: true, verified: false, message: "Запрос отправлен в чат с ботом" }, 200, allowedOrigin);
+    }
+
+    if (url.pathname === "/api/phone-status" && request.method === "POST") {
+      if (!env.BOT_TOKEN || !env.PHONE_BOOK) return json({ ok: false, error: "Проверка телефона ещё не настроена на сервере" }, 503, allowedOrigin);
+      let body;
+      try { body = await request.json(); } catch { return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin); }
+      const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
+      if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
+      const saved = await env.PHONE_BOOK.get("telegram:" + user.id, "json");
+      return json({ ok: true, verified: Boolean(saved?.phone), phone: saved?.phone || null }, 200, allowedOrigin);
     }
 
     if (url.pathname !== "/api/orders" || request.method !== "POST") {
       return json({ ok: false, error: "Not found" }, 404, allowedOrigin);
     }
-
-    if (origin && origin !== allowedOrigin) {
-      return json({ ok: false, error: "Origin not allowed" }, 403, allowedOrigin);
-    }
-
     if (!env.BOT_TOKEN || !env.ADMIN_CHAT_ID) {
       return json({ ok: false, error: "Сервис заказов ещё не настроен" }, 503, allowedOrigin);
     }
 
     let body;
-    try {
-      body = await request.json();
-    } catch {
+    try { body = await request.json(); } catch {
       return json({ ok: false, error: "Некорректные данные заказа" }, 400, allowedOrigin);
     }
-
     const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
     if (!user || !user.id) {
       return json({ ok: false, error: "Откройте приложение через Telegram и попробуйте снова" }, 401, allowedOrigin);
     }
-
     const customer = String(body.customer || "").trim().slice(0, 80);
     const phone = String(body.phone || "").trim().slice(0, 40);
     const address = String(body.address || "").trim().slice(0, 240);
     const comment = String(body.comment || "").trim().slice(0, 500);
     const mode = body.mode === "delivery" ? "delivery" : "pickup";
-
     if (!customer || !phone || (mode === "delivery" && !address)) {
       return json({ ok: false, error: "Заполните имя, телефон и адрес доставки" }, 400, allowedOrigin);
     }
-
     if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 20) {
       return json({ ok: false, error: "Корзина пуста или содержит слишком много позиций" }, 400, allowedOrigin);
     }
@@ -140,7 +215,6 @@ export default {
     const lines = items.map(item =>
       "• " + escapeHtml(item.name) + " × " + item.qty + " — " + (item.price * item.qty).toLocaleString("ru-RU") + " ₽"
     ).join("\n");
-
     const message = [
       "🍗 <b>НОВЫЙ ЗАКАЗ BROASTED</b>",
       "Номер: <b>" + orderId + "</b>",
@@ -172,12 +246,10 @@ export default {
     } catch {
       return json({ ok: false, error: "Не удалось связаться с Telegram. Заказ не отправлен." }, 502, allowedOrigin);
     }
-
     const telegramResult = await telegramResponse.json().catch(() => ({}));
     if (!telegramResponse.ok || !telegramResult.ok) {
       return json({ ok: false, error: "Telegram не принял уведомление. Проверьте настройки бота." }, 502, allowedOrigin);
     }
-
     return json({ ok: true, orderId, total }, 200, allowedOrigin);
   }
 };
