@@ -476,7 +476,7 @@ async function handleTelegramWebhook(request, env) {
   if (!message || !sender?.id || message.chat?.type !== "private") return new Response("OK");
 
   const messageText = String(message.text || "").trim();
-  if (!contact && /^\\/start(?:@\\w+)?(?:\\s+\\S+)?$/i.test(messageText)) {
+  if (!contact && /^\/start(?:@\w+)?(?:\s+\S+)?$/i.test(messageText)) {
     const saved = await env.PHONE_BOOK.get("telegram:" + sender.id, "json");
     if (saved?.phone) {
       await telegramCall(env, "sendMessage", {
