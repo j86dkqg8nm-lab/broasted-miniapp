@@ -243,8 +243,8 @@ let productCategories=[];
 try{const savedCategories=JSON.parse(localStorage.getItem(CATEGORIES_KEY)||"[]");if(Array.isArray(savedCategories))productCategories=savedCategories.filter(x=>typeof x==="string"&&x.trim());}catch{}
 products.forEach(p=>{if(p.c&&!productCategories.includes(p.c))productCategories.push(p.c);});
 function saveCategories(){try{localStorage.setItem(CATEGORIES_KEY,JSON.stringify(productCategories));}catch{alert("Не удалось сохранить категории на этом устройстве.");}persistSharedMenu();}
-let sharedMenuLoaded=false,sharedMenuExists=false;
-async function persistSharedMenu(){if(!sharedMenuLoaded||!currentAdminAccess?.allowed)return;try{await adminApi("/api/admin/menu",{products,categories:productCategories});}catch(error){showToast("Не удалось сохранить меню",error.message||"Проверь подключение.");}}
+let sharedMenuLoaded=false,sharedMenuExists=false,menuSaveQueue=Promise.resolve();
+async function persistSharedMenu(){if(!sharedMenuLoaded||!currentAdminAccess?.allowed)return;const snapshot={products:JSON.parse(JSON.stringify(products)),categories:[...productCategories]};menuSaveQueue=menuSaveQueue.catch(()=>{}).then(()=>adminApi("/api/admin/menu",snapshot));try{await menuSaveQueue;}catch(error){showToast("Не удалось сохранить меню",error.message||"Проверь подключение.");}}
 function saveProducts(){try{localStorage.setItem(PRODUCTS_KEY,JSON.stringify(products));}catch{alert("Не удалось сохранить меню на этом устройстве.");}persistSharedMenu();}
 async function loadSharedMenu(){try{const response=await fetch(REGISTRATION_API+"/api/menu");const result=await response.json();if(response.ok&&result.ok&&Array.isArray(result.products)){sharedMenuExists=true;products.splice(0,products.length,...result.products);if(Array.isArray(result.categories))productCategories.splice(0,productCategories.length,...result.categories);localStorage.setItem(PRODUCTS_KEY,JSON.stringify(products));localStorage.setItem(CATEGORIES_KEY,JSON.stringify(productCategories));}}catch(error){}sharedMenuLoaded=true;}
 const CART_KEY="broasted_cart_v1"+identitySuffix();
