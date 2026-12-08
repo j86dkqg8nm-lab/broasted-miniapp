@@ -323,6 +323,13 @@ async function handleAdminApi(request, env, pathname) {
   if (pathname === "/api/admin/access") {
     return { status: 200, data: { ok: true, allowed: true, owner: access.owner, phone: access.phone } };
   }
+  if (pathname === "/api/admin/work-mode") {
+    const mode = String(body.mode || "");
+    if (!["auto", "open", "closed"].includes(mode)) return { status: 400, data: { ok: false, error: "Некорректный режим работы." } };
+    const value = { mode, updatedAt: new Date().toISOString(), updatedBy: String(user.id) };
+    await env.PHONE_BOOK.put("shared:work-mode", JSON.stringify(value));
+    return { status: 200, data: { ok: true, workMode: mode, updatedAt: value.updatedAt } };
+  }
   if (pathname === "/api/admin/contacts") {
     if (!access.owner) return { status: 403, data: { ok: false, error: "Управлять доступом может только владелец." } };
     if (body.action === "add") {
@@ -720,10 +727,11 @@ export default {
     if (url.pathname === "/api/menu" && request.method === "GET") {
       const menu = await env.PHONE_BOOK.get("shared:menu", "json");
       const stoppedProducts = await env.PHONE_BOOK.get("shared:stoplist", "json") || {};
-      return json({ ok: true, products: menu?.products || null, categories: menu?.categories || null, stoppedProducts, updatedAt: menu?.updatedAt || null }, 200, allowedOrigin);
+      const workMode = await env.PHONE_BOOK.get("shared:work-mode", "json") || { mode: "auto" };
+      return json({ ok: true, products: menu?.products || null, categories: menu?.categories || null, stoppedProducts, workMode: workMode.mode || "auto", workModeUpdatedAt: workMode.updatedAt || null, updatedAt: menu?.updatedAt || null }, 200, allowedOrigin);
     }
 
-    if ((url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu" || url.pathname === "/api/admin/stoplist") && request.method === "POST") {
+    if ((url.pathname === "/api/admin/work-mode" || url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu" || url.pathname === "/api/admin/stoplist") && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.ADMIN_CHAT_ID || !env.PHONE_BOOK) {
         return json({ ok: false, error: "Админ-сервис ещё не настроен" }, 503, allowedOrigin);
       }
