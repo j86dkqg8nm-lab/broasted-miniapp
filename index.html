@@ -29,7 +29,7 @@
  </section>
 </div>
 <section class="registration-gate" id="registrationGate"><div class="registration-card"><div class="brand">BROASTED<span style="color:var(--accent)">.</span></div><div class="section">Регистрация</div><p>Чтобы открыть меню и оформлять заказы, сначала зарегистрируйтесь.</p><form id="registrationForm"><label for="registrationName">Ваше имя</label><input id="registrationName" autocomplete="given-name" maxlength="60" placeholder="Как к вам обращаться" required><div id="registrationPhoneWrap"><label for="registrationPhone">Номер телефона</label><input id="registrationPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+7 999 123-45-67" required></div><p id="phoneVerificationStatus" class="registration-note" aria-live="polite"></p><button class="primary" id="registrationSubmit" type="submit">Зарегистрироваться</button></form><p class="registration-note">Демо-профили позволяют проверить разные аккаунты на этом устройстве. Между телефонами данные не синхронизируются.</p></div></section>
-<div class="wrap"><button class="admin-toggle" id="toggleAdmin">🛠 Тестовая админ-панель <span class="admin-count" id="newOrderCount">0</span></button></div>
+<div class="wrap"><button class="admin-toggle hidden" id="toggleAdmin">🛠 Админ-панель <span class="admin-count" id="newOrderCount">0</span></button></div>
 <main class="wrap">
 <div class="chips" id="categories"></div><div class="section" id="heading">Меню</div><div class="grid" id="menu"></div>
 <div class="cartbar"><button id="openCart"><span>Корзина · <b id="count">0</b></span><span id="sum">0 ₽ →</span></button></div>
@@ -42,7 +42,7 @@
 <button class="primary" style="width:100%;padding:15px" id="placeOrder">Подтвердить заказ</button>
 <p class="muted">Тестовый режим: заказ сохранится только в локальной тестовой админ-панели. В ресторан он не отправляется.</p></section>
 
-<section class="panel hidden" id="adminPanel"><div class="section">Тестовые заказы</div><div class="stop-manager" style="border-top:0;margin-top:0;padding-top:0"><div class="section">Режим работы</div><p class="muted">Автоматическое расписание каждый день: 11:30–22:30 по московскому времени. Можно вручную открыть или закрыть приём заказов.</p><div class="row"><span>Текущий режим</span><b id="adminWorkMode">По расписанию</b></div><div class="choice" style="margin-top:10px"><button data-work-mode="auto" class="selected">По расписанию</button><button data-work-mode="open">Открыть вручную</button><button data-work-mode="closed">Закрыть вручную</button></div></div><p class="muted">Заказы хранятся только в этом браузере/устройстве. Это локальный режим проверки, сотрудники их не получают.</p><div id="adminOrders"></div><div class="stop-manager"><div class="section">Стоп-лист блюд</div><p class="muted">Выбери срок, на который позиция исчезнет из доступного меню. По истечении срока она вернётся автоматически.</p><div id="stopManager"></div></div><div class="stop-manager"><div class="section">Остатки товаров</div><p class="muted">Укажи количество доступных единиц. Пустое поле — без ограничения. После оформления заказа остаток уменьшается автоматически.</p><div id="stockManager"></div></div><div class="product-manager"><div class="section">Управление меню</div><p class="muted">Сначала создай нужные категории, затем выбери категорию при добавлении блюда.</p><div class="admin-form-grid"><input class="field" id="newCategoryName" placeholder="Название новой категории"><button class="primary" id="addCategory" type="button">＋ Создать категорию</button></div><div id="categoryManager"></div><div class="admin-form-grid"><input class="field wide" id="newProductName" placeholder="Название блюда"><select class="field" id="newProductCategory" aria-label="Категория товара"></select><input class="field" id="newProductPrice" type="number" min="1" placeholder="Цена, ₽"><input class="field wide" id="newProductDescription" placeholder="Описание"><input class="field" id="newProductProtein" type="number" min="0" step="0.1" placeholder="Белки, г"><input class="field" id="newProductFat" type="number" min="0" step="0.1" placeholder="Жиры, г"><input class="field" id="newProductCarbs" type="number" min="0" step="0.1" placeholder="Углеводы, г"><input class="field" id="newProductCalories" type="number" min="0" step="1" placeholder="Ккал"><input class="field" id="newProductEmoji" placeholder="Эмодзи" value="🍗"></div><button class="primary" style="width:100%;margin:4px 0 12px" id="addProduct">＋ Добавить блюдо</button><div id="productManager"></div></div><button class="admin-toggle" id="enableAlarm">🔔 Включить громкий сигнал заказов</button><button class="admin-toggle" id="clearDemoOrders">Очистить тестовые заказы</button></section>
+<section class="panel hidden" id="adminPanel"><div id="adminAccessManager" class="stop-manager hidden"><div class="section">Доступ к админ-панели</div><p class="muted">Добавляй людей по номеру телефона в международном формате. Человек должен подтвердить этот номер в Telegram, чтобы получить доступ.</p><div style="display:flex;gap:8px;align-items:center"><input class="field" id="adminPhoneInput" type="tel" inputmode="tel" placeholder="+7 999 123-45-67" style="flex:1;min-width:0"><button class="primary" id="addAdminPhone" type="button">Добавить</button></div><div id="adminContactsList"></div></div><div class="section">Тестовые заказы</div><div class="stop-manager" style="border-top:0;margin-top:0;padding-top:0"><div class="section">Режим работы</div><p class="muted">Автоматическое расписание каждый день: 11:30–22:30 по московскому времени. Можно вручную открыть или закрыть приём заказов.</p><div class="row"><span>Текущий режим</span><b id="adminWorkMode">По расписанию</b></div><div class="choice" style="margin-top:10px"><button data-work-mode="auto" class="selected">По расписанию</button><button data-work-mode="open">Открыть вручную</button><button data-work-mode="closed">Закрыть вручную</button></div></div><p class="muted">Заказы хранятся только в этом браузере/устройстве. Это локальный режим проверки, сотрудники их не получают.</p><div id="adminOrders"></div><div class="stop-manager"><div class="section">Стоп-лист блюд</div><p class="muted">Выбери срок, на который позиция исчезнет из доступного меню. По истечении срока она вернётся автоматически.</p><div id="stopManager"></div></div><div class="stop-manager"><div class="section">Остатки товаров</div><p class="muted">Укажи количество доступных единиц. Пустое поле — без ограничения. После оформления заказа остаток уменьшается автоматически.</p><div id="stockManager"></div></div><div class="product-manager"><div class="section">Управление меню</div><p class="muted">Сначала создай нужные категории, затем выбери категорию при добавлении блюда.</p><div class="admin-form-grid"><input class="field" id="newCategoryName" placeholder="Название новой категории"><button class="primary" id="addCategory" type="button">＋ Создать категорию</button></div><div id="categoryManager"></div><div class="admin-form-grid"><input class="field wide" id="newProductName" placeholder="Название блюда"><select class="field" id="newProductCategory" aria-label="Категория товара"></select><input class="field" id="newProductPrice" type="number" min="1" placeholder="Цена, ₽"><input class="field wide" id="newProductDescription" placeholder="Описание"><input class="field" id="newProductProtein" type="number" min="0" step="0.1" placeholder="Белки, г"><input class="field" id="newProductFat" type="number" min="0" step="0.1" placeholder="Жиры, г"><input class="field" id="newProductCarbs" type="number" min="0" step="0.1" placeholder="Углеводы, г"><input class="field" id="newProductCalories" type="number" min="0" step="1" placeholder="Ккал"><input class="field" id="newProductEmoji" placeholder="Эмодзи" value="🍗"></div><button class="primary" style="width:100%;margin:4px 0 12px" id="addProduct">＋ Добавить блюдо</button><div id="productManager"></div></div><button class="admin-toggle" id="enableAlarm">🔔 Включить громкий сигнал заказов</button><button class="admin-toggle" id="clearDemoOrders">Очистить тестовые заказы</button></section>
 </main><div class="account-modal hidden" id="accountModal"><div class="account-card"><div class="account-head"><div class="section">Личный кабинет</div><button class="product-modal-close" id="closeAccount">Закрыть ✕</button></div><div class="account-profile"><div class="account-avatar" id="accountAvatar">👤</div><div><label class="muted" for="avatarUpload">Аватарка</label><input id="avatarUpload" type="file" accept="image/*" class="field"><button id="removeAvatar" class="chip" type="button">Убрать фото</button></div></div><label class="muted" for="accountName">Имя</label><input class="field" id="accountName" maxlength="60" placeholder="Ваше имя"><label class="muted" for="accountPhone">Номер телефона</label><input class="field" id="accountPhone" type="tel" placeholder="+7 999 123-45-67"><button class="primary" id="saveAccount" style="width:100%;padding:13px">Сохранить изменения</button><div class="section" style="margin-top:22px">История заказов</div><div id="accountOrderHistory"></div><p class="muted">История и данные профиля сохраняются только на этом устройстве в демо-режиме.</p></div></div><div class="product-modal hidden" id="productModal"><div class="product-modal-card"><div class="product-modal-head"><span class="muted">Информация о блюде</span><button class="product-modal-close" id="closeProductModal">Закрыть ✕</button></div><div id="productModalContent"></div></div></div><footer>© BROASTED · Демо-версия меню</footer>
 <script>
 const DEMO_MODE_KEY="broasted_demo_mode_v1";
@@ -60,6 +60,47 @@ function applyCustomerProfile(profile){document.getElementById("customer").value
 function showRegistrationIfNeeded(){const profile=loadCustomerProfile();const gate=document.getElementById("registrationGate");if(profile){gate.classList.add("hidden");applyCustomerProfile(profile);}else{gate.classList.remove("hidden");}}
 const REGISTRATION_API="https://broasted-orders-api.j86dkqg8nm.workers.dev";
 
+let currentAdminAccess=null;
+async function adminApi(path,payload={}){
+ const initData=window.Telegram?.WebApp?.initData;
+ if(!initData)throw new Error("Открой приложение через Telegram.");
+ const response=await fetch(REGISTRATION_API+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData,...payload})});
+ const result=await response.json().catch(()=>({}));
+ if(!response.ok||!result.ok)throw new Error(result.error||"Не удалось выполнить запрос.");
+ return result;
+}
+async function loadAdminContacts(){
+ if(!currentAdminAccess?.owner)return;
+ const list=document.getElementById("adminContactsList");
+ try{
+  const result=await adminApi("/api/admin/contacts");
+  list.innerHTML=result.contacts.length?result.contacts.map(item=>'<div class="row" style="align-items:center"><span>'+safeText(item.phone)+'</span><button class="chip" type="button" data-remove-admin-phone="'+safeText(item.phone)+'" style="color:#ff8b82;border-color:#a44">Удалить</button></div>').join(""):'<p class="muted">Пока никого не добавили.</p>';
+ }catch(error){list.innerHTML='<p class="muted">'+safeText(error.message)+'</p>';}
+}
+async function initAdminAccess(){
+ const toggle=document.getElementById("toggleAdmin"),panel=document.getElementById("adminPanel"),manager=document.getElementById("adminAccessManager");
+ toggle.classList.add("hidden");panel.classList.add("hidden");
+ try{
+  const result=await adminApi("/api/admin/access");
+  currentAdminAccess=result;
+  toggle.classList.remove("hidden");
+  toggle.textContent=result.owner?"🛠 Панель владельца":"🛠 Панель администратора";
+  manager.classList.toggle("hidden",!result.owner);
+  if(result.owner)await loadAdminContacts();
+ }catch(error){currentAdminAccess=null;}
+}
+document.getElementById("addAdminPhone").onclick=async()=>{
+ const input=document.getElementById("adminPhoneInput"),phone=input.value.trim();
+ if(!phone){alert("Введи номер телефона.");return;}
+ try{await adminApi("/api/admin/contacts",{action:"add",phone});input.value="";await loadAdminContacts();showToast("Доступ добавлен","После подтверждения этого номера в Telegram человек сможет открыть админ-панель.");}
+ catch(error){alert(error.message||"Не удалось добавить номер.");}
+};
+document.getElementById("adminContactsList").addEventListener("click",async event=>{
+ const button=event.target.closest("[data-remove-admin-phone]");if(!button)return;
+ const phone=button.dataset.removeAdminPhone;if(!confirm("Убрать доступ для номера "+phone+"?"))return;
+ try{await adminApi("/api/admin/contacts",{action:"remove",phone});await loadAdminContacts();showToast("Доступ удалён",phone);}
+ catch(error){alert(error.message||"Не удалось удалить доступ.");}
+});
 async function syncServerOrderStatuses(){
  const webApp=window.Telegram?.WebApp;
  if(!webApp?.initData)return;
@@ -362,5 +403,5 @@ placeOrder.onclick=async()=>{
  demoOrders.push(order);addOrderToAccountHistory(order);recordOrderedItems(items);for(const item of items){const stock=getStock(item.id);if(stock!==null)productStocks[String(item.id)]=Math.max(0,stock-item.qty);}saveStocks();saveDemoOrders();cart={};updateCart();renderMenu();renderStockManager();checkout.classList.add("hidden");
  showNewOrderToast(order);enableOrderAlarm();
 };
-renderMenu();updateCart();updateAdminBadge();updateWorkStatus();renderStockManager();openLinkedServerOrder();syncServerOrderStatuses();setInterval(()=>{refreshExpiredStops();updateWorkStatus();syncServerOrderStatuses();},15000);document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshExpiredStops();syncServerOrderStatuses();}});
+renderMenu();updateCart();updateAdminBadge();updateWorkStatus();renderStockManager();initAdminAccess();openLinkedServerOrder();syncServerOrderStatuses();setInterval(()=>{refreshExpiredStops();updateWorkStatus();syncServerOrderStatuses();},15000);document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshExpiredStops();syncServerOrderStatuses();}});
 </script></body></html>
