@@ -438,9 +438,59 @@ const DELIVERY_MAP_DEFAULT={lat:59.9175,lon:30.4685};
 function currentMapPoint(){if(!deliveryMap)return DELIVERY_MAP_DEFAULT;const c=deliveryMap.getCenter();return {lat:c.lat,lon:c.lng};}
 function updateMapHint(){const p=currentMapPoint();const hint=document.getElementById("deliveryMapHint");if(hint)hint.textContent="Точка: "+p.lat.toFixed(5)+", "+p.lon.toFixed(5);}
 function ensureDeliveryMap(){if(typeof L==="undefined")throw new Error("Не удалось загрузить карту. Проверь подключение.");if(deliveryMap)return deliveryMap;deliveryMap=L.map("deliveryMap",{zoomControl:false,attributionControl:true}).setView([DELIVERY_MAP_DEFAULT.lat,DELIVERY_MAP_DEFAULT.lon],15);L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'}).addTo(deliveryMap);L.control.zoom({position:"bottomleft"}).addTo(deliveryMap);deliveryMap.on("moveend",updateMapHint);return deliveryMap;}
-function moveMapToUser(){if(!navigator.geolocation){showToast("Геолокация недоступна","Можно вручную переместить карту к своему дому.");return;}const button=document.getElementById("locateDeliveryMap");button.disabled=true;navigator.geolocation.getCurrentPosition(position=>{deliveryMap.setView([position.coords.latitude,position.coords.longitude],18);button.disabled=false;updateMapHint();},()=>{button.disabled=false;showToast("Не удалось определить местоположение","Разреши геолокацию или найди дом вручную.");},{enableHighAccuracy:true,timeout:12000,maximumAge:60000});}
-function openDeliveryMap(){const overlay=document.getElementById("deliveryMapOverlay");overlay.classList.add("open");try{ensureDeliveryMap();const center=selectedDeliveryPoint||DELIVERY_MAP_DEFAULT;deliveryMap.setView([center.lat,center.lon],selectedDeliveryPoint?18:15);setTimeout(()=>{deliveryMap.invalidateSize();updateMapHint();},120);if(!selectedDeliveryPoint&&navigator.geolocation)moveMapToUser();}catch(error){overlay.classList.remove("open");alert(error.message||"Не удалось открыть карту.");}}
-async function confirmMapDeliveryPoint(){const point=currentMapPoint(),button=document.getElementById("confirmDeliveryMap");button.disabled=true;button.textContent="Определяем адрес…";try{const response=await fetch("https://photon.komoot.io/reverse?lon="+encodeURIComponent(point.lon)+"&lat="+encodeURIComponent(point.lat)+"&lang=default");if(!response.ok)throw new Error("Не удалось определить адрес");const data=await response.json(),p=data.features?.[0]?.properties||{};const street=p.street||p.name||"Точка на карте",house=p.housenumber||"На карте";selectedDeliveryPoint={lat:point.lat,lon:point.lon};selectedStreet=street;selectedHouse=house;streetInput.value=street;houseInput.value=house;saveDeliveryAddress();const status=document.getElementById("mapAddressStatus");if(status)status.textContent="📍 "+street+(p.housenumber?", дом "+p.housenumber:"")+" · Точка сохранена";document.getElementById("deliveryMapOverlay").classList.remove("open");showToast("Адрес выбран",street+(p.housenumber?", дом "+p.housenumber:""));}catch(error){selectedDeliveryPoint={lat:point.lat,lon:point.lon};selectedStreet="Точка на карте";selectedHouse="На карте";streetInput.value=selectedStreet;houseInput.value=selectedHouse;saveDeliveryAddress();const status=document.getElementById("mapAddressStatus");if(status)status.textContent="📍 Точка выбрана по координатам";document.getElementById("deliveryMapOverlay").classList.remove("open");showToast("Точка сохранена","Адрес можно уточнить вручную.");}finally{button.disabled=false;button.textContent="Подтвердить адрес";}}
+
+function setLocationButtonBusy(busy){const button=document.getElementById("locateDeliveryMap");if(button){button.disabled=busy;button.textContent=busy?"…":"◎";}}
+function applyUserLocation(lat,lon){if(!Number.isFinite(lat)||!Number.isFinite(lon))throw new Error("Геолокация вернула некорректные координаты");deliveryMap.setView([lat,lon],18,{animate:true});setTimeout(()=>{deliveryMap.invalidateSize();updateMapHint();},120);showToast("Местоположение найдено","Карта перемещена к вашей геолокации.");}
+function moveMapToUser(){
+ setLocationButtonBusy(true);
+ const finish=()=>setLocationButtonBusy(false);
+ const fail=()=>{finish();showToast("Не удалось определить геолокацию","Проверь разрешение на геолокацию для Telegram или выбери точку вручную.");};
+ try{
+  const tg=window.Telegram&&window.Telegram.WebApp;
+  const manager=tg&&tg.LocationManager;
+  if(manager&&typeof manager.init==="function"&&typeof manager.getLocation==="function"){
+   manager.init(()=>{
+    manager.getLocation(location=>{
+     if(location&&Number.isFinite(Number(location.latitude))&&Number.isFinite(Number(location.longitude))){try{applyUserLocation(Number(location.latitude),Number(location.longitude));finish();}catch(e){fail();}}
+     else fail();
+    });
+   });
+   setTimeout(()=>{if(document.getElementById("locateDeliveryMap")?.disabled)fail();},12000);
+   return;
+  }
+  if(!navigator.geolocation){fail();return;}
+  navigator.geolocation.getCurrentPosition(position=>{
+   try{applyUserLocation(position.coords.latitude,position.coords.longitude);finish();}catch(e){fail();}
+  },fail,{enableHighAccuracy:false,timeout:10000,maximumAge:120000});
+ }catch(error){fail();}
+}
+function openDeliveryMap(){
+ const overlay=document.getElementById("deliveryMapOverlay");overlay.classList.add("open");
+ try{ensureDeliveryMap();const center=selectedDeliveryPoint||DELIVERY_MAP_DEFAULT;deliveryMap.setView([center.lat,center.lon],selectedDeliveryPoint?18:15);setTimeout(()=>{deliveryMap.invalidateSize();updateMapHint();if(!selectedDeliveryPoint)moveMapToUser();},180);}
+ catch(error){overlay.classList.remove("open");alert(error.message||"Не удалось открыть карту.");}
+}
+async function confirmMapDeliveryPoint(){
+ const point=currentMapPoint(),button=document.getElementById("confirmDeliveryMap");
+ button.disabled=true;button.textContent="Определяем адрес…";
+ const fetchWithTimeout=async(url,ms)=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),ms);try{return await fetch(url,{signal:controller.signal,headers:{"Accept":"application/json"}});}finally{clearTimeout(timer);}};
+ try{
+  let properties=null;
+  try{
+   const response=await fetchWithTimeout("https://photon.komoot.io/reverse?lon="+encodeURIComponent(point.lon)+"&lat="+encodeURIComponent(point.lat)+"&lang=default",6500);
+   if(response.ok){const data=await response.json();properties=data.features?.[0]?.properties||null;}
+  }catch(e){/* use coordinates if the reverse-geocoding service is unavailable */}
+  let street=properties&&(properties.street||properties.name),house=properties&&properties.housenumber;
+  selectedDeliveryPoint={lat:point.lat,lon:point.lon};
+  if(street){selectedStreet=street;selectedHouse=house||"На карте";streetInput.value=street;houseInput.value=selectedHouse;}
+  else{selectedStreet=streetInput.value.trim()||"Точка на карте";selectedHouse=houseInput.value.trim()||"На карте";if(!streetInput.value.trim())streetInput.value=selectedStreet;if(!houseInput.value.trim())houseInput.value=selectedHouse;}
+  saveDeliveryAddress();
+  const status=document.getElementById("mapAddressStatus");
+  if(status)status.textContent=street?"📍 "+street+(house?", дом "+house:"")+" · Координаты сохранены":"📍 Точка сохранена по координатам. Если адрес не подставился, укажи улицу и дом вручную.";
+  document.getElementById("deliveryMapOverlay").classList.remove("open");
+  showToast(street?"Адрес выбран":"Точка сохранена",street?(street+(house?", дом "+house:"")):"Не удалось распознать адрес, но координаты точки сохранены.");
+ }catch(error){showToast("Не удалось сохранить точку","Попробуй ещё раз.");}
+ finally{button.disabled=false;button.textContent="Подтвердить адрес";}
+}
 document.getElementById("openDeliveryMap").addEventListener("click",openDeliveryMap);
 document.getElementById("closeDeliveryMap").addEventListener("click",()=>document.getElementById("deliveryMapOverlay").classList.remove("open"));
 document.getElementById("locateDeliveryMap").addEventListener("click",moveMapToUser);
