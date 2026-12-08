@@ -279,11 +279,115 @@ async function handleTelegramWebhook(request, env) {
   return new Response("OK");
 }
 
+async function runIntegrityAudit(env) {
+  const issues = [];
+  const counts = { orders: 0, acceptedMarkers: 0, telegramUsers: 0, adminPhones: 0, products: 0 };
+  const scan = async (prefix, cap = 5000) => {
+    const keys = [];
+    let cursor;
+    let complete = false;
+    while (keys.length < cap) {
+      const page = await env.PHONE_BOOK.list({ prefix, limit: Math.min(1000, cap - keys.length), cursor });
+      keys.push(...(page.keys || []));
+      complete = page.list_complete === true;
+      if (complete || !page.cursor) break;
+      cursor = page.cursor;
+    }
+    return { keys, complete };
+  };
+  const readJson = async key => {
+    try { return await env.PHONE_BOOK.get(key, "json"); }
+    catch { return null; }
+  };
+
+  const orderScan = await scan("order:");
+  const acceptedScan = await scan("accepted:");
+  const userScan = await scan("telegram:");
+  const adminScan = await scan("admin-phone:");
+  counts.orders = orderScan.keys.length;
+  counts.acceptedMarkers = acceptedScan.keys.length;
+  counts.telegramUsers = userScan.keys.length;
+  counts.adminPhones = adminScan.keys.length;
+  if (![orderScan, acceptedScan, userScan, adminScan].every(x => x.complete)) {
+    issues.push("KV_SCAN_LIMIT_REACHED");
+  }
+
+  const orderIds = new Set();
+  for (const entry of orderScan.keys) {
+    const id = entry.name.slice(6);
+    orderIds.add(id);
+    const order = await readJson(entry.name);
+    if (!order || typeof order !== "object") { issues.push("ORDER_JSON_INVALID"); continue; }
+    if (order.orderId !== id) issues.push("ORDER_ID_MISMATCH");
+    if (!["pending", "accepted"].includes(order.status)) issues.push("ORDER_STATUS_INVALID");
+    if (!order.createdAt || !Number.isFinite(Date.parse(order.createdAt))) issues.push("ORDER_DATE_INVALID");
+    if (!Array.isArray(order.items) || order.items.length < 1 || order.items.length > 20) issues.push("ORDER_ITEMS_INVALID");
+    else {
+      const calculated = order.items.reduce((sum, item) => {
+        const price = Number(item.price), qty = Number(item.qty);
+        return sum + (Number.isFinite(price) && Number.isInteger(qty) && qty > 0 ? price * qty : NaN);
+      }, 0);
+      if (!Number.isFinite(calculated) || calculated !== Number(order.total)) issues.push("ORDER_TOTAL_MISMATCH");
+    }
+  }
+  for (const entry of acceptedScan.keys) {
+    const id = entry.name.slice(9);
+    const marker = await readJson(entry.name);
+    if (!marker || !marker.acceptedAt || !Number.isFinite(Date.parse(marker.acceptedAt))) issues.push("ACCEPTED_MARKER_INVALID");
+    if (!orderIds.has(id)) issues.push("ORPHAN_ACCEPTED_MARKER");
+  }
+  for (const entry of userScan.keys) {
+    const record = await readJson(entry.name);
+    if (!record || !record.telegramId || !record.phone || !record.verifiedAt) issues.push("TELEGRAM_USER_RECORD_INVALID");
+  }
+  for (const entry of adminScan.keys) {
+    const record = await readJson(entry.name);
+    if (!record || !record.phone || !record.addedAt) issues.push("ADMIN_PHONE_RECORD_INVALID");
+  }
+
+  try {
+    const menu = await env.PHONE_BOOK.get("shared:menu", "json");
+    if (menu) {
+      if (!Array.isArray(menu.products) || !Array.isArray(menu.categories)) issues.push("MENU_STRUCTURE_INVALID");
+      else {
+        counts.products = menu.products.length;
+        const ids = new Set();
+        for (const product of menu.products) {
+          const id = String(product?.id ?? "");
+          if (!id || ids.has(id)) issues.push("MENU_PRODUCT_ID_INVALID");
+          ids.add(id);
+          if (!product?.n || !product?.c || !Number.isFinite(Number(product?.p)) || Number(product.p) <= 0) issues.push("MENU_PRODUCT_FIELDS_INVALID");
+        }
+      }
+    }
+  } catch { issues.push("MENU_JSON_INVALID"); }
+
+  return {
+    ok: issues.length === 0,
+    checkedAt: new Date().toISOString(),
+    counts,
+    issues: [...new Set(issues)]
+  };
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const origin = request.headers.get("Origin") || "";
     const allowedOrigin = env.ALLOWED_ORIGIN || "https://j86dkqg8nm-lab.github.io";
+
+    if (url.pathname === "/api/watchdog/integrity" && request.method === "GET") {
+      if (!env.BOT_TOKEN || request.headers.get("Authorization") !== "Bearer " + env.BOT_TOKEN) {
+        return json({ ok: false, error: "Unauthorized" }, 401, allowedOrigin);
+      }
+      if (!env.PHONE_BOOK) return json({ ok: false, error: "Storage is not configured" }, 503, allowedOrigin);
+      try {
+        const audit = await runIntegrityAudit(env);
+        return json(audit, audit.ok ? 200 : 503, allowedOrigin);
+      } catch (error) {
+        return json({ ok: false, error: "Integrity audit failed", detail: String(error?.message || "Unknown error").slice(0, 180) }, 502, allowedOrigin);
+      }
+    }
 
     if (url.pathname === "/api/watchdog/repair-webhook" && request.method === "POST") {
       // Private watchdog-only recovery endpoint. The bot token is never returned or logged.
