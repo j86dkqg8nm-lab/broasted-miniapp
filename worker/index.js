@@ -89,15 +89,12 @@ function orderExpiryTime(order) {
 async function saveOrder(env, order) {
   const key = "order:" + order.orderId;
   const expiresAt = orderExpiryTime(order);
-  if (expiresAt !== null) {
-    if (expiresAt <= Date.now()) {
-      await env.PHONE_BOOK.delete(key);
-      return false;
-    }
-    await env.PHONE_BOOK.put(key, JSON.stringify(order), { expiration: Math.ceil(expiresAt / 1000) });
-    return true;
+  // If the original creation time is missing, do not keep the record indefinitely.
+  if (expiresAt === null || expiresAt <= Date.now()) {
+    await env.PHONE_BOOK.delete(key);
+    return false;
   }
-  await env.PHONE_BOOK.put(key, JSON.stringify(order));
+  await env.PHONE_BOOK.put(key, JSON.stringify(order), { expiration: Math.ceil(expiresAt / 1000) });
   return true;
 }
 
@@ -106,6 +103,8 @@ async function cleanupLegacyCustomerPhoneRecords(env) {
   let cursor = await env.PHONE_BOOK.get("telegram:cleanup:v1:cursor");
   const page = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 500, ...(cursor ? { cursor } : {}) });
   for (const entry of page.keys || []) {
+    // Migration metadata is not a Telegram user's phone record.
+    if (entry.name === "telegram:cleanup:v1:done" || entry.name === "telegram:cleanup:v1:cursor") continue;
     const userId = entry.name.slice("telegram:".length);
     const record = await env.PHONE_BOOK.get(entry.name, "json");
     const digits = normalizeAdminPhone(record?.phone);
