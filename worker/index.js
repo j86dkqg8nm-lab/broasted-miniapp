@@ -85,6 +85,60 @@ async function telegramCall(env, method, payload) {
   return result.result;
 }
 
+
+function orderKeyboard(orderId, orderUrl) {
+  return { inline_keyboard: [
+    [{ text: "📲 Открыть заказ", url: orderUrl }],
+    [{ text: "✅ Принять заказ", callback_data: "accept:" + orderId }]
+  ] };
+}
+
+async function markOrderAccepted(env, orderId, chatId, messageId) {
+  const key = "order:" + orderId;
+  const order = await env.PHONE_BOOK.get(key, "json");
+  if (!order) return { ok: false, message: "Заказ не найден или срок хранения истёк." };
+  if (order.status !== "accepted") {
+    order.status = "accepted";
+    order.acceptedAt = new Date().toISOString();
+    await env.PHONE_BOOK.put(key, JSON.stringify(order));
+  }
+  const targetChat = chatId || order.chatId;
+  const targetMessage = messageId || order.messageId;
+  if (targetChat && targetMessage) {
+    await telegramCall(env, "editMessageText", {
+      chat_id: targetChat,
+      message_id: targetMessage,
+      text: (order.message || ("🍗 Заказ " + orderId)) + "\n\n✅ <b>ЗАКАЗ ПРИНЯТ</b>",
+      parse_mode: "HTML",
+      reply_markup: { inline_keyboard: [[{ text: "📲 Открыть заказ", url: order.orderUrl }]] }
+    }).catch(() => {});
+  }
+  return { ok: true, order };
+}
+
+async function handleAdminApi(request, env, pathname) {
+  let body;
+  try { body = await request.json(); } catch { return { status: 400, data: { ok: false, error: "Некорректный запрос" } }; }
+  const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
+  if (!user?.id || String(user.id) !== String(env.ADMIN_CHAT_ID)) {
+    return { status: 403, data: { ok: false, error: "Доступ разрешён только администратору ресторана" } };
+  }
+  const orderId = String(body.orderId || "").trim();
+  if (!/^BR-[A-Za-z0-9-]{4,24}$/.test(orderId)) {
+    return { status: 400, data: { ok: false, error: "Некорректный номер заказа" } };
+  }
+  if (pathname === "/api/admin/order") {
+    const order = await env.PHONE_BOOK.get("order:" + orderId, "json");
+    if (!order) return { status: 404, data: { ok: false, error: "Заказ не найден" } };
+    return { status: 200, data: { ok: true, order } };
+  }
+  if (pathname === "/api/admin/accept") {
+    const result = await markOrderAccepted(env, orderId);
+    return { status: result.ok ? 200 : 404, data: result };
+  }
+  return { status: 404, data: { ok: false, error: "Not found" } };
+}
+
 async function handleTelegramWebhook(request, env) {
   if (!env.WEBHOOK_SECRET || request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {
     return new Response("Forbidden", { status: 403 });
@@ -93,6 +147,24 @@ async function handleTelegramWebhook(request, env) {
 
   let update;
   try { update = await request.json(); } catch { return new Response("Bad request", { status: 400 }); }
+  const callback = update?.callback_query;
+  if (callback) {
+    const adminId = String(env.ADMIN_CHAT_ID || "");
+    const callbackChatId = String(callback.message?.chat?.id || "");
+    const callbackUserId = String(callback.from?.id || "");
+    const match = /^accept:(BR-[A-Za-z0-9-]{4,24})$/.exec(String(callback.data || ""));
+    if (!adminId || callbackChatId !== adminId || callbackUserId !== adminId || !match) {
+      await telegramCall(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Нет доступа к этому действию." }).catch(() => {});
+      return new Response("OK");
+    }
+    const result = await markOrderAccepted(env, match[1], callbackChatId, callback.message.message_id);
+    await telegramCall(env, "answerCallbackQuery", {
+      callback_query_id: callback.id,
+      text: result.ok ? "Заказ принят. Повторные напоминания остановлены." : result.message
+    }).catch(() => {});
+    return new Response("OK");
+  }
+
   const message = update?.message;
   const contact = message?.contact;
   const sender = message?.from;
@@ -136,7 +208,7 @@ export default {
         const configured = await telegramCall(env, "setWebhook", {
           url: "https://broasted-orders-api.j86dkqg8nm.workers.dev/api/telegram-webhook",
           secret_token: env.WEBHOOK_SECRET,
-          allowed_updates: ["message"]
+          allowed_updates: ["message", "callback_query"]
         });
         return json({ ok: true, webhookConfigured: Boolean(configured) }, 200, allowedOrigin);
       } catch (error) {
@@ -155,6 +227,14 @@ export default {
 
     if (url.pathname === "/api/health" && request.method === "GET") {
       return json({ ok: true, service: "BROASTED API", phoneVerification: Boolean(env.PHONE_BOOK) }, 200, allowedOrigin);
+    }
+
+    if ((url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept") && request.method === "POST") {
+      if (!env.BOT_TOKEN || !env.ADMIN_CHAT_ID || !env.PHONE_BOOK) {
+        return json({ ok: false, error: "Админ-сервис ещё не настроен" }, 503, allowedOrigin);
+      }
+      const result = await handleAdminApi(request, env, url.pathname);
+      return json(result.data, result.status, allowedOrigin);
     }
 
     if (url.pathname === "/api/request-phone" && request.method === "POST") {
@@ -240,7 +320,7 @@ export default {
       total += product.price * qty;
     }
 
-    const orderId = "BR-" + Date.now().toString().slice(-8);
+    const orderId = "BR-" + crypto.randomUUID().replace(/-/g, "").slice(0, 8).toUpperCase();
     const lines = items.map(item =>
       "• " + escapeHtml(item.name) + " × " + item.qty + " — " + (item.price * item.qty).toLocaleString("ru-RU") + " ₽"
     ).join("\n");
@@ -260,25 +340,52 @@ export default {
       "Telegram ID клиента: " + user.id
     ].filter(Boolean).join("\n");
 
-    let telegramResponse;
+    const orderUrl = "https://t.me/BroastedZakaz_bot?startapp=order_" + orderId;
+    let sentMessage;
     try {
-      telegramResponse = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/sendMessage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: env.ADMIN_CHAT_ID,
-          text: message,
-          parse_mode: "HTML",
-          disable_web_page_preview: true
-        })
+      sentMessage = await telegramCall(env, "sendMessage", {
+        chat_id: env.ADMIN_CHAT_ID,
+        text: message + "\\n\\n⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>",
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+        reply_markup: orderKeyboard(orderId, orderUrl)
       });
     } catch {
-      return json({ ok: false, error: "Не удалось связаться с Telegram. Заказ не отправлен." }, 502, allowedOrigin);
-    }
-    const telegramResult = await telegramResponse.json().catch(() => ({}));
-    if (!telegramResponse.ok || !telegramResult.ok) {
       return json({ ok: false, error: "Telegram не принял уведомление. Проверьте настройки бота." }, 502, allowedOrigin);
     }
+    const orderRecord = {
+      orderId, status: "pending", createdAt: new Date().toISOString(),
+      chatId: String(env.ADMIN_CHAT_ID), messageId: sentMessage.message_id,
+      message, orderUrl, customer, phone, address, comment, mode, items, total,
+      lastReminderAt: Date.now(), reminderCount: 0
+    };
+    await env.PHONE_BOOK.put("order:" + orderId, JSON.stringify(orderRecord));
     return json({ ok: true, orderId, total }, 200, allowedOrigin);
+  }
+  ,
+
+  async scheduled(controller, env, ctx) {
+    if (!env.PHONE_BOOK || !env.BOT_TOKEN) return;
+    const listed = await env.PHONE_BOOK.list({ prefix: "order:", limit: 1000 });
+    const now = Date.now();
+    for (const entry of listed.keys || []) {
+      const order = await env.PHONE_BOOK.get(entry.name, "json");
+      if (!order || order.status !== "pending" || now - Number(order.lastReminderAt || 0) < 55000) continue;
+      const reminder = "🔔 <b>ЗАКАЗ ВСЁ ЕЩЁ НЕ ПРИНЯТ</b>\\nЗаказ: <b>" + escapeHtml(order.orderId) + "</b>\\nСумма: <b>" + Number(order.total || 0).toLocaleString("ru-RU") + " ₽</b>\\nНажмите «Принять заказ», чтобы остановить напоминания.";
+      try {
+        await telegramCall(env, "sendMessage", {
+          chat_id: order.chatId,
+          text: reminder,
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
+          reply_markup: orderKeyboard(order.orderId, order.orderUrl)
+        });
+        order.lastReminderAt = now;
+        order.reminderCount = Number(order.reminderCount || 0) + 1;
+        await env.PHONE_BOOK.put(entry.name, JSON.stringify(order));
+      } catch (error) {
+        // Keep the order pending; the next scheduled run will retry.
+      }
+    }
   }
 };
