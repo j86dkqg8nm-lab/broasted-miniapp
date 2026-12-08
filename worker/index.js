@@ -156,6 +156,24 @@ async function handleAdminApi(request, env, pathname) {
     }
     return { status: 200, data: { ok: true, contacts } };
   }
+  if (pathname === "/api/admin/menu") {
+    const products = Array.isArray(body.products) ? body.products : [];
+    const categories = Array.isArray(body.categories) ? body.categories : [];
+    if (products.length > 200 || categories.length > 80) return { status: 400, data: { ok: false, error: "Слишком много товаров или категорий." } };
+    const cleanProducts = products.map(p => ({
+      id: String(p.id).slice(0, 40), c: String(p.c || "").slice(0, 80),
+      n: String(p.n || "").slice(0, 120), d: String(p.d || "").slice(0, 500),
+      p: Math.max(0, Math.round(Number(p.p) || 0)), e: String(p.e || "🍗").slice(0, 16),
+      composition: String(p.composition || "").slice(0, 2000),
+      kbju: String(p.kbju || "").slice(0, 300),
+      image: typeof p.image === "string" && p.image.startsWith("data:image/") ? p.image : ""
+    }));
+    if (cleanProducts.some(p => !p.n || !p.c || !p.p)) return { status: 400, data: { ok: false, error: "У каждого товара должны быть название, категория и цена." } };
+    const value = JSON.stringify({ products: cleanProducts, categories: categories.map(x => String(x).slice(0, 80)).filter(Boolean).slice(0, 80), updatedAt: new Date().toISOString() });
+    if (new TextEncoder().encode(value).length > 20 * 1024 * 1024) return { status: 413, data: { ok: false, error: "Меню слишком большое. Уменьши размер фотографий." } };
+    await env.PHONE_BOOK.put("shared:menu", value);
+    return { status: 200, data: { ok: true, updatedAt: new Date().toISOString() } };
+  }
   if (pathname === "/api/admin/orders") {
     const listed = await env.PHONE_BOOK.list({ prefix: "order:", limit: 1000 });
     const orders = [];
@@ -272,7 +290,12 @@ export default {
       return json({ ok: true, service: "BROASTED API", phoneVerification: Boolean(env.PHONE_BOOK) }, 200, allowedOrigin);
     }
 
-    if ((url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/contacts") && request.method === "POST") {
+    if (url.pathname === "/api/menu" && request.method === "GET") {
+      const menu = await env.PHONE_BOOK.get("shared:menu", "json");
+      return json({ ok: true, products: menu?.products || null, categories: menu?.categories || null, updatedAt: menu?.updatedAt || null }, 200, allowedOrigin);
+    }
+
+    if ((url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu") && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.ADMIN_CHAT_ID || !env.PHONE_BOOK) {
         return json({ ok: false, error: "Админ-сервис ещё не настроен" }, 503, allowedOrigin);
       }
