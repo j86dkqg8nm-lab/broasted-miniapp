@@ -225,11 +225,24 @@ async function handleAdminApi(request, env, pathname) {
     return { status: 200, data: { ok: true, updatedAt: new Date().toISOString() } };
   }
   if (pathname === "/api/admin/orders") {
-    const listed = await env.PHONE_BOOK.list({ prefix: "order:", limit: 1000 });
+    let orderIds = await env.PHONE_BOOK.get("orders:index", "json");
+    if (!Array.isArray(orderIds)) orderIds = [];
     const orders = [];
-    for (const entry of listed.keys || []) {
-      const order = await env.PHONE_BOOK.get(entry.name, "json");
+    for (const id of orderIds.slice(-1000).reverse()) {
+      const order = await env.PHONE_BOOK.get("order:" + String(id), "json");
       if (order) orders.push(order);
+    }
+    // Backward-compatible fallback for older orders created before the index existed.
+    if (!orders.length) {
+      try {
+        const listed = await env.PHONE_BOOK.list({ prefix: "order:", limit: 1000 });
+        for (const entry of listed.keys || []) {
+          const order = await env.PHONE_BOOK.get(entry.name, "json");
+          if (order) orders.push(order);
+        }
+      } catch {
+        // Keep the admin panel usable even when the daily KV list quota is exhausted.
+      }
     }
     orders.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
     return { status: 200, data: { ok: true, orders } };
@@ -681,14 +694,21 @@ export default {
       lastReminderAt: Date.now(), reminderCount: 0
     };
     await env.PHONE_BOOK.put("order:" + orderId, JSON.stringify(orderRecord));
+    // Maintain a direct order index so the admin panel and reminders do not need KV.list().
+    const orderIndex = await env.PHONE_BOOK.get("orders:index", "json");
+    const nextOrderIndex = Array.isArray(orderIndex) ? orderIndex : [];
+    if (!nextOrderIndex.includes(orderId)) nextOrderIndex.push(orderId);
+    await env.PHONE_BOOK.put("orders:index", JSON.stringify(nextOrderIndex.slice(-5000)));
     return json({ ok: true, orderId, total }, 200, allowedOrigin);
   },
 
   async scheduled(controller, env, ctx) {
     if (!env.PHONE_BOOK || !env.BOT_TOKEN) return;
-    const listed = await env.PHONE_BOOK.list({ prefix: "order:", limit: 1000 });
+    let orderIds = await env.PHONE_BOOK.get("orders:index", "json");
+    if (!Array.isArray(orderIds) || !orderIds.length) return;
     const now = Date.now();
-    for (const entry of listed.keys || []) {
+    for (const orderIdFromIndex of orderIds.slice(-1000)) {
+      const entry = { name: "order:" + String(orderIdFromIndex) };
       const order = await env.PHONE_BOOK.get(entry.name, "json");
       if (!order || order.status !== "pending" || now - Number(order.lastReminderAt || 0) < 55000) continue;
       const orderId = order.orderId || entry.name.slice("order:".length);
