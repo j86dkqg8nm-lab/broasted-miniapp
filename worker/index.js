@@ -441,24 +441,24 @@ export default {
             !Array.isArray(menu.categories) || menu.categories.length < 1) {
           return json({ ok: false, dependency: "catalog", error: "Каталог заказов недоступен или пуст" }, 503, allowedOrigin);
         }
-        let kvList;
+        let kvListAvailable = true;
+        let kvListDetail = null;
         try {
-          kvList = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 1 });
+          await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 1 });
         } catch (error) {
-          return json({
-            ok: false,
-            dependency: "KV.list",
-            error: "KV list недоступен",
-            detail: String(error?.message || "KV list failed").slice(0, 180),
-            orderIntakeFallback: "При оформлении заказа используется уведомление владельцу"
-          }, 503, allowedOrigin);
+          // KV.list is used for staff fan-out and scheduled reminders, but order intake
+          // has an owner-only fallback and must remain available when the daily list quota is exhausted.
+          kvListAvailable = false;
+          kvListDetail = String(error?.message || "KV list failed").slice(0, 180);
         }
         await telegramCall(env, "getMe", {});
         return json({
           ok: true,
-          checks: { catalogRead: true, kvList: true, telegramApi: true },
+          checks: { catalogRead: true, kvList: kvListAvailable, telegramApi: true, ownerFallback: true },
+          degraded: !kvListAvailable,
+          warning: kvListAvailable ? null : "KV.list недоступен: новые заказы продолжают приниматься, уведомление отправляется владельцу; дополнительные уведомления сотрудникам и напоминания могут быть ограничены.",
+          detail: kvListDetail,
           products: menu.products.length,
-          registeredTelegramUsersSample: (kvList.keys || []).length,
           checkedAt: new Date().toISOString()
         }, 200, allowedOrigin);
       } catch (error) {
