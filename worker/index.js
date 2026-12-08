@@ -428,6 +428,49 @@ export default {
       }
     }
 
+    if (url.pathname === "/api/watchdog/order-readiness" && request.method === "GET") {
+      if (!env.BOT_TOKEN || request.headers.get("Authorization") !== "Bearer " + env.BOT_TOKEN) {
+        return json({ ok: false, error: "Unauthorized" }, 401, allowedOrigin);
+      }
+      if (!env.PHONE_BOOK || !env.ADMIN_CHAT_ID) {
+        return json({ ok: false, error: "Order service is not configured" }, 503, allowedOrigin);
+      }
+      try {
+        const menu = await env.PHONE_BOOK.get("shared:menu", "json");
+        if (!menu || !Array.isArray(menu.products) || menu.products.length < 1 ||
+            !Array.isArray(menu.categories) || menu.categories.length < 1) {
+          return json({ ok: false, dependency: "catalog", error: "Каталог заказов недоступен или пуст" }, 503, allowedOrigin);
+        }
+        let kvList;
+        try {
+          kvList = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 1 });
+        } catch (error) {
+          return json({
+            ok: false,
+            dependency: "KV.list",
+            error: "KV list недоступен",
+            detail: String(error?.message || "KV list failed").slice(0, 180),
+            orderIntakeFallback: "При оформлении заказа используется уведомление владельцу"
+          }, 503, allowedOrigin);
+        }
+        await telegramCall(env, "getMe", {});
+        return json({
+          ok: true,
+          checks: { catalogRead: true, kvList: true, telegramApi: true },
+          products: menu.products.length,
+          registeredTelegramUsersSample: (kvList.keys || []).length,
+          checkedAt: new Date().toISOString()
+        }, 200, allowedOrigin);
+      } catch (error) {
+        return json({
+          ok: false,
+          dependency: "order-readiness",
+          error: "Проверка готовности оформления заказа не пройдена",
+          detail: String(error?.message || "Unknown error").slice(0, 180)
+        }, 503, allowedOrigin);
+      }
+    }
+
     if (url.pathname === "/api/watchdog/repair-webhook" && request.method === "POST") {
       // Private watchdog-only recovery endpoint. The bot token is never returned or logged.
       if (!env.BOT_TOKEN || request.headers.get("Authorization") !== "Bearer " + env.BOT_TOKEN) {
