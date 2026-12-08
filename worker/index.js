@@ -75,6 +75,58 @@ async function telegramCall(env, method, payload) {
 }
 
 
+const ORDER_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const ORDER_CLEANUP_BATCH_SIZE = 100;
+
+function orderExpiryTime(order) {
+  if (!order || !["completed", "cancelled"].includes(order.status)) return null;
+  const terminalAt = order.completedAt || order.cancelledAt || order.statusUpdatedAt || order.createdAt;
+  const timestamp = Date.parse(terminalAt || "");
+  return Number.isFinite(timestamp) ? timestamp + ORDER_RETENTION_MS : Date.now() + ORDER_RETENTION_MS;
+}
+
+async function saveOrder(env, order) {
+  const key = "order:" + order.orderId;
+  const expiresAt = orderExpiryTime(order);
+  if (expiresAt !== null) {
+    const remainingSeconds = Math.ceil((expiresAt - Date.now()) / 1000);
+    if (remainingSeconds <= 0) {
+      await env.PHONE_BOOK.delete(key);
+      return false;
+    }
+    await env.PHONE_BOOK.put(key, JSON.stringify(order), { expirationTtl: Math.max(60, remainingSeconds) });
+    return true;
+  }
+  await saveOrder(env, order);
+  return true;
+}
+
+async function cleanupOldOrders(env, now) {
+  const ids = await env.PHONE_BOOK.get("orders:index", "json");
+  if (!Array.isArray(ids) || !ids.length) return { scanned: 0, deleted: 0 };
+  const savedCursor = Number(await env.PHONE_BOOK.get("orders:cleanup:cursor")) || 0;
+  const start = savedCursor >= ids.length ? 0 : savedCursor;
+  const batch = ids.slice(start, start + ORDER_CLEANUP_BATCH_SIZE);
+  let deleted = 0;
+  for (const rawId of batch) {
+    const orderId = String(rawId);
+    const order = await env.PHONE_BOOK.get("order:" + orderId, "json");
+    if (!order) continue;
+    const expiresAt = orderExpiryTime(order);
+    if (expiresAt === null) continue;
+    if (expiresAt <= now) {
+      await env.PHONE_BOOK.delete("order:" + orderId);
+      await env.PHONE_BOOK.delete("accepted:" + orderId);
+      deleted++;
+    } else {
+      await saveOrder(env, order);
+    }
+  }
+  const nextCursor = start + batch.length >= ids.length ? 0 : start + batch.length;
+  await env.PHONE_BOOK.put("orders:cleanup:cursor", String(nextCursor), { expirationTtl: 365 * 24 * 60 * 60 });
+  return { scanned: batch.length, deleted };
+}
+
 function orderKeyboard(orderId, orderUrl) {
   return { inline_keyboard: [
     [{ text: "📲 Открыть заказ", url: orderUrl }],
@@ -115,7 +167,7 @@ async function notifyCustomerStatus(env, order) {
       event.notifiedAt = new Date().toISOString();
       delete event.notificationError;
       changed = true;
-      await env.PHONE_BOOK.put("order:" + order.orderId, JSON.stringify(order));
+      await saveOrder(env, order);
     } catch (error) {
       event.notificationError = String(error?.message || "Telegram notification failed").slice(0, 180);
       changed = true;
@@ -139,7 +191,7 @@ async function markOrderAccepted(env, orderId, chatId, messageId) {
     order.statusHistory.push({ status: "accepted", at: now });
   }
   // Persistent stop marker protects against a cron run holding an old pending snapshot.
-  await env.PHONE_BOOK.put("accepted:" + orderId, JSON.stringify({ acceptedAt: order.acceptedAt || new Date().toISOString() }));
+  await env.PHONE_BOOK.put("accepted:" + orderId, JSON.stringify({ acceptedAt: order.acceptedAt || new Date().toISOString() }), { expirationTtl: 24 * 60 * 60 });
   await env.PHONE_BOOK.put(key, JSON.stringify(order));
   await notifyCustomerStatus(env, order);
   const targetChat = chatId || order.chatId;
@@ -190,7 +242,7 @@ async function updateOrderStatus(env, orderId, nextStatus) {
   if (timestampFields[nextStatus]) order[timestampFields[nextStatus]] = now;
   if (nextStatus === "accepted") {
     // Keep the existing persistent marker so scheduled reminders stop permanently.
-    await env.PHONE_BOOK.put("accepted:" + orderId, JSON.stringify({ acceptedAt: now }));
+    await env.PHONE_BOOK.put("accepted:" + orderId, JSON.stringify({ acceptedAt: now }), { expirationTtl: 24 * 60 * 60 });
   }
   await env.PHONE_BOOK.put(key, JSON.stringify(order));
   await notifyCustomerStatus(env, order);
@@ -799,7 +851,7 @@ export default {
       adminChatIds, message, orderUrl, customer, phone, address, comment, mode, items, total,
       lastReminderAt: Date.now(), reminderCount: 0
     };
-    await env.PHONE_BOOK.put("order:" + orderId, JSON.stringify(orderRecord));
+    await saveOrder(env, orderRecord);
     // Maintain a direct order index so the admin panel and reminders do not need KV.list().
     const orderIndex = await env.PHONE_BOOK.get("orders:index", "json");
     const nextOrderIndex = Array.isArray(orderIndex) ? orderIndex : [];
@@ -810,9 +862,10 @@ export default {
 
   async scheduled(controller, env, ctx) {
     if (!env.PHONE_BOOK || !env.BOT_TOKEN) return;
+    const now = Date.now();
+    await cleanupOldOrders(env, now).catch(() => {});
     let orderIds = await env.PHONE_BOOK.get("orders:index", "json");
     if (!Array.isArray(orderIds) || !orderIds.length) return;
-    const now = Date.now();
     for (const orderIdFromIndex of orderIds.slice(-1000)) {
       const entry = { name: "order:" + String(orderIdFromIndex) };
       const order = await env.PHONE_BOOK.get(entry.name, "json");
@@ -847,7 +900,7 @@ export default {
         if (current && current.status === "pending" && !(await env.PHONE_BOOK.get("accepted:" + orderId))) {
           current.lastReminderAt = now;
           current.reminderCount = Number(current.reminderCount || 0) + 1;
-          await env.PHONE_BOOK.put(entry.name, JSON.stringify(current));
+          await saveOrder(env, current);
         }
       }
     }
