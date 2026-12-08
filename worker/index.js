@@ -174,7 +174,7 @@ export default {
     if (url.pathname !== "/api/orders" || request.method !== "POST") {
       return json({ ok: false, error: "Not found" }, 404, allowedOrigin);
     }
-    if (!env.BOT_TOKEN || !env.ADMIN_CHAT_ID) {
+    if (!env.BOT_TOKEN || !env.ADMIN_CHAT_ID || !env.PHONE_BOOK) {
       return json({ ok: false, error: "Сервис заказов ещё не настроен" }, 503, allowedOrigin);
     }
 
@@ -186,8 +186,17 @@ export default {
     if (!user || !user.id) {
       return json({ ok: false, error: "Откройте приложение через Telegram и попробуйте снова" }, 401, allowedOrigin);
     }
+    const verifiedContact = await env.PHONE_BOOK.get("telegram:" + user.id, "json");
+    if (!verifiedContact?.phone) {
+      return json({ ok: false, error: "Сначала подтвердите свой номер через Telegram" }, 403, allowedOrigin);
+    }
+    const submittedPhoneDigits = String(body.phone || "").replace(/\\D/g, "");
+    const verifiedPhoneDigits = String(verifiedContact.phone).replace(/\\D/g, "");
+    if (!submittedPhoneDigits || submittedPhoneDigits !== verifiedPhoneDigits) {
+      return json({ ok: false, error: "Номер телефона не совпадает с подтверждённым Telegram-контактом" }, 403, allowedOrigin);
+    }
     const customer = String(body.customer || "").trim().slice(0, 80);
-    const phone = String(body.phone || "").trim().slice(0, 40);
+    const phone = String(verifiedContact.phone).trim().slice(0, 40);
     const address = String(body.address || "").trim().slice(0, 240);
     const comment = String(body.comment || "").trim().slice(0, 500);
     const mode = body.mode === "delivery" ? "delivery" : "pickup";
