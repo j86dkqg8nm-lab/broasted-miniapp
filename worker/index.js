@@ -83,7 +83,8 @@ const ORDER_CLEANUP_BATCH_SIZE = 100;
 function orderExpiryTime(order) {
   if (!order) return null;
   const timestamp = Date.parse(order.createdAt || "");
-  return Number.isFinite(timestamp) ? timestamp + ORDER_RETENTION_MS : null;
+  const retentionMs = Number(order.retentionMs) === 60 * 60 * 1000 ? 60 * 60 * 1000 : ORDER_RETENTION_MS;
+  return Number.isFinite(timestamp) ? timestamp + retentionMs : null;
 }
 
 async function saveOrder(env, order) {
