@@ -865,7 +865,6 @@ export default {
     // deliver them to Telegram, but never persist them in the server KV.
     const ownerContact = await env.PHONE_BOOK.get("telegram:" + String(env.ADMIN_CHAT_ID), "json");
     const isOwnerTestOrder =
-      String(user.id) === String(env.ADMIN_CHAT_ID) &&
       normalizeAdminPhone(phone) !== "" &&
       normalizeAdminPhone(phone) === normalizeAdminPhone(ownerContact?.phone);
 
