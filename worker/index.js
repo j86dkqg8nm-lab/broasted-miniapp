@@ -97,7 +97,7 @@ async function saveOrder(env, order) {
     await env.PHONE_BOOK.put(key, JSON.stringify(order), { expirationTtl: Math.max(60, remainingSeconds) });
     return true;
   }
-  await saveOrder(env, order);
+  await env.PHONE_BOOK.put(key, JSON.stringify(order));
   return true;
 }
 
@@ -241,10 +241,10 @@ async function updateOrderStatus(env, orderId, nextStatus) {
   };
   if (timestampFields[nextStatus]) order[timestampFields[nextStatus]] = now;
   if (nextStatus === "accepted") {
-    // Keep the existing persistent marker so scheduled reminders stop permanently.
+    // The marker is only a short-lived race guard; the order status itself stops reminders.
     await env.PHONE_BOOK.put("accepted:" + orderId, JSON.stringify({ acceptedAt: now }), { expirationTtl: 24 * 60 * 60 });
   }
-  await env.PHONE_BOOK.put(key, JSON.stringify(order));
+  await saveOrder(env, order);
   await notifyCustomerStatus(env, order);
   const updatedOrder = await env.PHONE_BOOK.get(key, "json") || order;
   return { ok: true, order: updatedOrder };
