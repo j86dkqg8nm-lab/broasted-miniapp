@@ -60,6 +60,28 @@ function applyCustomerProfile(profile){document.getElementById("customer").value
 function showRegistrationIfNeeded(){const profile=loadCustomerProfile();const gate=document.getElementById("registrationGate");if(profile){gate.classList.add("hidden");applyCustomerProfile(profile);}else{gate.classList.remove("hidden");}}
 const REGISTRATION_API="https://broasted-orders-api.j86dkqg8nm.workers.dev";
 
+async function syncServerOrderStatuses(){
+ const webApp=window.Telegram?.WebApp;
+ if(!webApp?.initData)return;
+ try{
+  const response=await fetch(REGISTRATION_API+"/api/admin/orders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:webApp.initData})});
+  const result=await response.json().catch(()=>({}));
+  if(!response.ok||!result.ok||!Array.isArray(result.orders))return;
+  let changed=false;
+  for(const serverOrder of result.orders){
+   const local=demoOrders.find(item=>item.id===serverOrder.orderId);
+   if(!local)continue;
+   const nextStatus=serverOrder.status==="accepted"?"Готовится":"Новый";
+   if(local.status==="Новый"&&nextStatus!=="Новый"){local.status=nextStatus;changed=true;}
+  }
+  if(changed){
+   saveDemoOrders();
+   renderAdmin();
+   syncOrderAlarm();
+  }
+ }catch(error){/* Retry on the next refresh. */}
+}
+
 const linkedOrderOverlay=document.getElementById("serverOrderOverlay");
 const linkedOrderContent=document.getElementById("serverOrderContent");
 document.getElementById("serverOrderClose").onclick=()=>linkedOrderOverlay.classList.add("hidden");
@@ -340,5 +362,5 @@ placeOrder.onclick=async()=>{
  demoOrders.push(order);addOrderToAccountHistory(order);recordOrderedItems(items);for(const item of items){const stock=getStock(item.id);if(stock!==null)productStocks[String(item.id)]=Math.max(0,stock-item.qty);}saveStocks();saveDemoOrders();cart={};updateCart();renderMenu();renderStockManager();checkout.classList.add("hidden");
  showNewOrderToast(order);enableOrderAlarm();
 };
-renderMenu();updateCart();updateAdminBadge();updateWorkStatus();renderStockManager();openLinkedServerOrder();setInterval(()=>{refreshExpiredStops();updateWorkStatus();},30000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshExpiredStops();});
+renderMenu();updateCart();updateAdminBadge();updateWorkStatus();renderStockManager();openLinkedServerOrder();syncServerOrderStatuses();setInterval(()=>{refreshExpiredStops();updateWorkStatus();syncServerOrderStatuses();},15000);document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshExpiredStops();syncServerOrderStatuses();}});
 </script></body></html>
