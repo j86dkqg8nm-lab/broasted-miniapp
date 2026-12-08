@@ -330,6 +330,57 @@ function updateRegistrationPhoneMode(){
 }
 updateRegistrationPhoneMode();
 showRegistrationIfNeeded();
+
+// Keep the Mini App in sync while the customer switches to the bot to share their contact.
+// This lets the registration finish as soon as Telegram delivers the verified contact.
+let phoneStatusWatchTimer=null;
+const phoneStatusWatchStartedAt=Date.now();
+async function refreshVerifiedPhoneFromTelegram(){
+ if(phoneVerificationRunning||document.getElementById("registrationGate").classList.contains("hidden"))return;
+ const initData=window.Telegram?.WebApp?.initData;
+ if(!initData)return;
+ try{
+  const response=await fetch(REGISTRATION_API+"/api/phone-status",{
+   method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})
+  });
+  const result=await response.json().catch(()=>({}));
+  if(!response.ok||!result.ok)return;
+  if(result.verified&&result.phone){
+   registrationPhoneInput.value=result.phone;
+   const name=document.getElementById("registrationName").value.trim();
+   if(name.length>=2){
+    const profile={name,phone:result.phone,phoneVerified:true};
+    localStorage.setItem(PROFILE_KEY,JSON.stringify(profile));
+    showRegistrationIfNeeded();
+    showToast("Телефон подтверждён","Регистрация завершена. Добро пожаловать в BROASTED!");
+   }else{
+    setPhoneVerificationStatus("✅ Номер подтверждён. Укажите имя и нажмите «Зарегистрироваться».");
+   }
+   if(phoneStatusWatchTimer){clearInterval(phoneStatusWatchTimer);phoneStatusWatchTimer=null;}
+  }else if(!phoneVerificationStatus.textContent||phoneVerificationStatus.textContent.includes("Номер телефона будет получен")){
+   setPhoneVerificationStatus("Откройте чат с @BroastedZakaz_bot и нажмите «Поделиться моим номером». После подтверждения регистрация продолжится автоматически.");
+  }
+ }catch(error){
+  console.warn("BROASTED phone status check failed:",error);
+ }
+}
+function stopPhoneStatusWatch(){
+ if(phoneStatusWatchTimer){clearInterval(phoneStatusWatchTimer);phoneStatusWatchTimer=null;}
+}
+function startPhoneStatusWatch(){
+ if(phoneStatusWatchTimer||document.getElementById("registrationGate").classList.contains("hidden"))return;
+ refreshVerifiedPhoneFromTelegram();
+ phoneStatusWatchTimer=setInterval(()=>{
+  if(document.getElementById("registrationGate").classList.contains("hidden")||
+     Date.now()-phoneStatusWatchStartedAt>10*60*1000){stopPhoneStatusWatch();return;}
+  if(document.visibilityState==="visible")refreshVerifiedPhoneFromTelegram();
+ },4000);
+}
+document.addEventListener("visibilitychange",()=>{
+ if(document.visibilityState==="visible")refreshVerifiedPhoneFromTelegram();
+});
+window.addEventListener("focus",refreshVerifiedPhoneFromTelegram);
+startPhoneStatusWatch();
 const AVATAR_KEY="broasted_avatar_v1"+identitySuffix();
 function defaultAvatarData(){const id=appIdentity();let hash=2166136261;for(let i=0;i<id.length;i++){hash^=id.charCodeAt(i);hash=Math.imul(hash,16777619);}const palettes=[["#ff8b45","#512d77"],["#65c7b5","#164b59"],["#f2c14e","#784421"],["#e879a8","#632b59"],["#8b9cff","#303b78"],["#b6d96c","#36552b"],["#ff7777","#713333"],["#b78cff","#49306d"]];const p=palettes[(hash>>>0)%palettes.length],eye=(hash>>>4)%3,mouth=(hash>>>7)%3;const eyes=eye===0?'<circle cx="38" cy="43" r="5" fill="#171717"/><circle cx="62" cy="43" r="5" fill="#171717"/>':eye===1?'<ellipse cx="38" cy="43" rx="4" ry="7" fill="#171717"/><ellipse cx="62" cy="43" rx="4" ry="7" fill="#171717"/>':'<circle cx="38" cy="43" r="7" fill="#fff"/><circle cx="62" cy="43" r="7" fill="#fff"/><circle cx="38" cy="43" r="3" fill="#171717"/><circle cx="62" cy="43" r="3" fill="#171717"/>';const mouths=['<path d="M38 62 Q50 75 62 62" fill="none" stroke="#171717" stroke-width="5" stroke-linecap="round"/>','<ellipse cx="50" cy="65" rx="8" ry="10" fill="#171717"/>','<path d="M38 65 Q50 55 62 65" fill="none" stroke="#171717" stroke-width="5" stroke-linecap="round"/>'];const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="49" fill="'+p[0]+'"/><path d="M14 31 Q5 8 28 20 M72 20 Q95 8 86 31" fill="none" stroke="'+p[1]+'" stroke-width="9" stroke-linecap="round"/><ellipse cx="50" cy="53" rx="34" ry="36" fill="#fff2d8"/><path d="M24 33 Q50 8 76 33" fill="none" stroke="'+p[1]+'" stroke-width="8" stroke-linecap="round"/>'+eyes+'<circle cx="29" cy="56" r="4" fill="#f28b86" opacity=".8"/><circle cx="71" cy="56" r="4" fill="#f28b86" opacity=".8"/>'+mouths[mouth]+'<circle cx="18" cy="78" r="5" fill="'+p[1]+'"/><circle cx="82" cy="78" r="5" fill="'+p[1]+'"/></svg>';return "data:image/svg+xml;charset=UTF-8,"+encodeURIComponent(svg);}function renderAccountAvatar(){const avatar=document.getElementById("accountAvatar");let src="";try{src=localStorage.getItem(AVATAR_KEY)||"";}catch{}const shown=src||defaultAvatarData();avatar.innerHTML='<img alt="Аватар профиля" src="'+shown+'">';renderAccountButton(shown);}function renderAccountButton(src=null){const button=document.getElementById("openAccount"),profile=loadCustomerProfile();if(src===null){try{src=localStorage.getItem(AVATAR_KEY)||"";}catch{src="";}src=src||defaultAvatarData();}button.innerHTML='<img alt="Аватар профиля" src="'+src+'" style="display:block;width:100%;height:100%;object-fit:cover;border-radius:50%">';button.title=profile?.name?("Личный кабинет: "+profile.name):"Личный кабинет";button.setAttribute("aria-label",button.title);}
 
