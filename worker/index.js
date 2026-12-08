@@ -75,14 +75,20 @@ async function telegramCall(env, method, payload) {
 }
 
 
-const ORDER_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const COMPLETED_ORDER_RETENTION_MS = 5 * 24 * 60 * 60 * 1000;
+const CANCELLED_ORDER_RETENTION_MS = 3 * 24 * 60 * 60 * 1000;
+const TEMPORARY_DATA_RETENTION_SECONDS = 3 * 24 * 60 * 60;
 const ORDER_CLEANUP_BATCH_SIZE = 100;
 
 function orderExpiryTime(order) {
   if (!order || !["completed", "cancelled"].includes(order.status)) return null;
-  const terminalAt = order.completedAt || order.cancelledAt || order.statusUpdatedAt || order.createdAt;
+  const isCompleted = order.status === "completed";
+  const terminalAt = isCompleted
+    ? (order.completedAt || order.statusUpdatedAt || order.createdAt)
+    : (order.cancelledAt || order.statusUpdatedAt || order.createdAt);
   const timestamp = Date.parse(terminalAt || "");
-  return Number.isFinite(timestamp) ? timestamp + ORDER_RETENTION_MS : Date.now() + ORDER_RETENTION_MS;
+  const retention = isCompleted ? COMPLETED_ORDER_RETENTION_MS : CANCELLED_ORDER_RETENTION_MS;
+  return Number.isFinite(timestamp) ? timestamp + retention : Date.now() + retention;
 }
 
 async function saveOrder(env, order) {
@@ -131,7 +137,7 @@ async function cleanupOldOrders(env, now) {
     await env.PHONE_BOOK.put("orders:cleanup:done", "1");
     await env.PHONE_BOOK.delete("orders:cleanup:cursor");
   } else {
-    await env.PHONE_BOOK.put("orders:cleanup:cursor", String(start + batch.length), { expirationTtl: 365 * 24 * 60 * 60 });
+    await env.PHONE_BOOK.put("orders:cleanup:cursor", String(start + batch.length), { expirationTtl: TEMPORARY_DATA_RETENTION_SECONDS });
   }
   return { scanned: batch.length, deleted, complete };
 }
