@@ -82,17 +82,55 @@ function orderKeyboard(orderId, orderUrl) {
   ] };
 }
 
+async function notifyCustomerStatus(env, order) {
+  if (!order?.telegramId || !Array.isArray(order.statusHistory)) return;
+  const labels = {
+    accepted: ["✅ Заказ принят!", "Заведение подтвердило ваш заказ. Скоро начнём приготовление."],
+    preparing: ["👨‍🍳 Ваш заказ готовится!", "Кухня уже занимается вашим заказом."],
+    ready: ["🎉 Ваш заказ готов!", "Можно забирать заказ из BROASTED."],
+    completed: ["✅ Заказ завершён", "Спасибо, что выбрали BROASTED!"],
+    cancelled: ["❌ Заказ отменён", "Если у вас есть вопросы, свяжитесь с заведением."]
+  };
+  let changed = false;
+  for (const event of order.statusHistory) {
+    if (event.notifiedAt || !labels[event.status]) continue;
+    const [title, description] = labels[event.status];
+    try {
+      await telegramCall(env, "sendMessage", {
+        chat_id: order.telegramId,
+        text: title + "\\nЗаказ: " + order.orderId + "\\n\\n" + description,
+        disable_web_page_preview: true
+      });
+      event.notifiedAt = new Date().toISOString();
+      delete event.notificationError;
+      changed = true;
+      await env.PHONE_BOOK.put("order:" + order.orderId, JSON.stringify(order));
+    } catch (error) {
+      event.notificationError = String(error?.message || "Telegram notification failed").slice(0, 180);
+      changed = true;
+      await env.PHONE_BOOK.put("order:" + order.orderId, JSON.stringify(order));
+      break;
+    }
+  }
+  return changed;
+}
+
 async function markOrderAccepted(env, orderId, chatId, messageId) {
   const key = "order:" + orderId;
   const order = await env.PHONE_BOOK.get(key, "json");
   if (!order) return { ok: false, message: "Заказ не найден или срок хранения истёк." };
   if (order.status !== "accepted") {
+    const now = new Date().toISOString();
     order.status = "accepted";
-    order.acceptedAt = new Date().toISOString();
+    order.acceptedAt = now;
+    order.statusUpdatedAt = now;
+    if (!Array.isArray(order.statusHistory)) order.statusHistory = [];
+    order.statusHistory.push({ status: "accepted", at: now });
   }
   // Persistent stop marker protects against a cron run holding an old pending snapshot.
   await env.PHONE_BOOK.put("accepted:" + orderId, JSON.stringify({ acceptedAt: order.acceptedAt || new Date().toISOString() }));
   await env.PHONE_BOOK.put(key, JSON.stringify(order));
+  await notifyCustomerStatus(env, order);
   const targetChat = chatId || order.chatId;
   const targetMessage = messageId || order.messageId;
   if (targetChat && targetMessage) {
@@ -129,6 +167,8 @@ async function updateOrderStatus(env, orderId, nextStatus) {
   const now = new Date().toISOString();
   order.status = nextStatus;
   order.statusUpdatedAt = now;
+  if (!Array.isArray(order.statusHistory)) order.statusHistory = [];
+  order.statusHistory.push({ status: nextStatus, at: now });
   const timestampFields = {
     accepted: "acceptedAt",
     preparing: "preparingAt",
@@ -142,7 +182,9 @@ async function updateOrderStatus(env, orderId, nextStatus) {
     await env.PHONE_BOOK.put("accepted:" + orderId, JSON.stringify({ acceptedAt: now }));
   }
   await env.PHONE_BOOK.put(key, JSON.stringify(order));
-  return { ok: true, order };
+  await notifyCustomerStatus(env, order);
+  const updatedOrder = await env.PHONE_BOOK.get(key, "json") || order;
+  return { ok: true, order: updatedOrder };
 }
 
 async function getAdminChatIds(env) {
@@ -592,6 +634,32 @@ export default {
       return json({ ok: true, verified: Boolean(saved?.phone), phone: saved?.phone || null }, 200, allowedOrigin);
     }
 
+    if (url.pathname === "/api/customer/orders" && request.method === "POST") {
+      if (!env.BOT_TOKEN || !env.PHONE_BOOK) return json({ ok: false, error: "Сервис заказов не настроен" }, 503, allowedOrigin);
+      let body;
+      try { body = await request.json(); } catch { return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin); }
+      const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
+      if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
+      const ids = await env.PHONE_BOOK.get("orders:index", "json");
+      const orders = [];
+      for (const id of (Array.isArray(ids) ? ids : []).slice(-1000).reverse()) {
+        const order = await env.PHONE_BOOK.get("order:" + String(id), "json");
+        if (!order || String(order.telegramId || "") !== String(user.id)) continue;
+        orders.push({
+          orderId: order.orderId,
+          status: order.status || "pending",
+          statusUpdatedAt: order.statusUpdatedAt || order.createdAt,
+          statusHistory: Array.isArray(order.statusHistory) ? order.statusHistory : [],
+          createdAt: order.createdAt,
+          mode: order.mode,
+          items: order.items,
+          total: order.total,
+          comment: order.comment
+        });
+      }
+      return json({ ok: true, orders }, 200, allowedOrigin);
+    }
+
     if (url.pathname !== "/api/orders" || request.method !== "POST") {
       return json({ ok: false, error: "Not found" }, 404, allowedOrigin);
     }
@@ -689,6 +757,7 @@ export default {
     const ownerTarget = messageTargets.find(target => target.chatId === String(env.ADMIN_CHAT_ID)) || messageTargets[0];
     const orderRecord = {
       orderId, status: "pending", createdAt: new Date().toISOString(),
+      telegramId: String(user.id), statusHistory: [],
       chatId: ownerTarget.chatId, messageId: ownerTarget.messageId, messageTargets,
       adminChatIds, message, orderUrl, customer, phone, address, comment, mode, items, total,
       lastReminderAt: Date.now(), reminderCount: 0
@@ -710,7 +779,9 @@ export default {
     for (const orderIdFromIndex of orderIds.slice(-1000)) {
       const entry = { name: "order:" + String(orderIdFromIndex) };
       const order = await env.PHONE_BOOK.get(entry.name, "json");
-      if (!order || order.status !== "pending" || now - Number(order.lastReminderAt || 0) < 55000) continue;
+      if (!order) continue;
+      await notifyCustomerStatus(env, order);
+      if (order.status !== "pending" || now - Number(order.lastReminderAt || 0) < 55000) continue;
       const orderId = order.orderId || entry.name.slice("order:".length);
       if (await env.PHONE_BOOK.get("accepted:" + orderId)) continue;
       const reminder = "🔔 <b>ЗАКАЗ ВСЁ ЕЩЁ НЕ ПРИНЯТ</b>\\nЗаказ: <b>" + escapeHtml(orderId) + "</b>\\nСумма: <b>" + Number(order.total || 0).toLocaleString("ru-RU") + " ₽</b>\\nНажмите «Принять заказ», чтобы остановить напоминания.";
