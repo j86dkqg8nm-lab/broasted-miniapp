@@ -157,6 +157,8 @@ async function initAdminAccess(){
   toggle.classList.remove("hidden");
   toggle.textContent=result.owner?"🛠 Панель владельца":"🛠 Панель администратора";
   manager.classList.toggle("hidden",!result.owner);
+  document.getElementById("adminStaffTab").classList.toggle("hidden",!result.owner);
+  document.getElementById("staffNoOwnerNote").classList.add("hidden");
   if(result.owner)await loadAdminContacts();
  }catch(error){currentAdminAccess=null;}
 }
@@ -418,7 +420,7 @@ function addOrderToAccountHistory(order){if(!accountHistoryIds.includes(order.id
 const ORDER_HISTORY_MIGRATION_KEY=ORDER_HISTORY_KEY+"_migration_v1";
 try{if(localStorage.getItem(DEMO_MODE_KEY)!=="1"&&localStorage.getItem(ORDER_HISTORY_MIGRATION_KEY)!=="1"){for(const order of demoOrders){if(Array.isArray(order.items))recordOrderedItems(order.items);}localStorage.setItem(ORDER_HISTORY_MIGRATION_KEY,"1");}}catch{}
 function saveDemoOrders(){try{localStorage.setItem(DEMO_KEY,JSON.stringify(demoOrders));}catch{alert("Не удалось сохранить тестовый заказ на этом устройстве.");}updateAdminBadge();}
-function updateAdminBadge(){const count=demoOrders.filter(order=>order.status==="Новый").length;const badge=document.getElementById("newOrderCount");if(badge)badge.textContent=count;}
+function updateAdminBadge(){const count=demoOrders.filter(order=>order.status==="Новый").length;const badge=document.getElementById("newOrderCount"),tabBadge=document.getElementById("adminTabOrderCount");if(badge)badge.textContent=count;if(tabBadge)tabBadge.textContent=count;}
 let toastTimer;
 function showToast(title,message){const toast=document.getElementById("appToast");toast.innerHTML="<strong>"+safeText(title)+"</strong>"+safeText(message);toast.classList.remove("clickable");delete toast.dataset.orderId;toast.classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(()=>toast.classList.remove("show"),4200);}function showNewOrderToast(order){const toast=document.getElementById("appToast");toast.innerHTML="<strong>🔔 Новый заказ · нажми, чтобы открыть</strong>"+safeText(order.id)+" · "+money(order.total);toast.dataset.orderId=order.id;toast.classList.add("show","clickable");clearTimeout(toastTimer);toastTimer=setTimeout(()=>toast.classList.remove("show","clickable"),10000);}document.getElementById("appToast").addEventListener("click",()=>{const toast=document.getElementById("appToast"),orderId=toast.dataset.orderId;if(!orderId)return;toast.classList.remove("show","clickable");const panel=document.getElementById("adminPanel");panel.classList.remove("hidden");openAdminTab("orders");renderAdmin();renderStopManager();renderStockManager();renderProductManager();renderCategoryManager();setTimeout(()=>{const card=document.getElementById("order-card-"+orderId);if(card){card.scrollIntoView({behavior:"smooth",block:"center"});card.classList.add("order-highlight");setTimeout(()=>card.classList.remove("order-highlight"),2200);}},350);});
 let alarmContext=null,alarmTimer=null,alarmEnabled=false;
