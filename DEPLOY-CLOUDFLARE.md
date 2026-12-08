@@ -29,6 +29,7 @@
 - Secret `WEBHOOK_SECRET`: случайная строка из латинских букв, цифр, дефисов или подчёркиваний; не публиковать.
 - Variable `ADMIN_CHAT_ID`: Telegram ID сотрудника для уведомлений о тестовых заказах.
 - Variable `ALLOWED_ORIGIN`: `https://j86dkqg8nm-lab.github.io`.
+- Variable `MINI_APP_URL`: `https://j86dkqg8nm-lab.github.io/broasted-miniapp/` (URL of the published BROASTED Mini App; verify it matches the URL configured in BotFather).
 
 ## 4. Подключить Telegram webhook — только после проверки текущей настройки бота
 Webhook принимает сообщения с контактами. Telegram отправляет обновления только на один активный webhook для бота. Если бот уже использует сторонний конструктор или сервис автоответов, сначала нужно перенести/объединить его функции, иначе они перестанут работать.
