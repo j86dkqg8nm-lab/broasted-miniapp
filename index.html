@@ -1,3 +1,41 @@
+
+/* Checkout handler is registered early so later UI initialization cannot leave the button inert. */
+const placeOrderButton=document.getElementById("placeOrder");
+placeOrderButton.addEventListener("click",async()=>{
+ try {
+
+ if(!isRestaurantOpen()){alert("Сейчас ресторан закрыт. Приём заказов — ежедневно с 11:30 до 22:30 по московскому времени.");return;}
+ if(!Object.values(cart).some(x=>x>0)){alert("Добавьте блюда в корзину");return;}for(const [id,qty] of Object.entries(cart)){const stock=getStock(id);if(stock!==null&&qty>stock){alert((products.find(p=>String(p.id)===id)?.n||"Позиция")+" — доступно только "+stock+" шт. Обновите корзину.");return;}}
+ if(mode==="delivery"&&namedAddresses.length===1){applyNamedAddress(0);}if(mode==="delivery"&&namedAddresses.length>1&&document.getElementById("savedAddressSelect").value===""){alert("У вас сохранено несколько адресов. Выберите, куда доставить заказ.");document.getElementById("savedAddressSelect").focus();return;}if(mode==="delivery"&&!namedAddresses.length&&(!selectedStreet||!houseInput.value.trim())){alert("Заполните улицу и дом из подсказок.");return;}if(!customer.value.trim()||!phone.value.trim()||(mode==="delivery"&&(!selectedStreet||!houseInput.value.trim()))){alert("Заполните имя, телефон и выберите улицу и дом из подсказок.");return;}
+ const items=Object.entries(cart).filter(([id,qty])=>qty>0).map(([id,qty])=>{const product=products.find(x=>x.id===Number(id));return {id:Number(id),name:product.n,price:product.p,qty};});
+ const total=items.reduce((sum,item)=>sum+item.price*item.qty,0);
+ const orderAddress=mode==="delivery"?[selectedStreet,"д. "+houseInput.value.trim(),document.getElementById("corpusInput").value.trim()?"корпус "+document.getElementById("corpusInput").value.trim():"",document.getElementById("structureInput").value.trim()?"строение "+document.getElementById("structureInput").value.trim():"",document.getElementById("paradeInput").value.trim()?"парадная "+document.getElementById("paradeInput").value.trim():"",document.getElementById("floorInput").value.trim()?"этаж "+document.getElementById("floorInput").value.trim():"",document.getElementById("apartmentInput").value.trim()?"кв. "+document.getElementById("apartmentInput").value.trim():"",document.getElementById("intercomInput").value.trim()?"домофон "+document.getElementById("intercomInput").value.trim():""].filter(Boolean).join(", "):"";
+ let serverOrderId="";
+ if(!isLocalDemoProfile()){
+  const initData=window.Telegram?.WebApp?.initData;
+  if(!initData){alert("Открой приложение через Telegram, чтобы отправить заказ.");return;}
+  placeOrderButton.disabled=true;
+  try{
+   const response=await fetch(REGISTRATION_API+"/api/orders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData,customer:customer.value.trim(),phone:phone.value.trim(),address:orderAddress,comment:comment.value.trim(),mode,items:items.map(item=>({id:item.id,qty:item.qty}))})});
+   const result=await response.json().catch(()=>({}));
+   if(!response.ok||!result.ok)throw new Error(result.error||"Сервер не смог отправить заказ.");
+   serverOrderId=result.orderId;
+  }catch(error){
+   alert("Заказ не отправлен. "+(error.message||"Проверь подключение и попробуй ещё раз."));
+   return;
+  }finally{placeOrderButton.disabled=false;}
+ }
+ const order={id:serverOrderId||"DEMO-"+String(Date.now()).slice(-6),createdAt:new Date().toLocaleString("ru-RU"),status:"Новый",mode,customer:customer.value.trim(),phone:phone.value.trim(),address:orderAddress,comment:comment.value.trim(),items,total};
+ demoOrders.push(order);addOrderToAccountHistory(order);recordOrderedItems(items);for(const item of items){const stock=getStock(item.id);if(stock!==null)productStocks[String(item.id)]=Math.max(0,stock-item.qty);}saveStocks();saveDemoOrders();cart={};updateCart();renderMenu();renderStockManager();document.getElementById("checkout").classList.add("hidden");
+ showNewOrderToast(order);enableOrderAlarm();
+
+ } catch(error) {
+  console.error("BROASTED checkout error:",error);
+  alert("Не удалось обработать заказ: "+(error?.message||"неизвестная ошибка"));
+ } finally {
+  placeOrderButton.disabled=false;
+ }
+});
 <!doctype html>
 <html lang="ru">
 <head>
@@ -461,32 +499,6 @@ document.getElementById("adminOrders").addEventListener("click",event=>{
  const next=event.target.closest("[data-next]");if(next){const order=demoOrders.find(x=>x.id===next.dataset.next);if(order){const statuses=orderStatuses(order),i=statuses.indexOf(order.status);order.status=statuses[Math.min(Math.max(i,0)+1,statuses.length-1)];saveDemoOrders();renderAdmin();syncOrderAlarm();showToast("Статус изменён",order.id+" — "+order.status);}}
  const del=event.target.closest("[data-delete]");if(del){const order=demoOrders.find(x=>x.id===del.dataset.delete);if(!order)return;if(order.status!==orderStatuses(order).at(-1)){alert("Заказ можно удалить только после завершения: "+orderStatuses(order).at(-1)+".");return;}if(!confirm("Удалить завершённый заказ "+order.id+"?"))return;demoOrders=demoOrders.filter(x=>x.id!==del.dataset.delete);saveDemoOrders();renderAdmin();syncOrderAlarm();}
 });
-const placeOrderButton=document.getElementById("placeOrder");
-placeOrderButton.addEventListener("click",async()=>{
- if(!isRestaurantOpen()){alert("Сейчас ресторан закрыт. Приём заказов — ежедневно с 11:30 до 22:30 по московскому времени.");return;}
- if(!Object.values(cart).some(x=>x>0)){alert("Добавьте блюда в корзину");return;}for(const [id,qty] of Object.entries(cart)){const stock=getStock(id);if(stock!==null&&qty>stock){alert((products.find(p=>String(p.id)===id)?.n||"Позиция")+" — доступно только "+stock+" шт. Обновите корзину.");return;}}
- if(mode==="delivery"&&namedAddresses.length===1){applyNamedAddress(0);}if(mode==="delivery"&&namedAddresses.length>1&&document.getElementById("savedAddressSelect").value===""){alert("У вас сохранено несколько адресов. Выберите, куда доставить заказ.");document.getElementById("savedAddressSelect").focus();return;}if(mode==="delivery"&&!namedAddresses.length&&(!selectedStreet||!houseInput.value.trim())){alert("Заполните улицу и дом из подсказок.");return;}if(!customer.value.trim()||!phone.value.trim()||(mode==="delivery"&&(!selectedStreet||!houseInput.value.trim()))){alert("Заполните имя, телефон и выберите улицу и дом из подсказок.");return;}
- const items=Object.entries(cart).filter(([id,qty])=>qty>0).map(([id,qty])=>{const product=products.find(x=>x.id===Number(id));return {id:Number(id),name:product.n,price:product.p,qty};});
- const total=items.reduce((sum,item)=>sum+item.price*item.qty,0);
- const orderAddress=mode==="delivery"?[selectedStreet,"д. "+houseInput.value.trim(),document.getElementById("corpusInput").value.trim()?"корпус "+document.getElementById("corpusInput").value.trim():"",document.getElementById("structureInput").value.trim()?"строение "+document.getElementById("structureInput").value.trim():"",document.getElementById("paradeInput").value.trim()?"парадная "+document.getElementById("paradeInput").value.trim():"",document.getElementById("floorInput").value.trim()?"этаж "+document.getElementById("floorInput").value.trim():"",document.getElementById("apartmentInput").value.trim()?"кв. "+document.getElementById("apartmentInput").value.trim():"",document.getElementById("intercomInput").value.trim()?"домофон "+document.getElementById("intercomInput").value.trim():""].filter(Boolean).join(", "):"";
- let serverOrderId="";
- if(!isLocalDemoProfile()){
-  const initData=window.Telegram?.WebApp?.initData;
-  if(!initData){alert("Открой приложение через Telegram, чтобы отправить заказ.");return;}
-  placeOrderButton.disabled=true;
-  try{
-   const response=await fetch(REGISTRATION_API+"/api/orders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData,customer:customer.value.trim(),phone:phone.value.trim(),address:orderAddress,comment:comment.value.trim(),mode,items:items.map(item=>({id:item.id,qty:item.qty}))})});
-   const result=await response.json().catch(()=>({}));
-   if(!response.ok||!result.ok)throw new Error(result.error||"Сервер не смог отправить заказ.");
-   serverOrderId=result.orderId;
-  }catch(error){
-   alert("Заказ не отправлен. "+(error.message||"Проверь подключение и попробуй ещё раз."));
-   return;
-  }finally{placeOrderButton.disabled=false;}
- }
- const order={id:serverOrderId||"DEMO-"+String(Date.now()).slice(-6),createdAt:new Date().toLocaleString("ru-RU"),status:"Новый",mode,customer:customer.value.trim(),phone:phone.value.trim(),address:orderAddress,comment:comment.value.trim(),items,total};
- demoOrders.push(order);addOrderToAccountHistory(order);recordOrderedItems(items);for(const item of items){const stock=getStock(item.id);if(stock!==null)productStocks[String(item.id)]=Math.max(0,stock-item.qty);}saveStocks();saveDemoOrders();cart={};updateCart();renderMenu();renderStockManager();document.getElementById("checkout").classList.add("hidden");
- showNewOrderToast(order);enableOrderAlarm();
-});
+
 (async()=>{await loadSharedMenu();await initAdminAccess();if(!sharedMenuExists&&currentAdminAccess?.owner)await persistSharedMenu();renderMenu();renderProductManager();renderCategoryManager();updateCart();updateAdminBadge();updateWorkStatus();renderStockManager();openLinkedServerOrder();syncServerOrderStatuses();})();setInterval(()=>{refreshExpiredStops();updateWorkStatus();syncServerOrderStatuses();},15000);document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshExpiredStops();syncServerOrderStatuses();}});
 </script></body></html>
