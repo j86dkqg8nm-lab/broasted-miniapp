@@ -100,8 +100,10 @@ async function markOrderAccepted(env, orderId, chatId, messageId) {
   if (order.status !== "accepted") {
     order.status = "accepted";
     order.acceptedAt = new Date().toISOString();
-    await env.PHONE_BOOK.put(key, JSON.stringify(order));
   }
+  // Persistent stop marker protects against a cron run holding an old pending snapshot.
+  await env.PHONE_BOOK.put("accepted:" + orderId, JSON.stringify({ acceptedAt: order.acceptedAt || new Date().toISOString() }));
+  await env.PHONE_BOOK.put(key, JSON.stringify(order));
   const targetChat = chatId || order.chatId;
   const targetMessage = messageId || order.messageId;
   if (targetChat && targetMessage) {
@@ -468,17 +470,22 @@ export default {
     for (const entry of listed.keys || []) {
       const order = await env.PHONE_BOOK.get(entry.name, "json");
       if (!order || order.status !== "pending" || now - Number(order.lastReminderAt || 0) < 55000) continue;
-      const reminder = "🔔 <b>ЗАКАЗ ВСЁ ЕЩЁ НЕ ПРИНЯТ</b>\nЗаказ: <b>" + escapeHtml(order.orderId) + "</b>\nСумма: <b>" + Number(order.total || 0).toLocaleString("ru-RU") + " ₽</b>\nНажмите «Принять заказ», чтобы остановить напоминания.";
+      const orderId = order.orderId || entry.name.slice("order:".length);
+      if (await env.PHONE_BOOK.get("accepted:" + orderId)) continue;
+      const reminder = "🔔 <b>ЗАКАЗ ВСЁ ЕЩЁ НЕ ПРИНЯТ</b>\\nЗаказ: <b>" + escapeHtml(orderId) + "</b>\\nСумма: <b>" + Number(order.total || 0).toLocaleString("ru-RU") + " ₽</b>\\nНажмите «Принять заказ», чтобы остановить напоминания.";
       const recipients = Array.isArray(order.adminChatIds) && order.adminChatIds.length ? order.adminChatIds : [order.chatId].filter(Boolean);
       let delivered = false;
       for (const chatId of recipients) {
         try {
+          if (await env.PHONE_BOOK.get("accepted:" + orderId)) break;
+          const current = await env.PHONE_BOOK.get(entry.name, "json");
+          if (!current || current.status !== "pending") break;
           await telegramCall(env, "sendMessage", {
             chat_id: chatId,
             text: reminder,
             parse_mode: "HTML",
             disable_web_page_preview: true,
-            reply_markup: orderKeyboard(order.orderId, order.orderUrl)
+            reply_markup: orderKeyboard(orderId, order.orderUrl)
           });
           delivered = true;
         } catch (error) {
@@ -486,9 +493,13 @@ export default {
         }
       }
       if (delivered) {
-        order.lastReminderAt = now;
-        order.reminderCount = Number(order.reminderCount || 0) + 1;
-        await env.PHONE_BOOK.put(entry.name, JSON.stringify(order));
+        // Merge reminder metadata into the latest record; never overwrite a concurrent acceptance.
+        const current = await env.PHONE_BOOK.get(entry.name, "json");
+        if (current && current.status === "pending" && !(await env.PHONE_BOOK.get("accepted:" + orderId))) {
+          current.lastReminderAt = now;
+          current.reminderCount = Number(current.reminderCount || 0) + 1;
+          await env.PHONE_BOOK.put(entry.name, JSON.stringify(current));
+        }
       }
     }
   }
