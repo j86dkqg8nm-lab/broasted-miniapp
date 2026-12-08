@@ -313,6 +313,7 @@ async function syncCustomerOrderStatuses(){const initData=window.Telegram?.WebAp
 function openAccount(){const profile=loadCustomerProfile()||{};document.getElementById("accountName").value=profile.name||"";document.getElementById("accountPhone").value=profile.phone||"";renderAccountAvatar();renderAccountHistory();document.getElementById("accountModal").classList.remove("hidden");syncCustomerOrderStatuses();}
 renderAccountButton();
 document.getElementById("refreshCustomerOrders").onclick=()=>syncCustomerOrderStatuses();
+setInterval(()=>{if(!document.getElementById("accountModal").classList.contains("hidden"))syncCustomerOrderStatuses();},15000);
 document.getElementById("openAccount").onclick=openAccount;
 document.getElementById("closeAccount").onclick=()=>document.getElementById("accountModal").classList.add("hidden");
 document.getElementById("accountModal").addEventListener("click",e=>{if(e.target.id==="accountModal")document.getElementById("accountModal").classList.add("hidden");});
