@@ -40,7 +40,7 @@ function renderDemoIdentityControls(){const active=localStorage.getItem(DEMO_MOD
 renderDemoIdentityControls();
 demoToggle.onclick=()=>{const active=localStorage.getItem(DEMO_MODE_KEY)==="1";if(active){localStorage.removeItem(DEMO_MODE_KEY);}else{localStorage.setItem(DEMO_MODE_KEY,"1");if(!localStorage.getItem(DEMO_PROFILE_KEY))localStorage.setItem(DEMO_PROFILE_KEY,"user1");}location.reload();};
 demoSelect.onchange=()=>{localStorage.setItem(DEMO_PROFILE_KEY,demoSelect.value);location.reload();};
-function loadCustomerProfile(){try{const p=JSON.parse(localStorage.getItem(PROFILE_KEY)||"null");return p&&typeof p.name==="string"&&typeof p.phone==="string"?p:null;}catch{return null;}}
+function loadCustomerProfile(){try{const p=JSON.parse(localStorage.getItem(PROFILE_KEY)||"null");return p&&typeof p.name==="string"&&typeof p.phone==="string"&&(isLocalDemoProfile()||p.phoneVerified===true)?p:null;}catch{return null;}}
 function applyCustomerProfile(profile){document.getElementById("customer").value=profile.name;document.getElementById("phone").value=profile.phone;}
 function showRegistrationIfNeeded(){const profile=loadCustomerProfile();const gate=document.getElementById("registrationGate");if(profile){gate.classList.add("hidden");applyCustomerProfile(profile);}else{gate.classList.remove("hidden");}}
 const REGISTRATION_API="https://broasted-orders-api.j86dkqg8nm.workers.dev";
