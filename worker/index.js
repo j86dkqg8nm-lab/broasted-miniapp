@@ -171,7 +171,7 @@ async function notifyCustomerStatus(env, order) {
     } catch (error) {
       event.notificationError = String(error?.message || "Telegram notification failed").slice(0, 180);
       changed = true;
-      await env.PHONE_BOOK.put("order:" + order.orderId, JSON.stringify(order));
+      await saveOrder(env, order);
       break;
     }
   }
@@ -192,7 +192,7 @@ async function markOrderAccepted(env, orderId, chatId, messageId) {
   }
   // Persistent stop marker protects against a cron run holding an old pending snapshot.
   await env.PHONE_BOOK.put("accepted:" + orderId, JSON.stringify({ acceptedAt: order.acceptedAt || new Date().toISOString() }), { expirationTtl: 24 * 60 * 60 });
-  await env.PHONE_BOOK.put(key, JSON.stringify(order));
+  await saveOrder(env, order);
   await notifyCustomerStatus(env, order);
   const targetChat = chatId || order.chatId;
   const targetMessage = messageId || order.messageId;
