@@ -481,17 +481,17 @@ async function handleTelegramWebhook(request, env) {
     if (saved?.phone) {
       await telegramCall(env, "sendMessage", {
         chat_id: sender.id,
-        text: "Вы уже подтвердили номер телефона. Откройте BROASTED, чтобы продолжить.",
+        text: "🍗 BROASTED — заказ еды из нашего заведения.\n\nВы уже подтвердили номер телефона. Нажмите кнопку ниже, чтобы открыть меню, посмотреть блюда и оформить заказ.",
         reply_markup: {
-          inline_keyboard: [[{ text: "🍗 Открыть BROASTED", web_app: { url: env.MINI_APP_URL } }]]
+          inline_keyboard: [[{ text: "🍗 Открыть BROASTED", web_app: { url: "https://j86dkqg8nm-lab.github.io/broasted-miniapp/" } }]]
         }
       });
     } else {
       await telegramCall(env, "sendMessage", {
         chat_id: sender.id,
-        text: "Добро пожаловать в BROASTED! Для регистрации подтвердите свой номер телефона кнопкой ниже.",
+        text: "🍗 Добро пожаловать в BROASTED!\n\nЭто официальный бот нашего заведения для доступа к меню и оформления заказов на самовывоз. Здесь вы сможете выбрать блюда, добавить их в корзину и отправить заказ.\n\nЧтобы начать, подтвердите свой номер телефона кнопкой «Подтвердить номер». Это нужно для регистрации и связи по заказу.",
         reply_markup: {
-          keyboard: [[{ text: "📱 Поделиться моим номером", request_contact: true }]],
+          keyboard: [[{ text: "📱 Подтвердить номер", request_contact: true }]],
           resize_keyboard: true,
           one_time_keyboard: true
         }
@@ -529,7 +529,7 @@ async function handleTelegramWebhook(request, env) {
   }
   await telegramCall(env, "sendMessage", {
     chat_id: sender.id,
-    text: "✅ Номер подтверждён! Теперь можно открыть BROASTED и завершить регистрацию.",
+    text: "✅ Номер телефона успешно подтверждён!\n\nТеперь вы можете открыть BROASTED, посмотреть меню и оформить заказ.",
     reply_markup: {
       inline_keyboard: [[{ text: "🍗 Открыть BROASTED", web_app: { url: env.MINI_APP_URL } }]]
     }
