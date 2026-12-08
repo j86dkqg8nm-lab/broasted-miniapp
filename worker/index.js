@@ -285,6 +285,38 @@ export default {
     const origin = request.headers.get("Origin") || "";
     const allowedOrigin = env.ALLOWED_ORIGIN || "https://j86dkqg8nm-lab.github.io";
 
+    if (url.pathname === "/api/watchdog/repair-webhook" && request.method === "POST") {
+      // Private watchdog-only recovery endpoint. The bot token is never returned or logged.
+      if (!env.BOT_TOKEN || request.headers.get("Authorization") !== "Bearer " + env.BOT_TOKEN) {
+        return json({ ok: false, error: "Unauthorized" }, 401, allowedOrigin);
+      }
+      if (!env.WEBHOOK_SECRET) return json({ ok: false, error: "Webhook secret is not configured" }, 503, allowedOrigin);
+      try {
+        const expectedUrl = "https://broasted-orders-api.j86dkqg8nm.workers.dev/api/telegram-webhook";
+        const info = await telegramCall(env, "getWebhookInfo", {});
+        let repaired = false;
+        if (info.url !== expectedUrl) {
+          await telegramCall(env, "setWebhook", {
+            url: expectedUrl,
+            secret_token: env.WEBHOOK_SECRET,
+            allowed_updates: ["message", "callback_query"]
+          });
+          repaired = true;
+        }
+        return json({
+          ok: true,
+          webhookOk: true,
+          repaired,
+          pendingUpdateCount: Number(info.pending_update_count || 0),
+          lastErrorDate: info.last_error_date || null,
+          lastErrorMessage: info.last_error_message || null
+        }, 200, allowedOrigin);
+      } catch (error) {
+        const detail = String(error?.message || "Unknown Telegram API error").slice(0, 240);
+        return json({ ok: false, error: "Webhook recovery failed", detail }, 502, allowedOrigin);
+      }
+    }
+
     if (url.pathname === "/api/setup-webhook" && request.method === "GET") {
       if (!env.BOT_TOKEN || !env.WEBHOOK_SECRET) {
         return json({ ok: false, error: "Webhook secrets are not configured" }, 503, allowedOrigin);
