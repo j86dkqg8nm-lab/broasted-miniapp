@@ -345,7 +345,7 @@ export default {
     try {
       sentMessage = await telegramCall(env, "sendMessage", {
         chat_id: env.ADMIN_CHAT_ID,
-        text: message + "\\n\\n⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>",
+        text: message + "\n\n⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>",
         parse_mode: "HTML",
         disable_web_page_preview: true,
         reply_markup: orderKeyboard(orderId, orderUrl)
@@ -361,8 +361,7 @@ export default {
     };
     await env.PHONE_BOOK.put("order:" + orderId, JSON.stringify(orderRecord));
     return json({ ok: true, orderId, total }, 200, allowedOrigin);
-  }
-  ,
+  },
 
   async scheduled(controller, env, ctx) {
     if (!env.PHONE_BOOK || !env.BOT_TOKEN) return;
@@ -371,7 +370,7 @@ export default {
     for (const entry of listed.keys || []) {
       const order = await env.PHONE_BOOK.get(entry.name, "json");
       if (!order || order.status !== "pending" || now - Number(order.lastReminderAt || 0) < 55000) continue;
-      const reminder = "🔔 <b>ЗАКАЗ ВСЁ ЕЩЁ НЕ ПРИНЯТ</b>\\nЗаказ: <b>" + escapeHtml(order.orderId) + "</b>\\nСумма: <b>" + Number(order.total || 0).toLocaleString("ru-RU") + " ₽</b>\\nНажмите «Принять заказ», чтобы остановить напоминания.";
+      const reminder = "🔔 <b>ЗАКАЗ ВСЁ ЕЩЁ НЕ ПРИНЯТ</b>\nЗаказ: <b>" + escapeHtml(order.orderId) + "</b>\nСумма: <b>" + Number(order.total || 0).toLocaleString("ru-RU") + " ₽</b>\nНажмите «Принять заказ», чтобы остановить напоминания.";
       try {
         await telegramCall(env, "sendMessage", {
           chat_id: order.chatId,
