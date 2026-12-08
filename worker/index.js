@@ -125,6 +125,22 @@ export default {
     const origin = request.headers.get("Origin") || "";
     const allowedOrigin = env.ALLOWED_ORIGIN || "https://j86dkqg8nm-lab.github.io";
 
+    if (url.pathname === "/api/setup-webhook" && request.method === "GET") {
+      if (!env.BOT_TOKEN || !env.WEBHOOK_SECRET) {
+        return json({ ok: false, error: "Webhook secrets are not configured" }, 503, allowedOrigin);
+      }
+      try {
+        const configured = await telegramCall(env, "setWebhook", {
+          url: "https://broasted-orders-api.j86dkqg8nm.workers.dev/api/telegram-webhook",
+          secret_token: env.WEBHOOK_SECRET,
+          allowed_updates: ["message"]
+        });
+        return json({ ok: true, webhookConfigured: Boolean(configured) }, 200, allowedOrigin);
+      } catch {
+        return json({ ok: false, error: "Telegram could not register the webhook" }, 502, allowedOrigin);
+      }
+    }
+
     if (url.pathname === "/api/telegram-webhook" && request.method === "POST") {
       return handleTelegramWebhook(request, env);
     }
