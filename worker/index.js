@@ -210,8 +210,8 @@ export default {
     if (!verifiedContact?.phone) {
       return json({ ok: false, error: "Сначала подтвердите свой номер через Telegram" }, 403, allowedOrigin);
     }
-    const submittedPhoneDigits = String(body.phone || "").replace(/\\D/g, "");
-    const verifiedPhoneDigits = String(verifiedContact.phone).replace(/\\D/g, "");
+    const submittedPhoneDigits = String(body.phone || "").replace(/\D/g, "");
+    const verifiedPhoneDigits = String(verifiedContact.phone).replace(/\D/g, "");
     if (!submittedPhoneDigits || submittedPhoneDigits !== verifiedPhoneDigits) {
       return json({ ok: false, error: "Номер телефона не совпадает с подтверждённым Telegram-контактом" }, 403, allowedOrigin);
     }
