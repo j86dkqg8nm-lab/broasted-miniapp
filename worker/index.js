@@ -710,7 +710,7 @@ export default {
       if (!product || !Number.isInteger(qty) || qty < 1 || qty > 20) {
         return json({ ok: false, error: "В заказе обнаружена некорректная позиция" }, 400, allowedOrigin);
       }
-      items.push({ ...product, qty });
+      items.push({ id, ...product, qty });
       total += product.price * qty;
     }
 
