@@ -98,7 +98,7 @@ async function notifyCustomerStatus(env, order) {
     try {
       await telegramCall(env, "sendMessage", {
         chat_id: order.telegramId,
-        text: title + "\\nЗаказ: " + order.orderId + "\\n\\n" + description,
+        text: title + "\nЗаказ: " + order.orderId + "\n\n" + description,
         disable_web_page_preview: true
       });
       event.notifiedAt = new Date().toISOString();
