@@ -39,7 +39,7 @@
   <div id="serverOrderContent" class="muted" style="padding-top:14px">Загружаем заказ…</div>
  </section>
 </div>
-<section class="registration-gate" id="registrationGate"><div class="registration-card"><div class="brand">BROASTED<span style="color:var(--accent)">.</span></div><div class="section">Регистрация</div><p>Чтобы открыть меню и оформлять заказы, сначала зарегистрируйтесь.</p><form id="registrationForm"><label for="registrationName">Ваше имя</label><input id="registrationName" autocomplete="given-name" maxlength="60" placeholder="Как к вам обращаться" required><div id="registrationPhoneWrap"><label for="registrationPhone">Номер телефона</label><input id="registrationPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+7 999 123-45-67" required></div><p id="phoneVerificationStatus" class="registration-note" aria-live="polite"></p><button class="primary" id="registrationSubmit" type="submit">Зарегистрироваться</button></form></div></section>
+<section class="registration-gate" id="registrationGate"><div class="registration-card"><div class="brand">BROASTED<span style="color:var(--accent)">.</span></div><div class="section">Регистрация</div><p>Чтобы открыть меню и оформлять заказы, сначала зарегистрируйтесь.</p><form id="registrationForm"><label for="registrationName">Ваше имя</label><input id="registrationName" autocomplete="given-name" maxlength="60" placeholder="Как к вам обращаться" required><div id="registrationPhoneWrap"><label for="registrationPhone">Номер телефона</label><input id="registrationPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+7 999 123-45-67" required></div><p id="phoneVerificationStatus" class="registration-note" aria-live="polite"></p><button class="primary hidden" id="openPhoneBot" type="button" style="width:100%;margin:8px 0">Открыть чат с ботом</button><button class="chip hidden" id="checkPhoneVerification" type="button" style="width:100%;margin:0 0 8px">Я отправил номер — проверить</button><button class="primary" id="registrationSubmit" type="submit">Зарегистрироваться</button></form></div></section>
 <div class="wrap"><button class="admin-toggle hidden" id="toggleAdmin">Админ-панель <span class="admin-count" id="newOrderCount">0</span></button></div>
 <main class="wrap">
 <div class="chips" id="categories"></div><div class="section" id="heading">Меню</div><div class="grid" id="menu"></div>
@@ -265,42 +265,77 @@ async function openLinkedServerOrder(){
  }catch(error){linkedOrderContent.textContent=error.message||"Не удалось загрузить заказ.";}
 }
 
-const registrationForm=document.getElementById("registrationForm"),registrationPhoneWrap=document.getElementById("registrationPhoneWrap"),registrationPhoneInput=document.getElementById("registrationPhone"),phoneVerificationStatus=document.getElementById("phoneVerificationStatus"),registrationSubmit=document.getElementById("registrationSubmit");
-let phoneVerificationRunning=false;
+const registrationForm=document.getElementById("registrationForm"),registrationPhoneWrap=document.getElementById("registrationPhoneWrap"),registrationPhoneInput=document.getElementById("registrationPhone"),phoneVerificationStatus=document.getElementById("phoneVerificationStatus"),registrationSubmit=document.getElementById("registrationSubmit"),openPhoneBot=document.getElementById("openPhoneBot"),checkPhoneVerification=document.getElementById("checkPhoneVerification");
+let phoneVerificationRunning=false,phoneVerificationInitData="";
 function setPhoneVerificationStatus(message,isError=false){phoneVerificationStatus.textContent=message;phoneVerificationStatus.style.color=isError?"#ff8b82":"#ffb18a";}
+function openPhoneBotChat(){
+ const url="https://t.me/BroastedZakaz_bot?start=phone";
+ const webApp=window.Telegram?.WebApp;
+ if(webApp?.openTelegramLink)webApp.openTelegramLink(url);
+ else window.open(url,"_blank","noopener");
+}
+openPhoneBot.addEventListener("click",openPhoneBotChat);
+async function checkVerifiedPhone(){
+ const initData=phoneVerificationInitData||window.Telegram?.WebApp?.initData;
+ if(!initData)throw new Error("Откройте приложение через Telegram.");
+ const response=await fetch(REGISTRATION_API+"/api/phone-status",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})});
+ const result=await response.json().catch(()=>({}));
+ if(!response.ok||!result.ok)throw new Error(result.error||"Не удалось проверить подтверждение.");
+ return result.verified&&result.phone?result.phone:null;
+}
 async function requestVerifiedPhone(){
  const webApp=window.Telegram?.WebApp,initData=webApp?.initData;
- if(!initData){throw new Error("Открой приложение через Telegram, а не в Safari. Для теста выключи демо-профили.");}
+ if(!initData)throw new Error("Открой приложение через Telegram, а не в Safari.");
+ phoneVerificationInitData=initData;
  const response=await fetch(REGISTRATION_API+"/api/request-phone",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})});
  const data=await response.json().catch(()=>({}));
- if(!response.ok||!data.ok)throw new Error(data.error||"Не удалось отправить запрос боту.");
+ if(!response.ok||!data.ok)throw new Error(data.error||"Не удалось подготовить подтверждение телефона.");
  if(data.verified&&data.phone)return data.phone;
- setPhoneVerificationStatus("Запрос отправлен боту. Открой чат с @BroastedZakaz_bot и нажми «Поделиться моим номером».");
- for(let attempt=0;attempt<40;attempt++){
+ openPhoneBot.classList.remove("hidden");
+ checkPhoneVerification.classList.remove("hidden");
+ openPhoneBot.textContent="Открыть чат с @BroastedZakaz_bot";
+ setPhoneVerificationStatus("Шаг 1. Откройте чат с ботом. Если появится кнопка «Старт», нажмите её. Затем нажмите «Поделиться моим номером» и отправьте свой контакт. Вернитесь сюда — приложение проверит подтверждение.");
+ if(data.sent!==true)openPhoneBot.textContent="Открыть бота и нажать «Старт»";
+ for(let attempt=0;attempt<90;attempt++){
   await new Promise(resolve=>setTimeout(resolve,3000));
-  const check=await fetch(REGISTRATION_API+"/api/phone-status",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})});
-  const result=await check.json().catch(()=>({}));
-  if(check.ok&&result.ok&&result.verified&&result.phone)return result.phone;
-  if(!check.ok&&result.error)throw new Error(result.error);
+  const phone=await checkVerifiedPhone();
+  if(phone)return phone;
  }
- throw new Error("Время ожидания истекло. Поделись номером в чате с ботом и попробуй зарегистрироваться ещё раз.");
+ throw new Error("Подтверждение пока не получено. Откройте чат с ботом, отправьте свой контакт и нажмите «Я отправил номер — проверить».");
+}
+async function finishPhoneRegistration(phone){
+ const name=document.getElementById("registrationName").value.trim();
+ const profile={name,phone,phoneVerified:true};
+ try{localStorage.setItem(PROFILE_KEY,JSON.stringify(profile));}catch{throw new Error("Не удалось сохранить профиль на этом устройстве.");}
+ registrationPhoneInput.value=phone;showRegistrationIfNeeded();showToast("Телефон подтверждён","Регистрация завершена. Добро пожаловать в BROASTED!");
 }
 registrationForm.addEventListener("submit",async event=>{
  event.preventDefault();
  if(phoneVerificationRunning)return;
  const name=document.getElementById("registrationName").value.trim();
  if(name.length<2){alert("Укажи имя (не менее двух символов).");return;}
- phoneVerificationRunning=true;registrationSubmit.disabled=true;registrationSubmit.textContent="Ожидаем подтверждение…";
+ phoneVerificationRunning=true;registrationSubmit.disabled=true;registrationSubmit.textContent="Подготавливаем подтверждение…";
  try{
-  setPhoneVerificationStatus("Отправляем запрос боту…");
+  setPhoneVerificationStatus("Связываемся с ботом…");
   const phone=await requestVerifiedPhone();
-  const profile={name,phone,phoneVerified:true};
-  try{localStorage.setItem(PROFILE_KEY,JSON.stringify(profile));}catch{throw new Error("Не удалось сохранить профиль на этом устройстве.");}
-  registrationPhoneInput.value=phone;showRegistrationIfNeeded();showToast("Телефон подтверждён","Регистрация завершена. Добро пожаловать в BROASTED!");
- }catch(error){setPhoneVerificationStatus(error.message||"Не удалось подтвердить номер.",true);registrationSubmit.textContent="Повторить запрос";}
- finally{phoneVerificationRunning=false;registrationSubmit.disabled=false;if(!document.getElementById("registrationGate").classList.contains("hidden"))registrationSubmit.textContent="Зарегистрироваться";}
+  await finishPhoneRegistration(phone);
+ }catch(error){setPhoneVerificationStatus(error.message||"Не удалось подтвердить номер.",true);}
+ finally{
+  phoneVerificationRunning=false;registrationSubmit.disabled=false;
+  registrationSubmit.textContent="Повторить проверку";
+ }
 });
-function updateRegistrationPhoneMode(){registrationPhoneWrap.classList.add("hidden");registrationPhoneInput.required=false;phoneVerificationStatus.textContent="Номер телефона будет получен от Telegram после нажатия кнопки в чате с ботом.";}
+checkPhoneVerification.addEventListener("click",async()=>{
+ if(phoneVerificationRunning)return;
+ phoneVerificationRunning=true;checkPhoneVerification.disabled=true;setPhoneVerificationStatus("Проверяем подтверждение…");
+ try{
+  const phone=await checkVerifiedPhone();
+  if(phone)await finishPhoneRegistration(phone);
+  else setPhoneVerificationStatus("Пока подтверждение не пришло. В чате с ботом нажмите «Поделиться моим номером» и отправьте свой контакт.");
+ }catch(error){setPhoneVerificationStatus(error.message||"Не удалось проверить подтверждение.",true);}
+ finally{phoneVerificationRunning=false;checkPhoneVerification.disabled=false;}
+});
+function updateRegistrationPhoneMode(){registrationPhoneWrap.classList.add("hidden");registrationPhoneInput.required=false;phoneVerificationStatus.textContent="Номер телефона будет получен от Telegram после подтверждения в чате с ботом.";}
 updateRegistrationPhoneMode();
 showRegistrationIfNeeded();
 const AVATAR_KEY="broasted_avatar_v1"+identitySuffix();
