@@ -248,6 +248,31 @@ async function handleAdminApi(request, env, pathname) {
     }
     return { status: 200, data: { ok: true, contacts } };
   }
+  if (pathname === "/api/admin/stoplist") {
+    const menu = await env.PHONE_BOOK.get("shared:menu", "json");
+    const productId = String(body.productId || "").slice(0, 40);
+    const product = (menu?.products || []).find(item => String(item.id) === productId);
+    if (!product) return { status: 404, data: { ok: false, error: "Товар не найден в общем меню." } };
+    const stopped = await env.PHONE_BOOK.get("shared:stoplist", "json") || {};
+    if (body.action === "remove") {
+      delete stopped[productId];
+    } else if (body.action === "set") {
+      const durationMs = Number(body.durationMs);
+      if (![1800000, 3600000, 7200000, 86400000, 0].includes(durationMs)) return { status: 400, data: { ok: false, error: "Выбран некорректный срок стоп-листа." } };
+      stopped[productId] = { until: durationMs === 0 ? null : Date.now() + durationMs, productName: String(product.n || "") };
+    } else return { status: 400, data: { ok: false, error: "Неизвестное действие стоп-листа." } };
+    await env.PHONE_BOOK.put("shared:stoplist", JSON.stringify(stopped));
+    let notificationSent = true;
+    const until = stopped[productId]?.until;
+    const durationMs = Number(body.durationMs);
+    const durationLabel = durationMs === 1800000 ? "30 минут" : durationMs === 3600000 ? "1 час" : durationMs === 7200000 ? "2 часа" : durationMs === 86400000 ? "24 часа" : "бессрочно";
+    const message = body.action === "remove" ? "✅ BROASTED — позиция возвращена из стоп-листа\n" + String(product.n || "") : "⛔ BROASTED — позиция добавлена в стоп-лист\n" + String(product.n || "") + "\nСрок: " + durationLabel + (until ? "\nДо: " + new Date(until).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" }) : "");
+    try {
+      const recipients = await getAdminChatIds(env);
+      for (const chatId of recipients) await telegramCall(env, "sendMessage", { chat_id: chatId, text: message, disable_web_page_preview: true });
+    } catch (error) { notificationSent = false; }
+    return { status: 200, data: { ok: true, stoppedProducts: stopped, notificationSent } };
+  }
   if (pathname === "/api/admin/menu") {
     const products = Array.isArray(body.products) ? body.products : [];
     const categories = Array.isArray(body.categories) ? body.categories : [];
@@ -589,10 +614,11 @@ export default {
 
     if (url.pathname === "/api/menu" && request.method === "GET") {
       const menu = await env.PHONE_BOOK.get("shared:menu", "json");
-      return json({ ok: true, products: menu?.products || null, categories: menu?.categories || null, updatedAt: menu?.updatedAt || null }, 200, allowedOrigin);
+      const stoppedProducts = await env.PHONE_BOOK.get("shared:stoplist", "json") || {};
+      return json({ ok: true, products: menu?.products || null, categories: menu?.categories || null, stoppedProducts, updatedAt: menu?.updatedAt || null }, 200, allowedOrigin);
     }
 
-    if ((url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu") && request.method === "POST") {
+    if ((url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu" || url.pathname === "/api/admin/stoplist") && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.ADMIN_CHAT_ID || !env.PHONE_BOOK) {
         return json({ ok: false, error: "Админ-сервис ещё не настроен" }, 503, allowedOrigin);
       }
