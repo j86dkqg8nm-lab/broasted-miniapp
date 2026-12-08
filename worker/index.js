@@ -108,13 +108,13 @@ async function saveOrder(env, order) {
 }
 
 async function cleanupOldOrders(env, now) {
-  if (await env.PHONE_BOOK.get("orders:cleanup:done")) return { scanned: 0, deleted: 0, complete: true };
+  if (await env.PHONE_BOOK.get("orders:cleanup:v2:done")) return { scanned: 0, deleted: 0, complete: true };
   const ids = await env.PHONE_BOOK.get("orders:index", "json");
   if (!Array.isArray(ids) || !ids.length) {
-    await env.PHONE_BOOK.put("orders:cleanup:done", "1");
+    await env.PHONE_BOOK.put("orders:cleanup:v2:done", "1");
     return { scanned: 0, deleted: 0, complete: true };
   }
-  const savedCursor = Number(await env.PHONE_BOOK.get("orders:cleanup:cursor")) || 0;
+  const savedCursor = Number(await env.PHONE_BOOK.get("orders:cleanup:v2:cursor")) || 0;
   const start = savedCursor >= ids.length ? 0 : savedCursor;
   const batch = ids.slice(start, start + ORDER_CLEANUP_BATCH_SIZE);
   let deleted = 0;
@@ -134,10 +134,10 @@ async function cleanupOldOrders(env, now) {
   }
   const complete = start + batch.length >= ids.length;
   if (complete) {
-    await env.PHONE_BOOK.put("orders:cleanup:done", "1");
-    await env.PHONE_BOOK.delete("orders:cleanup:cursor");
+    await env.PHONE_BOOK.put("orders:cleanup:v2:done", "1");
+    await env.PHONE_BOOK.delete("orders:cleanup:v2:cursor");
   } else {
-    await env.PHONE_BOOK.put("orders:cleanup:cursor", String(start + batch.length), { expirationTtl: TEMPORARY_DATA_RETENTION_SECONDS });
+    await env.PHONE_BOOK.put("orders:cleanup:v2:cursor", String(start + batch.length), { expirationTtl: TEMPORARY_DATA_RETENTION_SECONDS });
   }
   return { scanned: batch.length, deleted, complete };
 }
