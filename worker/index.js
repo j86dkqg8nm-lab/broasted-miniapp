@@ -1,14 +1,3 @@
-const CATALOG = {
-  "1": { name: "Broasted Original", price: 289 },
-  "2": { name: "Куриное крыло", price: 119 },
-  "3": { name: "Куриная ножка", price: 179 },
-  "4": { name: "Broasted Box", price: 499 },
-  "5": { name: "Chicken Burger", price: 329 },
-  "6": { name: "Картофель фри", price: 149 },
-  "7": { name: "BBQ", price: 49 },
-  "8": { name: "Cola 0,5 л", price: 119 }
-};
-
 const corsHeaders = (origin) => ({
   "Access-Control-Allow-Origin": origin,
   "Access-Control-Allow-Methods": "POST, OPTIONS, GET",
@@ -525,9 +514,12 @@ export default {
     const phone = String(verifiedContact.phone).trim().slice(0, 40);
     const address = String(body.address || "").trim().slice(0, 240);
     const comment = String(body.comment || "").trim().slice(0, 500);
-    const mode = body.mode === "delivery" ? "delivery" : "pickup";
-    if (!customer || !phone || (mode === "delivery" && !address)) {
-      return json({ ok: false, error: "Заполните имя, телефон и адрес доставки" }, 400, allowedOrigin);
+    if (body.mode !== "pickup") {
+      return json({ ok: false, error: "Сейчас доступен только самовывоз" }, 400, allowedOrigin);
+    }
+    const mode = "pickup";
+    if (!customer || !phone) {
+      return json({ ok: false, error: "Заполните имя и телефон" }, 400, allowedOrigin);
     }
     if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 20) {
       return json({ ok: false, error: "Корзина пуста или содержит слишком много позиций" }, 400, allowedOrigin);
@@ -540,7 +532,7 @@ export default {
     for (const row of body.items) {
       const id = String(row.id);
       const qty = Number(row.qty);
-      const product = menuCatalog[id] || CATALOG[id];
+      const product = menuCatalog[id];
       if (!product || !Number.isInteger(qty) || qty < 1 || qty > 20) {
         return json({ ok: false, error: "В заказе обнаружена некорректная позиция" }, 400, allowedOrigin);
       }
