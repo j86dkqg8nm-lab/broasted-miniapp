@@ -116,6 +116,20 @@ async function markOrderAccepted(env, orderId, chatId, messageId) {
   return { ok: true, order };
 }
 
+async function getAdminChatIds(env) {
+  const ids = new Set([String(env.ADMIN_CHAT_ID || "")].filter(Boolean));
+  const listed = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 1000 });
+  for (const entry of listed.keys || []) {
+    const userId = entry.name.slice("telegram:".length);
+    const verified = await env.PHONE_BOOK.get(entry.name, "json");
+    const digits = normalizeAdminPhone(verified?.phone);
+    if (!userId || !digits) continue;
+    const allowed = await env.PHONE_BOOK.get("admin-phone:" + digits, "json");
+    if (allowed) ids.add(String(userId));
+  }
+  return [...ids];
+}
+
 function normalizeAdminPhone(value) { return String(value || "").replace(/\\D/g, "").slice(0, 15); }
 
 async function getAdminAccess(user, env) {
@@ -210,11 +224,11 @@ async function handleTelegramWebhook(request, env) {
   try { update = await request.json(); } catch { return new Response("Bad request", { status: 400 }); }
   const callback = update?.callback_query;
   if (callback) {
-    const adminId = String(env.ADMIN_CHAT_ID || "");
     const callbackChatId = String(callback.message?.chat?.id || "");
     const callbackUserId = String(callback.from?.id || "");
     const match = /^accept:(BR-[A-Za-z0-9-]{4,24})$/.exec(String(callback.data || ""));
-    if (!adminId || callbackChatId !== adminId || callbackUserId !== adminId || !match) {
+    const access = await getAdminAccess({ id: callbackUserId }, env);
+    if (!callbackChatId || callbackChatId !== callbackUserId || !access.allowed || !match) {
       await telegramCall(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Нет доступа к этому действию." }).catch(() => {});
       return new Response("OK");
     }
@@ -409,22 +423,30 @@ export default {
     ].filter(Boolean).join("\n");
 
     const orderUrl = "https://t.me/BroastedZakaz_bot?startapp=order_" + orderId;
-    let sentMessage;
-    try {
-      sentMessage = await telegramCall(env, "sendMessage", {
-        chat_id: env.ADMIN_CHAT_ID,
-        text: message + "\n\n⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>",
-        parse_mode: "HTML",
-        disable_web_page_preview: true,
-        reply_markup: orderKeyboard(orderId, orderUrl)
-      });
-    } catch {
-      return json({ ok: false, error: "Telegram не принял уведомление. Проверьте настройки бота." }, 502, allowedOrigin);
+    const adminChatIds = await getAdminChatIds(env);
+    const messageTargets = [];
+    for (const chatId of adminChatIds) {
+      try {
+        const sentMessage = await telegramCall(env, "sendMessage", {
+          chat_id: chatId,
+          text: message + "\n\n⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>",
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
+          reply_markup: orderKeyboard(orderId, orderUrl)
+        });
+        messageTargets.push({ chatId: String(chatId), messageId: sentMessage.message_id });
+      } catch (error) {
+        // A staff member who has not started the bot yet cannot receive private messages.
+      }
     }
+    if (!messageTargets.length) {
+      return json({ ok: false, error: "Не удалось доставить уведомление администраторам. Откройте бота и нажмите Start." }, 502, allowedOrigin);
+    }
+    const ownerTarget = messageTargets.find(target => target.chatId === String(env.ADMIN_CHAT_ID)) || messageTargets[0];
     const orderRecord = {
       orderId, status: "pending", createdAt: new Date().toISOString(),
-      chatId: String(env.ADMIN_CHAT_ID), messageId: sentMessage.message_id,
-      message, orderUrl, customer, phone, address, comment, mode, items, total,
+      chatId: ownerTarget.chatId, messageId: ownerTarget.messageId, messageTargets,
+      adminChatIds, message, orderUrl, customer, phone, address, comment, mode, items, total,
       lastReminderAt: Date.now(), reminderCount: 0
     };
     await env.PHONE_BOOK.put("order:" + orderId, JSON.stringify(orderRecord));
@@ -439,19 +461,26 @@ export default {
       const order = await env.PHONE_BOOK.get(entry.name, "json");
       if (!order || order.status !== "pending" || now - Number(order.lastReminderAt || 0) < 55000) continue;
       const reminder = "🔔 <b>ЗАКАЗ ВСЁ ЕЩЁ НЕ ПРИНЯТ</b>\nЗаказ: <b>" + escapeHtml(order.orderId) + "</b>\nСумма: <b>" + Number(order.total || 0).toLocaleString("ru-RU") + " ₽</b>\nНажмите «Принять заказ», чтобы остановить напоминания.";
-      try {
-        await telegramCall(env, "sendMessage", {
-          chat_id: order.chatId,
-          text: reminder,
-          parse_mode: "HTML",
-          disable_web_page_preview: true,
-          reply_markup: orderKeyboard(order.orderId, order.orderUrl)
-        });
+      const recipients = Array.isArray(order.adminChatIds) && order.adminChatIds.length ? order.adminChatIds : [order.chatId].filter(Boolean);
+      let delivered = false;
+      for (const chatId of recipients) {
+        try {
+          await telegramCall(env, "sendMessage", {
+            chat_id: chatId,
+            text: reminder,
+            parse_mode: "HTML",
+            disable_web_page_preview: true,
+            reply_markup: orderKeyboard(order.orderId, order.orderUrl)
+          });
+          delivered = true;
+        } catch (error) {
+          // Retry on a later scheduled run if no recipient could be reached.
+        }
+      }
+      if (delivered) {
         order.lastReminderAt = now;
         order.reminderCount = Number(order.reminderCount || 0) + 1;
         await env.PHONE_BOOK.put(entry.name, JSON.stringify(order));
-      } catch (error) {
-        // Keep the order pending; the next scheduled run will retry.
       }
     }
   }
