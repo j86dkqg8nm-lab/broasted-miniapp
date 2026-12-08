@@ -87,7 +87,7 @@ registrationForm.addEventListener("submit",async event=>{
  }catch(error){setPhoneVerificationStatus(error.message||"Не удалось подтвердить номер.",true);registrationSubmit.textContent="Повторить запрос";}
  finally{phoneVerificationRunning=false;registrationSubmit.disabled=false;if(!document.getElementById("registrationGate").classList.contains("hidden"))registrationSubmit.textContent="Зарегистрироваться";}
 });
-function updateRegistrationPhoneMode(){const demo=isLocalDemoProfile();registrationPhoneWrap.classList.toggle("hidden",!demo);phoneVerificationStatus.textContent=demo?"Демо-режим: номер вводится вручную и не проверяется ботом.":"Номер телефона будет получен от Telegram после нажатия кнопки в чате с ботом.";}
+function updateRegistrationPhoneMode(){const demo=isLocalDemoProfile();registrationPhoneWrap.classList.toggle("hidden",!demo);registrationPhoneInput.required=demo;phoneVerificationStatus.textContent=demo?"Демо-режим: номер вводится вручную и не проверяется ботом.":"Номер телефона будет получен от Telegram после нажатия кнопки в чате с ботом.";}
 updateRegistrationPhoneMode();
 showRegistrationIfNeeded();
 const AVATAR_KEY="broasted_avatar_v1"+identitySuffix();
