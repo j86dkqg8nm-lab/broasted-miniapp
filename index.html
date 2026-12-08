@@ -141,6 +141,8 @@ function refreshExpiredStops(){let changed=false;for(const id of Object.keys(sto
 const PICKUP_STATUSES=["Новый","Готовится","Готов","Выдан"];const DELIVERY_STATUSES=["Новый","Готовится","Готов, ожидает курьера","Курьер забрал заказ","Курьер едет к клиенту","Доставлен"];function orderStatuses(order){return order.mode==="delivery"?DELIVERY_STATUSES:PICKUP_STATUSES;}
 let demoOrders=[];
 try{demoOrders=JSON.parse(localStorage.getItem(DEMO_KEY)||"[]");if(!Array.isArray(demoOrders))demoOrders=[];}catch{demoOrders=[];}
+const ORDER_HISTORY_MIGRATION_KEY=ORDER_HISTORY_KEY+"_migration_v1";
+try{if(localStorage.getItem(ORDER_HISTORY_MIGRATION_KEY)!=="1"){for(const order of demoOrders){if(Array.isArray(order.items))recordOrderedItems(order.items);}localStorage.setItem(ORDER_HISTORY_MIGRATION_KEY,"1");}}catch{}
 function saveDemoOrders(){try{localStorage.setItem(DEMO_KEY,JSON.stringify(demoOrders));}catch{alert("Не удалось сохранить тестовый заказ на этом устройстве.");}updateAdminBadge();}
 function updateAdminBadge(){const count=demoOrders.filter(order=>order.status==="Новый").length;const badge=document.getElementById("newOrderCount");if(badge)badge.textContent=count;}
 let toastTimer;
