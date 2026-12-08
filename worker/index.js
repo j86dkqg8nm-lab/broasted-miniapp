@@ -88,7 +88,9 @@ function orderExpiryTime(order) {
 
 async function saveOrder(env, order) {
   const key = "order:" + order.orderId;
-  const expiresAt = orderExpiryTime(order);
+  const retentionMs = Number(order.retentionMs) === 60 * 60 * 1000 ? 60 * 60 * 1000 : ORDER_RETENTION_MS;
+  const createdAt = Date.parse(order.createdAt || "");
+  const expiresAt = Number.isFinite(createdAt) ? createdAt + retentionMs : null;
   // If the original creation time is missing, do not keep the record indefinitely.
   if (expiresAt === null || expiresAt <= Date.now()) {
     await env.PHONE_BOOK.delete(key);
@@ -861,8 +863,8 @@ export default {
       "Telegram ID клиента: " + user.id
     ].filter(Boolean).join("\n");
 
-    // Orders placed from the owner's verified Telegram account are test orders:
-    // deliver them to Telegram, but never persist them in the server KV.
+    // Orders placed with the owner's verified phone are retained for one hour.
+    // They remain normal orders: visible in the admin panel and accept-able.
     const ownerContact = await env.PHONE_BOOK.get("telegram:" + String(env.ADMIN_CHAT_ID), "json");
     const isOwnerTestOrder =
       normalizeAdminPhone(phone) !== "" &&
@@ -875,10 +877,10 @@ export default {
       try {
         const sentMessage = await telegramCall(env, "sendMessage", {
           chat_id: chatId,
-          text: message + (isOwnerTestOrder ? "" : "\n\n⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>"),
+          text: message + "\n\n⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>",
           parse_mode: "HTML",
           disable_web_page_preview: true,
-          ...(isOwnerTestOrder ? {} : { reply_markup: orderKeyboard(orderId, orderUrl) })
+          reply_markup: orderKeyboard(orderId, orderUrl)
         });
         messageTargets.push({ chatId: String(chatId), messageId: sentMessage.message_id });
       } catch (error) {
@@ -888,23 +890,21 @@ export default {
     if (!messageTargets.length) {
       return json({ ok: false, error: "Не удалось доставить уведомление администраторам. Откройте бота и нажмите Start." }, 502, allowedOrigin);
     }
-    if (!isOwnerTestOrder) {
-      const ownerTarget = messageTargets.find(target => target.chatId === String(env.ADMIN_CHAT_ID)) || messageTargets[0];
-      const orderRecord = {
-        orderId, status: "pending", createdAt: new Date().toISOString(),
-        telegramId: String(user.id), statusHistory: [],
-        chatId: ownerTarget.chatId, messageId: ownerTarget.messageId, messageTargets,
-        adminChatIds, message, orderUrl, customer, phone, address, comment, mode, items, total,
-        lastReminderAt: Date.now(), reminderCount: 0
-      };
-      await saveOrder(env, orderRecord);
-      // Only persisted customer orders enter the server-side order index.
-      const orderIndex = await env.PHONE_BOOK.get("orders:index", "json");
-      const nextOrderIndex = Array.isArray(orderIndex) ? orderIndex : [];
-      if (!nextOrderIndex.includes(orderId)) nextOrderIndex.push(orderId);
-      await env.PHONE_BOOK.put("orders:index", JSON.stringify(nextOrderIndex.slice(-5000)));
-    }
-    return json({ ok: true, orderId, total, ephemeral: isOwnerTestOrder }, 200, allowedOrigin);
+    const ownerTarget = messageTargets.find(target => target.chatId === String(env.ADMIN_CHAT_ID)) || messageTargets[0];
+    const orderRecord = {
+      orderId, status: "pending", createdAt: new Date().toISOString(),
+      retentionMs: isOwnerTestOrder ? 60 * 60 * 1000 : ORDER_RETENTION_MS,
+      telegramId: String(user.id), statusHistory: [],
+      chatId: ownerTarget.chatId, messageId: ownerTarget.messageId, messageTargets,
+      adminChatIds, message, orderUrl, customer, phone, address, comment, mode, items, total,
+      lastReminderAt: Date.now(), reminderCount: 0
+    };
+    await saveOrder(env, orderRecord);
+    const orderIndex = await env.PHONE_BOOK.get("orders:index", "json");
+    const nextOrderIndex = Array.isArray(orderIndex) ? orderIndex : [];
+    if (!nextOrderIndex.includes(orderId)) nextOrderIndex.push(orderId);
+    await env.PHONE_BOOK.put("orders:index", JSON.stringify(nextOrderIndex.slice(-5000)));
+    return json({ ok: true, orderId, total, ephemeral: false }, 200, allowedOrigin);
   },
 
   async scheduled(controller, env, ctx) {
