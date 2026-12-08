@@ -100,7 +100,7 @@ async function notifyCustomerStatus(env, order) {
       await telegramCall(env, "sendMessage", {
         chat_id: order.telegramId,
         text: title + "\nЗаказ: " + order.orderId + "\n\n" + (completedMessage
-          ? "Спасибо, что выбрали BROASTED!\\n\\nБудем благодарны, если вы поделитесь впечатлением и оставите отзыв на Яндекс Картах. Ваша оценка помогает нам становиться лучше и помогает другим гостям выбрать нас."
+          ? "Спасибо, что выбрали BROASTED!\n\nБудем благодарны, если вы поделитесь впечатлением и оставите отзыв на Яндекс Картах. Ваша оценка помогает нам становиться лучше и помогает другим гостям выбрать нас."
           : description),
         disable_web_page_preview: true,
         ...(completedMessage ? {
