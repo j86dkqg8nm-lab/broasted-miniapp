@@ -864,12 +864,17 @@ export default {
       "Telegram ID клиента: " + user.id
     ].filter(Boolean).join("\n");
 
-    // Orders placed with the owner's verified phone are retained for one hour.
+    // Orders placed with any phone number registered in the admin panel
+    // (including the owner's verified phone) are retained for one hour.
     // They remain normal orders: visible in the admin panel and accept-able.
+    const orderPhoneDigits = normalizeAdminPhone(phone);
     const ownerContact = await env.PHONE_BOOK.get("telegram:" + String(env.ADMIN_CHAT_ID), "json");
-    const isOwnerTestOrder =
-      normalizeAdminPhone(phone) !== "" &&
-      normalizeAdminPhone(phone) === normalizeAdminPhone(ownerContact?.phone);
+    const isOwnerPhone =
+      orderPhoneDigits !== "" &&
+      orderPhoneDigits === normalizeAdminPhone(ownerContact?.phone);
+    const isListedAdminPhone = orderPhoneDigits !== "" &&
+      Boolean(await env.PHONE_BOOK.get("admin-phone:" + orderPhoneDigits));
+    const isAdminTestOrder = isOwnerPhone || isListedAdminPhone;
 
     const orderUrl = "https://t.me/BroastedZakaz_bot?startapp=order_" + orderId;
     const adminChatIds = await getAdminChatIds(env);
@@ -894,7 +899,7 @@ export default {
     const ownerTarget = messageTargets.find(target => target.chatId === String(env.ADMIN_CHAT_ID)) || messageTargets[0];
     const orderRecord = {
       orderId, status: "pending", createdAt: new Date().toISOString(),
-      retentionMs: isOwnerTestOrder ? 60 * 60 * 1000 : ORDER_RETENTION_MS,
+      retentionMs: isAdminTestOrder ? 60 * 60 * 1000 : ORDER_RETENTION_MS,
       telegramId: String(user.id), statusHistory: [],
       chatId: ownerTarget.chatId, messageId: ownerTarget.messageId, messageTargets,
       adminChatIds, message, orderUrl, customer, phone, address, comment, mode, items, total,
