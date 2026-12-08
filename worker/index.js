@@ -102,8 +102,12 @@ async function saveOrder(env, order) {
 }
 
 async function cleanupOldOrders(env, now) {
+  if (await env.PHONE_BOOK.get("orders:cleanup:done")) return { scanned: 0, deleted: 0, complete: true };
   const ids = await env.PHONE_BOOK.get("orders:index", "json");
-  if (!Array.isArray(ids) || !ids.length) return { scanned: 0, deleted: 0 };
+  if (!Array.isArray(ids) || !ids.length) {
+    await env.PHONE_BOOK.put("orders:cleanup:done", "1");
+    return { scanned: 0, deleted: 0, complete: true };
+  }
   const savedCursor = Number(await env.PHONE_BOOK.get("orders:cleanup:cursor")) || 0;
   const start = savedCursor >= ids.length ? 0 : savedCursor;
   const batch = ids.slice(start, start + ORDER_CLEANUP_BATCH_SIZE);
@@ -122,9 +126,14 @@ async function cleanupOldOrders(env, now) {
       await saveOrder(env, order);
     }
   }
-  const nextCursor = start + batch.length >= ids.length ? 0 : start + batch.length;
-  await env.PHONE_BOOK.put("orders:cleanup:cursor", String(nextCursor), { expirationTtl: 365 * 24 * 60 * 60 });
-  return { scanned: batch.length, deleted };
+  const complete = start + batch.length >= ids.length;
+  if (complete) {
+    await env.PHONE_BOOK.put("orders:cleanup:done", "1");
+    await env.PHONE_BOOK.delete("orders:cleanup:cursor");
+  } else {
+    await env.PHONE_BOOK.put("orders:cleanup:cursor", String(start + batch.length), { expirationTtl: 365 * 24 * 60 * 60 });
+  }
+  return { scanned: batch.length, deleted, complete };
 }
 
 function orderKeyboard(orderId, orderUrl) {
