@@ -78,7 +78,10 @@ async function telegramCall(env, method, payload) {
     body: JSON.stringify(payload)
   });
   const result = await response.json().catch(() => ({}));
-  if (!response.ok || !result.ok) throw new Error("Telegram API request failed");
+  if (!response.ok || !result.ok) {
+    const description = String(result.description || "Telegram API request failed").slice(0, 240);
+    throw new Error("Telegram API " + response.status + ": " + description);
+  }
   return result.result;
 }
 
