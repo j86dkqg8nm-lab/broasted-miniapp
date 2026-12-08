@@ -224,6 +224,15 @@ async function syncServerOrderStatuses(){
   for(const serverOrder of result.orders){
    const local=demoOrders.find(item=>item.id===serverOrder.orderId);
    if(!local)continue;
+   // Repair older orders that were advanced locally before server acceptance was connected.
+   if(serverOrder.status==="pending"&&local.status!=="Новый"){
+    try{
+     const acceptedResponse=await fetch(REGISTRATION_API+"/api/admin/accept",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:webApp.initData,orderId:serverOrder.orderId})});
+     const acceptedResult=await acceptedResponse.json().catch(()=>({}));
+     if(!acceptedResponse.ok||!acceptedResult.ok)continue;
+     serverOrder.status="accepted";
+    }catch(error){continue;}
+   }
    const nextStatus=serverOrder.status==="accepted"?"Готовится":"Новый";
    if(local.status==="Новый"&&nextStatus!=="Новый"){local.status=nextStatus;changed=true;}
   }
