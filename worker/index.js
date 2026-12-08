@@ -96,10 +96,21 @@ async function notifyCustomerStatus(env, order) {
     if (event.notifiedAt || !labels[event.status]) continue;
     const [title, description] = labels[event.status];
     try {
+      const completedMessage = event.status === "completed";
       await telegramCall(env, "sendMessage", {
         chat_id: order.telegramId,
-        text: title + "\nЗаказ: " + order.orderId + "\n\n" + description,
-        disable_web_page_preview: true
+        text: title + "\nЗаказ: " + order.orderId + "\n\n" + (completedMessage
+          ? "Спасибо, что выбрали BROASTED!\\n\\nБудем благодарны, если вы поделитесь впечатлением и оставите отзыв на Яндекс Картах. Ваша оценка помогает нам становиться лучше и помогает другим гостям выбрать нас."
+          : description),
+        disable_web_page_preview: true,
+        ...(completedMessage ? {
+          reply_markup: {
+            inline_keyboard: [[{
+              text: "Оставить отзыв на Яндекс Картах",
+              url: "https://yandex.ru/maps/org/broasted/42546334922?si=0qyn8n76gtndren1n8bzp2nh7m"
+            }]]
+          }
+        } : {})
       });
       event.notifiedAt = new Date().toISOString();
       delete event.notificationError;
