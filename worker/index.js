@@ -468,20 +468,6 @@ async function handleTelegramWebhook(request, env) {
   const sender = message?.from;
   if (!message || !sender?.id || message.chat?.type !== "private") return new Response("OK");
 
-  // A user may open the bot for the first time from the Mini App deep link.
-  // Respond to /start with the contact-request button instead of silently ignoring it.
-  if (!contact && /^\\/start(?:\\s|$)/.test(String(message.text || ""))) {
-    await telegramCall(env, "sendMessage", {
-      chat_id: sender.id,
-      text: "Добро пожаловать в BROASTED! Для завершения регистрации нажмите кнопку ниже и отправьте свой номер телефона.",
-      reply_markup: {
-        keyboard: [[{ text: "📱 Поделиться моим номером", request_contact: true }]],
-        resize_keyboard: true,
-        one_time_keyboard: true
-      }
-    }).catch(() => {});
-    return new Response("OK");
-  }
   if (!contact) return new Response("OK");
 
   // Accept only the sender's own Telegram contact, never a contact forwarded from another person.
@@ -753,7 +739,6 @@ export default {
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const saved = await env.PHONE_BOOK.get("telegram:" + user.id, "json");
       if (saved?.phone) return json({ ok: true, verified: true, phone: saved.phone }, 200, allowedOrigin);
-      let sent = false;
       try {
         await telegramCall(env, "sendMessage", {
           chat_id: user.id,
@@ -764,12 +749,10 @@ export default {
             one_time_keyboard: true
           }
         });
-        sent = true;
       } catch {
-        // A bot cannot message a user before they open it. The Mini App will show
-        // a deep link; the /start handler below will then send the contact button.
+        return json({ ok: false, error: "Не удалось написать вам. Сначала откройте чат с @BroastedZakaz_bot и нажмите «Старт», затем повторите." }, 502, allowedOrigin);
       }
-      return json({ ok: true, verified: false, sent, botUrl: "https://t.me/BroastedZakaz_bot?start=phone", message: "Откройте чат с ботом и подтвердите номер" }, 200, allowedOrigin);
+      return json({ ok: true, verified: false, message: "Запрос отправлен в чат с ботом" }, 200, allowedOrigin);
     }
 
     if (url.pathname === "/api/phone-status" && request.method === "POST") {
