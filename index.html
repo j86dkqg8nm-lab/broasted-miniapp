@@ -13,7 +13,7 @@
 <body>
 <header><button id="openAccount" class="account-open" aria-label="Личный кабинет">👤</button><div class="brand">BROASTED<span style="color:var(--accent)">.</span></div><div class="sub">Хрустящая курица · Санкт-Петербург, Крыленко, 1С</div><div class="work-status" id="workStatus">Проверяем режим работы…</div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px"><button id="demoModeToggle" class="chip" style="font-size:12px;padding:7px 10px">🧪 Демо-профили: выкл.</button><select id="demoProfileSelect" class="chip hidden" style="font-size:12px;padding:7px 10px"><option value="user1">Тестовый пользователь 1</option><option value="user2">Тестовый пользователь 2</option><option value="user3">Тестовый пользователь 3</option></select></div></header>
 <div class="toast" id="appToast" role="status" aria-live="polite"></div>
-<section class="registration-gate" id="registrationGate"><div class="registration-card"><div class="brand">BROASTED<span style="color:var(--accent)">.</span></div><div class="section">Регистрация</div><p>Чтобы открыть меню и оформлять заказы, сначала зарегистрируйтесь.</p><form id="registrationForm"><label for="registrationName">Ваше имя</label><input id="registrationName" autocomplete="given-name" maxlength="60" placeholder="Как к вам обращаться" required><label for="registrationPhone">Номер телефона</label><input id="registrationPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+7 999 123-45-67" required><button class="primary" type="submit">Зарегистрироваться</button></form><p class="registration-note">Демо-профили позволяют проверить разные аккаунты на этом устройстве. Между телефонами данные не синхронизируются.</p></div></section>
+<section class="registration-gate" id="registrationGate"><div class="registration-card"><div class="brand">BROASTED<span style="color:var(--accent)">.</span></div><div class="section">Регистрация</div><p>Чтобы открыть меню и оформлять заказы, сначала зарегистрируйтесь.</p><form id="registrationForm"><label for="registrationName">Ваше имя</label><input id="registrationName" autocomplete="given-name" maxlength="60" placeholder="Как к вам обращаться" required><div id="registrationPhoneWrap"><label for="registrationPhone">Номер телефона</label><input id="registrationPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+7 999 123-45-67" required></div><p id="phoneVerificationStatus" class="registration-note" aria-live="polite"></p><button class="primary" id="registrationSubmit" type="submit">Зарегистрироваться</button></form><p class="registration-note">Демо-профили позволяют проверить разные аккаунты на этом устройстве. Между телефонами данные не синхронизируются.</p></div></section>
 <div class="wrap"><button class="admin-toggle" id="toggleAdmin">🛠 Тестовая админ-панель <span class="admin-count" id="newOrderCount">0</span></button></div>
 <main class="wrap">
 <div class="chips" id="categories"></div><div class="section" id="heading">Меню</div><div class="grid" id="menu"></div>
@@ -43,7 +43,52 @@ demoSelect.onchange=()=>{localStorage.setItem(DEMO_PROFILE_KEY,demoSelect.value)
 function loadCustomerProfile(){try{const p=JSON.parse(localStorage.getItem(PROFILE_KEY)||"null");return p&&typeof p.name==="string"&&typeof p.phone==="string"?p:null;}catch{return null;}}
 function applyCustomerProfile(profile){document.getElementById("customer").value=profile.name;document.getElementById("phone").value=profile.phone;}
 function showRegistrationIfNeeded(){const profile=loadCustomerProfile();const gate=document.getElementById("registrationGate");if(profile){gate.classList.add("hidden");applyCustomerProfile(profile);}else{gate.classList.remove("hidden");}}
-document.getElementById("registrationForm").addEventListener("submit",event=>{event.preventDefault();const name=document.getElementById("registrationName").value.trim();const phone=document.getElementById("registrationPhone").value.trim();const digits=phone.replace(/\D/g,"");if(name.length<2){alert("Укажи имя (не менее двух символов).");return;}if(digits.length<10||digits.length>15){alert("Проверь номер телефона. Укажи номер полностью.");return;}const profile={name,phone};try{localStorage.setItem(PROFILE_KEY,JSON.stringify(profile));}catch{alert("Не удалось сохранить регистрацию на этом устройстве.");return;}showRegistrationIfNeeded();showToast("Регистрация завершена","Добро пожаловать в BROASTED!");});
+const REGISTRATION_API="https://broasted-orders-api.j86dkqg8nm.workers.dev";
+const registrationForm=document.getElementById("registrationForm"),registrationPhoneWrap=document.getElementById("registrationPhoneWrap"),registrationPhoneInput=document.getElementById("registrationPhone"),phoneVerificationStatus=document.getElementById("phoneVerificationStatus"),registrationSubmit=document.getElementById("registrationSubmit");
+let phoneVerificationRunning=false;
+function isLocalDemoProfile(){try{return localStorage.getItem(DEMO_MODE_KEY)==="1";}catch{return false;}}
+function setPhoneVerificationStatus(message,isError=false){phoneVerificationStatus.textContent=message;phoneVerificationStatus.style.color=isError?"#ff8b82":"#ffb18a";}
+async function requestVerifiedPhone(){
+ const webApp=window.Telegram?.WebApp,initData=webApp?.initData;
+ if(!initData){throw new Error("Открой приложение через Telegram, а не в Safari. Для теста выключи демо-профили.");}
+ const response=await fetch(REGISTRATION_API+"/api/request-phone",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})});
+ const data=await response.json().catch(()=>({}));
+ if(!response.ok||!data.ok)throw new Error(data.error||"Не удалось отправить запрос боту.");
+ if(data.verified&&data.phone)return data.phone;
+ setPhoneVerificationStatus("Запрос отправлен боту. Открой чат с @BroastedZakaz_bot и нажми «Поделиться моим номером».");
+ for(let attempt=0;attempt<40;attempt++){
+  await new Promise(resolve=>setTimeout(resolve,3000));
+  const check=await fetch(REGISTRATION_API+"/api/phone-status",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})});
+  const result=await check.json().catch(()=>({}));
+  if(check.ok&&result.ok&&result.verified&&result.phone)return result.phone;
+  if(!check.ok&&result.error)throw new Error(result.error);
+ }
+ throw new Error("Время ожидания истекло. Поделись номером в чате с ботом и попробуй зарегистрироваться ещё раз.");
+}
+registrationForm.addEventListener("submit",async event=>{
+ event.preventDefault();
+ if(phoneVerificationRunning)return;
+ const name=document.getElementById("registrationName").value.trim();
+ if(name.length<2){alert("Укажи имя (не менее двух символов).");return;}
+ if(isLocalDemoProfile()){
+  const phone=registrationPhoneInput.value.trim(),digits=phone.replace(/\\D/g,"");
+  if(digits.length<10||digits.length>15){alert("Проверь номер телефона. Укажи номер полностью.");return;}
+  const profile={name,phone};
+  try{localStorage.setItem(PROFILE_KEY,JSON.stringify(profile));}catch{alert("Не удалось сохранить регистрацию на этом устройстве.");return;}
+  showRegistrationIfNeeded();showToast("Регистрация завершена","Демо-профиль сохранён на этом устройстве.");return;
+ }
+ phoneVerificationRunning=true;registrationSubmit.disabled=true;registrationSubmit.textContent="Ожидаем подтверждение…";
+ try{
+  setPhoneVerificationStatus("Отправляем запрос боту…");
+  const phone=await requestVerifiedPhone();
+  const profile={name,phone};
+  try{localStorage.setItem(PROFILE_KEY,JSON.stringify(profile));}catch{throw new Error("Не удалось сохранить профиль на этом устройстве.");}
+  registrationPhoneInput.value=phone;showRegistrationIfNeeded();showToast("Телефон подтверждён","Регистрация завершена. Добро пожаловать в BROASTED!");
+ }catch(error){setPhoneVerificationStatus(error.message||"Не удалось подтвердить номер.",true);registrationSubmit.textContent="Повторить запрос";}
+ finally{phoneVerificationRunning=false;registrationSubmit.disabled=false;if(!document.getElementById("registrationGate").classList.contains("hidden"))registrationSubmit.textContent="Зарегистрироваться";}
+});
+function updateRegistrationPhoneMode(){const demo=isLocalDemoProfile();registrationPhoneWrap.classList.toggle("hidden",!demo);phoneVerificationStatus.textContent=demo?"Демо-режим: номер вводится вручную и не проверяется ботом.":"Номер телефона будет получен от Telegram после нажатия кнопки в чате с ботом.";}
+updateRegistrationPhoneMode();
 showRegistrationIfNeeded();
 const AVATAR_KEY="broasted_avatar_v1"+identitySuffix();
 function renderAccountAvatar(){const avatar=document.getElementById("accountAvatar");let src="";try{src=localStorage.getItem(AVATAR_KEY)||"";}catch{}avatar.innerHTML=src?'<img alt="Аватар профиля" src="'+src+'">':"👤";renderAccountButton(src);}function renderAccountButton(src=null){const button=document.getElementById("openAccount"),profile=loadCustomerProfile();if(src===null){try{src=localStorage.getItem(AVATAR_KEY)||"";}catch{src="";}}button.innerHTML=src?'<img alt="Аватар профиля" src="'+src+'" style="display:block;width:100%;height:100%;object-fit:cover;border-radius:50%">':"👤";button.title=profile?.name?("Личный кабинет: "+profile.name):"Личный кабинет";button.setAttribute("aria-label",button.title);}
