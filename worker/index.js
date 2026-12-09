@@ -783,7 +783,7 @@ async function handleTelegramWebhook(request, env) {
   if (!contact) return new Response("OK");
 
   // Accept only the sender's own Telegram contact, never a contact forwarded from another person.
-  if (!contact.user_id || Number(contact.user_id) !== Number(sender.id) || !contact.phone_number) {
+  if ((contact.user_id && Number(contact.user_id) !== Number(sender.id)) || !contact.phone_number) {
     await telegramCall(env, "sendMessage", {
       chat_id: sender.id,
       text: "Не удалось подтвердить номер. Нажмите кнопку и отправьте именно свой контакт."
