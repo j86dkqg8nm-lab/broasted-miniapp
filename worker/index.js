@@ -826,6 +826,72 @@ async function getAdminAccess(user, env) {
   return { allowed: Boolean(record), owner: false, phone: verified.phone || null };
 }
 
+
+async function ensureSharedMenuSchema(env) {
+  await env.HISTORY_DB.prepare(
+    "CREATE TABLE IF NOT EXISTS menu_products (product_id TEXT PRIMARY KEY, sort_order INTEGER NOT NULL, product_json TEXT NOT NULL)"
+  ).run();
+  await env.HISTORY_DB.prepare(
+    "CREATE TABLE IF NOT EXISTS menu_metadata (menu_id TEXT PRIMARY KEY, categories_json TEXT NOT NULL, product_stocks_json TEXT NOT NULL, updated_at TEXT NOT NULL)"
+  ).run();
+}
+
+async function saveSharedMenu(env, menu) {
+  if (!env.HISTORY_DB) {
+    await env.PHONE_BOOK.put("shared:menu", JSON.stringify(menu));
+    return menu;
+  }
+  const products = Array.isArray(menu?.products) ? menu.products : [];
+  const categories = Array.isArray(menu?.categories) ? menu.categories : [];
+  const productStocks = menu?.productStocks && typeof menu.productStocks === "object" ? menu.productStocks : {};
+  const updatedAt = String(menu?.updatedAt || new Date().toISOString());
+  await ensureSharedMenuSchema(env);
+  const statements = [env.HISTORY_DB.prepare("DELETE FROM menu_products")];
+  for (let i = 0; i < products.length; i++) {
+    const product = products[i];
+    const productJson = JSON.stringify(product);
+    if (new TextEncoder().encode(productJson).length > 1900000) {
+      throw new Error("Фото или данные одного товара превышают допустимый размер D1.");
+    }
+    statements.push(env.HISTORY_DB.prepare(
+      "INSERT INTO menu_products (product_id, sort_order, product_json) VALUES (?, ?, ?)"
+    ).bind(String(product.id), i, productJson));
+  }
+  statements.push(env.HISTORY_DB.prepare(
+    "INSERT INTO menu_metadata (menu_id, categories_json, product_stocks_json, updated_at) VALUES ('shared', ?, ?, ?) " +
+    "ON CONFLICT(menu_id) DO UPDATE SET categories_json=excluded.categories_json, product_stocks_json=excluded.product_stocks_json, updated_at=excluded.updated_at"
+  ).bind(JSON.stringify(categories), JSON.stringify(productStocks), updatedAt));
+  await env.HISTORY_DB.batch(statements);
+  return { products, categories, productStocks, updatedAt };
+}
+
+async function getSharedMenu(env) {
+  if (!env.HISTORY_DB) return await env.PHONE_BOOK.get("shared:menu", "json");
+  await ensureSharedMenuSchema(env);
+  const [meta, rows] = await Promise.all([
+    env.HISTORY_DB.prepare(
+      "SELECT categories_json, product_stocks_json, updated_at FROM menu_metadata WHERE menu_id = 'shared'"
+    ).first(),
+    env.HISTORY_DB.prepare(
+      "SELECT product_json FROM menu_products ORDER BY sort_order ASC"
+    ).all()
+  ]);
+  if (meta) {
+    return {
+      products: (rows.results || []).map(row => JSON.parse(row.product_json)),
+      categories: JSON.parse(meta.categories_json || "[]"),
+      productStocks: JSON.parse(meta.product_stocks_json || "{}"),
+      updatedAt: meta.updated_at || null
+    };
+  }
+  // Migrate the legacy KV menu only after confirming D1 has no menu.
+  // Keep the original KV copy intact as a recovery snapshot.
+  const legacyMenu = await env.PHONE_BOOK.get("shared:menu", "json");
+  if (!legacyMenu) return null;
+  await saveSharedMenu(env, legacyMenu);
+  return legacyMenu;
+}
+
 async function handleAdminApi(request, env, pathname) {
   let body;
   try { body = await request.json(); } catch { return { status: 400, data: { ok: false, error: "Некорректный запрос" } }; }
@@ -876,7 +942,7 @@ async function handleAdminApi(request, env, pathname) {
     return { status: 200, data: { ok: true, contacts, ...(body._adminNotification ? { notificationSent: body._adminNotification.sent, notificationPending: body._adminNotification.pending } : {}) } };
   }
   if (pathname === "/api/admin/stoplist") {
-    const menu = await env.PHONE_BOOK.get("shared:menu", "json");
+    const menu = await getSharedMenu(env);
     const productId = String(body.productId || "").slice(0, 40);
     const product = (menu?.products || []).find(item => String(item.id) === productId);
     if (!product) return { status: 404, data: { ok: false, error: "Товар не найден в общем меню." } };
@@ -919,7 +985,15 @@ async function handleAdminApi(request, env, pathname) {
     const productStocks = Object.fromEntries(Object.entries(rawStocks).slice(0, 500).filter(([id, value]) => /^\d+$/.test(String(id)) && Number.isInteger(value) && value >= 0).map(([id, value]) => [String(id), value]));
     const value = JSON.stringify({ products: cleanProducts, categories: categories.map(x => String(x).slice(0, 80)).filter(Boolean).slice(0, 80), productStocks, updatedAt: new Date().toISOString() });
     if (new TextEncoder().encode(value).length > 20 * 1024 * 1024) return { status: 413, data: { ok: false, error: "Меню слишком большое. Уменьши размер фотографий." } };
-    await env.PHONE_BOOK.put("shared:menu", value);
+    const seenProductIds = new Set();
+    for (const product of cleanProducts) {
+      if (!product.id || seenProductIds.has(product.id)) return { status: 400, data: { ok: false, error: "У товаров должны быть уникальные идентификаторы." } };
+      seenProductIds.add(product.id);
+      if (new TextEncoder().encode(JSON.stringify(product)).length > 1900000) {
+        return { status: 413, data: { ok: false, error: "Фотография одного товара слишком большая для хранения. Уменьши её размер." } };
+      }
+    }
+    await saveSharedMenu(env, JSON.parse(value));
     return { status: 200, data: { ok: true, updatedAt: new Date().toISOString() } };
   }
   if (pathname === "/api/admin/orders") {
@@ -1662,7 +1736,7 @@ export default {
 
     const items = [];
     let total = 0;
-    const sharedMenu = await env.PHONE_BOOK.get("shared:menu", "json");
+    const sharedMenu = await getSharedMenu(env);
     const menuCatalog = Object.fromEntries((sharedMenu?.products || []).map(p => [String(p.id), { name: String(p.n || ""), price: Number(p.p) || 0 }]));
     for (const row of body.items) {
       const id = String(row.id);
