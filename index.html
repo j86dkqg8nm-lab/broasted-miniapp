@@ -150,7 +150,7 @@ placeOrderButton.addEventListener("click",async()=>{
  }finally{placeOrderButton.disabled=false;}
  const order={id:serverOrderId,createdAt:new Date().toLocaleString("ru-RU"),status:"Новый",mode:"pickup",customer:customer.value.trim(),phone:phone.value.trim(),address:"",comment:comment.value.trim(),items,total};
  addOrderToAccountHistory(order);recordOrderedItems(items);for(const item of items){const stock=getStock(item.id);if(stock!==null)productStocks[String(item.id)]=Math.max(0,stock-item.qty);}saveStocks();cart={};updateCart();renderMenu();renderStockManager();document.getElementById("checkout").classList.add("hidden");
- showNewOrderToast(order);await syncServerOrderStatuses();
+ showToast("Заказ отправлен","Ваш заказ поступил в BROASTED. Ожидайте подтверждения.");await syncServerOrderStatuses();
 
  } catch(error) {
   console.error("BROASTED checkout error:",error);
