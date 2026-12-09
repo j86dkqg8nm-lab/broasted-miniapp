@@ -33,7 +33,7 @@
 <body>
 <header><button id="openAccount" class="account-open" aria-label="Личный кабинет"></button><div class="brand">BROASTED<span style="color:var(--accent)">.</span></div><div class="sub">Хрустящая курица · Санкт-Петербург, Крыленко, 1АБ</div><div class="work-status" id="workStatus">Проверяем режим работы…</div></header>
 <div id="deliveryMapOverlay" aria-label="Выбор адреса на карте"><div id="deliveryMap"></div><div class="delivery-map-pin" aria-hidden="true"></div><div class="delivery-map-top"><button class="delivery-map-pill" id="closeDeliveryMap" type="button">← Назад</button><div class="delivery-map-pill">Укажите место доставки</div></div><button class="delivery-map-location" id="locateDeliveryMap" type="button" aria-label="Моё местоположение">◎</button><div class="delivery-map-bottom"><div style="font-weight:800">Переместите карту под метку</div><div class="muted" id="deliveryMapHint" style="margin-top:5px">Поставьте метку на нужный дом или подъезд</div><button class="primary" id="confirmDeliveryMap" type="button">Подтвердить адрес</button></div></div><div class="toast" id="appToast" role="status" aria-live="polite"></div>
-<section class="registration-gate" id="registrationGate"><div class="registration-card"><div class="brand">BROASTED<span style="color:var(--accent)">.</span></div><div class="section">Регистрация</div><p>Чтобы открыть меню и оформлять заказы, сначала зарегистрируйтесь.</p><form id="registrationForm"><label for="registrationName">Ваше имя</label><input id="registrationName" autocomplete="given-name" maxlength="60" placeholder="Как к вам обращаться" required><div id="registrationPhoneWrap"><label for="registrationPhone">Номер телефона</label><input id="registrationPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+7 999 123-45-67" required></div><p id="phoneVerificationStatus" class="registration-note" aria-live="polite"></p><button class="primary" id="registrationSubmit" type="submit">Зарегистрироваться</button></form></div></section>
+<section class="registration-gate" id="registrationGate"><div class="registration-card"><div class="brand">BROASTED<span style="color:var(--accent)">.</span></div><div class="section">Регистрация</div><p>Чтобы открыть меню и оформлять заказы, сначала зарегистрируйтесь.</p><form id="registrationForm"><label for="registrationName">Ваше имя</label><input id="registrationName" autocomplete="given-name" maxlength="60" placeholder="Как к вам обращаться" required><div id="registrationPhoneWrap"><label for="registrationPhone">Номер телефона</label><input id="registrationPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+7 999 123-45-67" required></div><button class="primary" id="registrationVerifyPhone" type="button" style="width:100%;margin:8px 0 12px">Подтвердить номер через Telegram</button><p id="phoneVerificationStatus" class="registration-note" aria-live="polite"></p><button class="primary" id="registrationSubmit" type="submit">Зарегистрироваться</button></form></div></section>
 <div class="wrap"><button class="admin-toggle hidden" id="toggleAdmin">Админ-панель <span class="admin-count" id="newOrderCount">0</span></button></div>
 <main class="wrap">
 <div class="chips" id="categories"></div><div class="section" id="heading">Меню</div><div class="grid" id="menu"></div>
@@ -290,7 +290,8 @@ const registrationForm=document.getElementById("registrationForm"),
  registrationPhoneWrap=document.getElementById("registrationPhoneWrap"),
  registrationPhoneInput=document.getElementById("registrationPhone"),
  phoneVerificationStatus=document.getElementById("phoneVerificationStatus"),
- registrationSubmit=document.getElementById("registrationSubmit");
+ registrationSubmit=document.getElementById("registrationSubmit"),
+  registrationVerifyPhone=document.getElementById("registrationVerifyPhone");
 let phoneVerificationRunning=false;
 function setPhoneVerificationStatus(message,isError=false){
   phoneVerificationStatus.textContent=message;
@@ -298,25 +299,47 @@ function setPhoneVerificationStatus(message,isError=false){
 }
 async function requestVerifiedPhone(){
  const webApp=window.Telegram?.WebApp,initData=webApp?.initData;
- if(!initData){throw new Error("Открой приложение через Telegram, а не в Safari. Для теста выключи демо-профили.");}
- const response=await fetch(REGISTRATION_API+"/api/request-phone",{
-  method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})
+ if(!initData)throw new Error("Открой приложение через Telegram, а не в Safari.");
+ const checkStatus=async()=>{
+  const response=await fetch(REGISTRATION_API+"/api/phone-status",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})});
+  const result=await response.json().catch(()=>({}));
+  if(!response.ok||!result.ok)throw new Error(result.error||"Не удалось проверить номер.");
+  return result;
+ };
+ const existing=await checkStatus();
+ if(existing.verified&&existing.phone)return existing.phone;
+ if(typeof webApp.requestContact!=="function")throw new Error("Эта версия Telegram не поддерживает подтверждение номера из приложения. Обнови Telegram и попробуй снова.");
+ setPhoneVerificationStatus("Telegram откроет системный запрос на передачу номера. Подтверди его.");
+ const granted=await new Promise(resolve=>{
+  let settled=false;
+  const finish=value=>{if(settled)return;settled=true;resolve(Boolean(value));};
+  try{webApp.requestContact(finish);}catch(error){finish(false);}
+  setTimeout(()=>finish(false),120000);
  });
- const data=await response.json().catch(()=>({}));
- if(!response.ok||!data.ok)throw new Error(data.error||"Не удалось отправить запрос боту.");
- if(data.verified)return data.phone||"";
- setPhoneVerificationStatus("Запрос отправлен боту. Открой чат с @BroastedZakaz_bot и нажми «Поделиться моим номером».");
+ if(!granted)throw new Error("Передача номера отменена. Нажми «Подтвердить номер через Telegram» и разреши отправку контакта.");
+ setPhoneVerificationStatus("⏳ Номер отправлен боту. Завершаем подтверждение…");
  for(let attempt=0;attempt<30;attempt++){
-  await new Promise(resolve=>setTimeout(resolve,6000));
-  const check=await fetch(REGISTRATION_API+"/api/phone-status",{
-   method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})
-  });
-  const result=await check.json().catch(()=>({}));
-  if(check.ok&&result.ok&&result.verified)return result.phone||"";
-  if(!check.ok&&result.error)throw new Error(result.error);
+  const result=await checkStatus();
+  if(result.verified&&result.phone)return result.phone;
+  await new Promise(resolve=>setTimeout(resolve,2000));
  }
- throw new Error("Время ожидания истекло. Поделись номером в чате с ботом и попробуй зарегистрироваться ещё раз.");
+ throw new Error("Telegram отправил контакт, но сервер ещё не получил подтверждение. Попробуй нажать кнопку ещё раз.");
 }
+registrationVerifyPhone.addEventListener("click",async()=>{
+ if(phoneVerificationRunning)return;
+ phoneVerificationRunning=true;
+ registrationVerifyPhone.disabled=true;
+ const oldText=registrationVerifyPhone.textContent;
+ registrationVerifyPhone.textContent="Ожидаем Telegram…";
+ try{
+  const phone=String(await requestVerifiedPhone()).trim();
+  if(!phone)throw new Error("Telegram не вернул номер телефона.");
+  registrationPhoneInput.value=phone;
+  registrationVerifyPhone.classList.add("hidden");
+  setPhoneVerificationStatus("✅ Номер подтверждён. Осталось указать имя и нажать «Зарегистрироваться».");
+ }catch(error){setPhoneVerificationStatus(error.message||"Не удалось подтвердить номер.",true);}
+ finally{phoneVerificationRunning=false;registrationVerifyPhone.disabled=false;registrationVerifyPhone.textContent=oldText;}
+});
 registrationForm.addEventListener("submit",async event=>{
  event.preventDefault();
  if(phoneVerificationRunning)return;
@@ -376,6 +399,7 @@ async function refreshVerifiedPhoneFromTelegram(){
   if(!response.ok||!result.ok)return;
   if(result.verified){
    if(result.phone)registrationPhoneInput.value=result.phone;
+   registrationVerifyPhone.classList.add("hidden");
    registrationPhoneWrap.classList.add("hidden");
    registrationPhoneInput.required=false;
    setPhoneVerificationStatus(result.phone
