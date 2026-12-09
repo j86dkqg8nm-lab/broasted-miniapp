@@ -486,6 +486,25 @@ document.getElementById("productModal").addEventListener("click",e=>{if(e.target
 document.getElementById("clearCart").onclick=()=>{if(!Object.values(cart).some(q=>q>0))return;cart={};updateCart();showToast("Корзина очищена","Все товары удалены.");};
 document.addEventListener("click",e=>{let fav=e.target.closest("[data-fav-toggle]");if(fav){e.preventDefault();e.stopPropagation();toggleFavorite(fav.dataset.favToggle);return;}let dec=e.target.closest("[data-dec]");if(dec){e.preventDefault();e.stopPropagation();let id=String(dec.dataset.dec);cart[id]=Math.max(0,(cart[id]||0)-1);if(!cart[id])delete cart[id];updateCart();renderMenu();if(!document.getElementById("productModal").classList.contains("hidden"))openProductModal(id);return;}let c=e.target.closest("[data-cat]");if(c){const chosen=c.dataset.cat;if(chosen==="Все"){if(category!=="Все"){category="Все";renderMenu();}requestAnimationFrame(()=>requestAnimationFrame(()=>{const firstSection=document.querySelector("#menu [data-menu-section]");if(firstSection){lastPreparedCategory=firstSection.dataset.menuSection||"";prepareNearbyCategoryImages(firstSection);firstSection.scrollIntoView({behavior:"smooth",block:"start"});}else{document.getElementById("heading")?.scrollIntoView({behavior:"smooth",block:"start"});}}));}else if(productCategories.includes(chosen)){category="Все";renderMenu();const section=[...document.querySelectorAll("[data-menu-section]")].find(node=>node.dataset.menuSection===chosen);if(section){lastPreparedCategory=chosen;prepareNearbyCategoryImages(section);const header=document.querySelector("header"),bar=document.getElementById("categories"),offset=(header?.getBoundingClientRect().height||0)+(bar?.getBoundingClientRect().height||0)+12;window.scrollTo({top:window.scrollY+section.getBoundingClientRect().top-offset,behavior:"smooth"});}}else{category=chosen;renderMenu();if(category!=="Все")document.getElementById("heading")?.scrollIntoView({behavior:"smooth",block:"start"});}}let a=e.target.closest("[data-add]");if(a){e.preventDefault();e.stopPropagation();if(!isRestaurantOpen()){showToast("Ресторан закрыт","Приём заказов — ежедневно с 11:30 до 22:30.");return;}tryAddToCart(a.dataset.add);return;}let inc=e.target.closest("[data-inc]");if(inc){e.preventDefault();e.stopPropagation();if(!isRestaurantOpen()){showToast("Ресторан закрыт","Приём заказов — ежедневно с 11:30 до 22:30.");return;}tryAddToCart(inc.dataset.inc);return;}let modalAdd=e.target.closest("[data-modal-add]");if(modalAdd){e.preventDefault();e.stopPropagation();const id=modalAdd.dataset.modalAdd;if(!isRestaurantOpen()){showToast("Ресторан закрыт","Приём заказов — ежедневно с 11:30 до 22:30.");return;}tryAddToCart(id);openProductModal(id);return;}let product=e.target.closest("[data-product]");if(product){openProductModal(product.dataset.product);return;}});
 openCart.onclick=()=>{checkout.classList.toggle("hidden");if(!checkout.classList.contains("hidden"))renderPickupTimeOptions();checkout.scrollIntoView({behavior:"smooth",block:"start"})};
+const cartChicken=document.querySelector(".cart-chicken"),cartTracks=document.querySelector(".cart-tracks");
+if(cartChicken&&cartTracks){
+ let chickenEscapeLock=false;
+ const scareChicken=()=>{
+  if(chickenEscapeLock||Number.parseFloat(getComputedStyle(cartChicken).opacity)<.15)return;
+  chickenEscapeLock=true;
+  cartChicken.classList.remove("run-away");cartTracks.classList.remove("fade-after-scared");
+  void cartChicken.offsetWidth;
+  cartChicken.classList.add("run-away");cartTracks.classList.add("fade-after-scared");
+  window.setTimeout(()=>{cartChicken.classList.remove("run-away");cartTracks.classList.remove("fade-after-scared");chickenEscapeLock=false;},850);
+ };
+ cartChicken.style.pointerEvents="auto";
+ cartChicken.style.cursor="pointer";
+ cartChicken.setAttribute("role","button");
+ cartChicken.setAttribute("tabindex","0");
+ cartChicken.setAttribute("aria-label","Нажать, чтобы курица убежала");
+ cartChicken.addEventListener("click",event=>{if(Number.parseFloat(getComputedStyle(cartChicken).opacity)<.15)return;event.preventDefault();event.stopPropagation();scareChicken();});
+ cartChicken.addEventListener("keydown",event=>{if((event.key==="Enter"||event.key===" ")&&Number.parseFloat(getComputedStyle(cartChicken).opacity)>=.15){event.preventDefault();event.stopPropagation();scareChicken();}});
+}
 document.querySelectorAll("[data-mode]").forEach(b=>b.onclick=()=>{mode=b.dataset.mode;document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("selected",x===b));addressWrap.classList.toggle("hidden",mode!=="delivery");if(mode==="delivery"&&namedAddresses.length===1)applyNamedAddress(0)});
 const streetInput=document.getElementById("streetInput"),houseInput=document.getElementById("houseInput"),apartmentInput=document.getElementById("apartmentInput");
 let selectedStreet="",selectedHouse="",streetTimer=null,selectedDeliveryPoint=null,deliveryMap=null;
