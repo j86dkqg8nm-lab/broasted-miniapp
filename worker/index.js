@@ -1169,6 +1169,7 @@ export default {
               statusHistory: Array.isArray(order.statusHistory) ? order.statusHistory : [],
               createdAt: order.createdAt,
               mode: order.mode,
+              pickupTime: order.pickupTime || "ASAP",
               items: order.items,
               total: order.total,
               comment: order.comment
@@ -1193,6 +1194,7 @@ export default {
             statusHistory: Array.isArray(order.statusHistory) ? order.statusHistory : [],
             createdAt: order.createdAt,
             mode: order.mode,
+            pickupTime: order.pickupTime || "ASAP",
             items: order.items,
             total: order.total,
             comment: order.comment
@@ -1240,6 +1242,21 @@ export default {
       return json({ ok: false, error: "Сейчас доступен только самовывоз" }, 400, allowedOrigin);
     }
     const mode = "pickup";
+    const pickupTime = String(body.pickupTime || "ASAP").trim();
+    if (pickupTime !== "ASAP") {
+      const match = pickupTime.match(/^(\\d{2}):(\\d{2})$/);
+      if (!match) return json({ ok: false, error: "Выберите корректное время приготовления." }, 400, allowedOrigin);
+      const hour = Number(match[1]), minute = Number(match[2]);
+      const requestedMinutes = hour * 60 + minute;
+      if (hour > 23 || minute > 59 || minute % 5 !== 0 || requestedMinutes > 1350) {
+        return json({ ok: false, error: "Время приготовления не может быть позже 22:30." }, 400, allowedOrigin);
+      }
+      const clockParts = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
+      const currentMinutes = Number(clockParts.find(part => part.type === "hour").value) * 60 + Number(clockParts.find(part => part.type === "minute").value);
+      if (requestedMinutes < currentMinutes + 10) {
+        return json({ ok: false, error: "Выберите время минимум через 10 минут от текущего момента." }, 400, allowedOrigin);
+      }
+    }
     if (!customer || !phone) {
       return json({ ok: false, error: "Заполните имя и телефон" }, 400, allowedOrigin);
     }
@@ -1274,6 +1291,7 @@ export default {
       "",
       "Итого: <b>" + total.toLocaleString("ru-RU") + " ₽</b>",
       "Получение: <b>" + (mode === "pickup" ? "Самовывоз" : "Доставка") + "</b>",
+      pickupTime === "ASAP" ? "Время приготовления: <b>Как можно скорее</b>" : "Время приготовления: <b>к " + escapeHtml(pickupTime) + "</b>",
       mode === "delivery" ? "Адрес: " + escapeHtml(address) : "Адрес самовывоза: ул. Крыленко, 1С",
       "Имя: " + escapeHtml(customer),
       "Телефон: " + escapeHtml(phone),
@@ -1319,7 +1337,7 @@ export default {
       orderId, status: "pending", createdAt: new Date().toISOString(),
       telegramId: String(user.id), statusHistory: [],
       chatId: ownerTarget.chatId, messageId: ownerTarget.messageId, messageTargets,
-      adminChatIds, message, orderUrl, customer, phone, address, comment, mode, items, total,
+      adminChatIds, message, orderUrl, customer, phone, address, comment, mode, pickupTime, items, total,
       lastReminderAt: Date.now(), reminderCount: 0
     };
     await saveOrder(env, orderRecord);
