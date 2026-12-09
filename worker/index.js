@@ -89,7 +89,10 @@ function orderExpiryTime(order) {
 async function getVerifiedPhoneRecord(env, userId) {
   const key = "telegram:" + userId;
   const record = await env.PHONE_BOOK.get(key, "json");
-  if (record?.phone) await env.PHONE_BOOK.put(key, JSON.stringify(record));
+  if (record?.phone && record.permanent !== true) {
+    record.permanent = true;
+    await env.PHONE_BOOK.put(key, JSON.stringify(record));
+  }
   return record;
 }
 
@@ -114,7 +117,10 @@ async function cleanupLegacyCustomerPhoneRecords(env) {
   for (const entry of page.keys || []) {
     if (entry.name === "telegram:cleanup:v2:done" || entry.name === "telegram:cleanup:v2:cursor") continue;
     const record = await env.PHONE_BOOK.get(entry.name, "json");
-    if (record?.phone) await env.PHONE_BOOK.put(entry.name, JSON.stringify(record));
+    if (record?.phone) {
+      record.permanent = true;
+      await env.PHONE_BOOK.put(entry.name, JSON.stringify(record));
+    }
     else await env.PHONE_BOOK.delete(entry.name);
   }
   if (page.list_complete || !page.cursor) {
@@ -520,7 +526,8 @@ async function handleTelegramWebhook(request, env) {
   const contactRecord = {
     telegramId: String(sender.id),
     phone,
-    verifiedAt: new Date().toISOString()
+    verifiedAt: new Date().toISOString(),
+    permanent: true
   };
   // Verification is a one-time registration step; keep it until explicitly changed.
   await env.PHONE_BOOK.put("telegram:" + sender.id, JSON.stringify(contactRecord));
