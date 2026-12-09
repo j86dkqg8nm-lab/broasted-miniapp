@@ -127,23 +127,43 @@ async function saveOrder(env, order) {
 }
 
 async function cleanupLegacyCustomerPhoneRecords(env) {
-  if (await env.PHONE_BOOK.get("telegram:cleanup:v2:done")) return;
-  let cursor = await env.PHONE_BOOK.get("telegram:cleanup:v2:cursor");
+  // v3 converts legacy customer records to verification-only markers.
+  if (await env.PHONE_BOOK.get("telegram:cleanup:v3:done")) return;
+  let cursor = await env.PHONE_BOOK.get("telegram:cleanup:v3:cursor");
   const page = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 500, ...(cursor ? { cursor } : {}) });
   for (const entry of page.keys || []) {
-    if (entry.name === "telegram:cleanup:v2:done" || entry.name === "telegram:cleanup:v2:cursor") continue;
+    if (entry.name.startsWith("telegram:cleanup:")) continue;
+    const userId = entry.name.slice("telegram:".length);
+    if (!/^\d+$/.test(userId)) continue;
     const record = await env.PHONE_BOOK.get(entry.name, "json");
-    if (record?.phone) {
-      record.permanent = true;
-      await env.PHONE_BOOK.put(entry.name, JSON.stringify(record));
+    if (!record) continue;
+    if (!record.phone) {
+      if (!record.verified) await env.PHONE_BOOK.delete(entry.name);
+      continue;
     }
-    else await env.PHONE_BOOK.delete(entry.name);
+    const digits = normalizeAdminPhone(record.phone);
+    const privileged = userId === String(env.ADMIN_CHAT_ID) ||
+      Boolean(digits && await env.PHONE_BOOK.get("admin-phone:" + digits));
+    if (privileged) {
+      if (record.permanent !== true || record.verified !== true) {
+        record.permanent = true;
+        record.verified = true;
+        await env.PHONE_BOOK.put(entry.name, JSON.stringify(record));
+      }
+    } else {
+      await env.PHONE_BOOK.put(entry.name, JSON.stringify({
+        telegramId: userId,
+        verified: true,
+        verifiedAt: record.verifiedAt || new Date().toISOString(),
+        permanent: true
+      }));
+    }
   }
   if (page.list_complete || !page.cursor) {
-    await env.PHONE_BOOK.put("telegram:cleanup:v2:done", "1");
-    await env.PHONE_BOOK.delete("telegram:cleanup:v2:cursor");
+    await env.PHONE_BOOK.put("telegram:cleanup:v3:done", "1");
+    await env.PHONE_BOOK.delete("telegram:cleanup:v3:cursor");
   } else {
-    await env.PHONE_BOOK.put("telegram:cleanup:v2:cursor", page.cursor, { expirationTtl: TEMPORARY_DATA_RETENTION_SECONDS });
+    await env.PHONE_BOOK.put("telegram:cleanup:v3:cursor", page.cursor, { expirationTtl: TEMPORARY_DATA_RETENTION_SECONDS });
   }
 }
 
@@ -234,20 +254,19 @@ async function notifyCustomerStatus(env, order) {
 }
 
 async function markOrderAccepted(env, orderId, chatId, messageId) {
-  const key = "order:" + orderId;
-  const order = await env.PHONE_BOOK.get(key, "json");
-  if (!order) return { ok: false, message: "Заказ не найден или срок хранения истёк." };
-  if (order.status !== "accepted") {
-    const now = new Date().toISOString();
-    order.status = "accepted";
-    order.acceptedAt = now;
-    order.statusUpdatedAt = now;
-    if (!Array.isArray(order.statusHistory)) order.statusHistory = [];
-    order.statusHistory.push({ status: "accepted", at: now });
+  // Telegram and the Mini App use the same canonical server-side status transition.
+  const result = await updateOrderStatus(env, orderId, "accepted");
+  if (!result.ok) {
+    return {
+      ok: false,
+      message: result.error || "Заказ не найден или срок хранения истёк."
+    };
   }
-  // Persistent stop marker protects against a cron run holding an old pending snapshot.
-  await env.PHONE_BOOK.put("accepted:" + orderId, JSON.stringify({ acceptedAt: order.acceptedAt || new Date().toISOString() }), { expirationTtl: 24 * 60 * 60 });
-  await saveOrder(env, order);
+  const order = result.order;
+  // Keep the reminder guard even if the order was already accepted earlier.
+  await env.PHONE_BOOK.put("accepted:" + orderId, JSON.stringify({
+    acceptedAt: order.acceptedAt || order.statusUpdatedAt || new Date().toISOString()
+  }), { expirationTtl: 24 * 60 * 60 });
   await notifyCustomerStatus(env, order);
   const targetChat = chatId || order.chatId;
   const targetMessage = messageId || order.messageId;
@@ -260,7 +279,8 @@ async function markOrderAccepted(env, orderId, chatId, messageId) {
       reply_markup: { inline_keyboard: [[{ text: "📲 Открыть заказ", url: order.orderUrl }]] }
     }).catch(() => {});
   }
-  return { ok: true, order };
+  const savedOrder = await env.PHONE_BOOK.get("order:" + orderId, "json") || order;
+  return { ok: true, order: savedOrder };
 }
 
 async function updateOrderStatus(env, orderId, nextStatus) {
