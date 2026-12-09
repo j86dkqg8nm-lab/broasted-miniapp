@@ -1439,7 +1439,11 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const origin = request.headers.get("Origin") || "";
-    const allowedOrigin = env.ALLOWED_ORIGIN || "https://j86dkqg8nm-lab.github.io";
+    const configuredOrigins = String(env.ALLOWED_ORIGIN || "https://j86dkqg8nm-lab.github.io")
+      .split(",").map(value => value.trim()).filter(Boolean);
+    const allowedOrigin = origin && configuredOrigins.includes(origin)
+      ? origin
+      : (configuredOrigins[0] || "https://j86dkqg8nm-lab.github.io");
 
     if (url.pathname === "/api/watchdog/integrity" && request.method === "GET") {
       if (!hasBotBearer(request, env)) {
@@ -1562,7 +1566,7 @@ export default {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders(allowedOrigin) });
     }
-    if (origin && origin !== allowedOrigin) return json({ ok: false, error: "Origin not allowed" }, 403, allowedOrigin);
+    if (origin && !configuredOrigins.includes(origin)) return json({ ok: false, error: "Origin not allowed" }, 403, allowedOrigin);
 
     if (url.pathname === "/api/health" && request.method === "GET") {
       return json({ ok: true, service: "BROASTED API", phoneVerification: Boolean(env.PHONE_BOOK) }, 200, allowedOrigin);
