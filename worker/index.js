@@ -679,7 +679,7 @@ async function handleTelegramWebhook(request, env) {
     if (saved?.phone) {
       await telegramCall(env, "sendMessage", {
         chat_id: sender.id,
-        text: "🍗 BROASTED — заказ еды из нашего заведения.\\n\\nВы уже подтвердили номер телефона.",
+        text: "🍗 BROASTED — заказ еды из нашего заведения.\n\nВы уже подтвердили номер телефона.",
         reply_markup: { remove_keyboard: true, selective: false }
       });
       await telegramCall(env, "sendMessage", {
