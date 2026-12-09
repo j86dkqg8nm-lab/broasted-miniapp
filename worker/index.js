@@ -1260,16 +1260,12 @@ async function handleTelegramWebhook(request, env) {
   if (!contact && /^\/start(?:@\w+)?(?:\s+\S+)?$/i.test(messageText)) {
     const saved = await getVerifiedPhoneRecord(env, sender.id);
     if (saved?.phone) {
+      const miniAppUrl = String(env.MINI_APP_URL || "https://broasted-miniapp-test.pages.dev/").trim();
       await telegramCall(env, "sendMessage", {
         chat_id: sender.id,
-        text: "🍗 BROASTED — заказ еды из нашего заведения.\n\nВы уже подтвердили номер телефона.",
-        reply_markup: { remove_keyboard: true, selective: false }
-      });
-      await telegramCall(env, "sendMessage", {
-        chat_id: sender.id,
-        text: "Нажмите кнопку ниже, чтобы открыть меню, посмотреть блюда и оформить заказ.",
+        text: "🍗 Добро пожаловать в BROASTED!\n\nВы уже подтвердили номер телефона. Выбирайте любимые блюда, собирайте заказ и наслаждайтесь хрустящей курочкой.",
         reply_markup: {
-          inline_keyboard: [[{ text: "🍗 Открыть BROASTED", web_app: { url: "https://j86dkqg8nm-lab.github.io/broasted-miniapp/" } }]]
+          inline_keyboard: [[{ text: "🔥 ХОЧУ BROASTED", web_app: { url: miniAppUrl } }]]
         }
       });
       const savedDigits = normalizeAdminPhone(saved.phone);
@@ -1325,16 +1321,9 @@ async function handleTelegramWebhook(request, env) {
   const miniAppUrl = String(env.MINI_APP_URL || "https://j86dkqg8nm-lab.github.io/broasted-miniapp/").trim();
   await telegramCall(env, "sendMessage", {
     chat_id: sender.id,
-    text: `✅ Номер телефона подтверждён!
-
-Регистрация в BROASTED завершена.`,
-    reply_markup: { remove_keyboard: true }
-  });
-  await telegramCall(env, "sendMessage", {
-    chat_id: sender.id,
-    text: "Нажмите кнопку ниже, чтобы открыть меню и оформить заказ.",
+    text: "✅ Номер телефона подтверждён!\n\n🍗 Добро пожаловать в BROASTED!\n\nВсё готово! Выбирай любимые блюда, собирай заказ и наслаждайся хрустящей курочкой.",
     reply_markup: {
-      inline_keyboard: [[{ text: "🍗 Открыть BROASTED", web_app: { url: miniAppUrl } }]]
+      inline_keyboard: [[{ text: "🔥 ХОЧУ BROASTED", web_app: { url: miniAppUrl } }]]
     }
   });
   if (isAdminPhone && String(sender.id) !== String(env.ADMIN_CHAT_ID)) {
