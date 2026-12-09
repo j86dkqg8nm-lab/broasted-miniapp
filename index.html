@@ -145,7 +145,29 @@ placeOrderButton.addEventListener("click",async()=>{
   if(!response.ok||!result.ok)throw new Error(result.error||"Сервер не смог отправить заказ.");
   serverOrderId=result.orderId;
  }catch(error){
-  alert("Заказ не отправлен. "+(error.message||"Проверь подключение и попробуй ещё раз."));
+  const message=String(error?.message||"");
+  if(message.includes("Сначала подтвердите свой номер через Telegram")){
+   try{localStorage.removeItem(PROFILE_KEY);}catch{}
+   document.getElementById("registrationName").value=customer.value.trim();
+   showRegistrationIfNeeded();
+   setPhoneVerificationStatus("⏳ Подтверждение номера истекло. Сейчас отправим запрос в Telegram — откройте чат с @BroastedZakaz_bot и нажмите «Поделиться моим номером».");
+   startPhoneStatusWatch();
+   try{
+    const initData=window.Telegram?.WebApp?.initData;
+    const promptResponse=await fetch(REGISTRATION_API+"/api/request-phone",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})});
+    const promptResult=await promptResponse.json().catch(()=>({}));
+    if(promptResponse.ok&&promptResult.ok&&promptResult.verified){
+     await refreshVerifiedPhoneFromTelegram();
+    }else if(!promptResponse.ok){
+     setPhoneVerificationStatus(promptResult.error||"Не удалось отправить запрос боту. Откройте чат с @BroastedZakaz_bot и нажмите «Старт».",true);
+    }
+   }catch(promptError){
+    console.warn("BROASTED phone re-verification prompt failed:",promptError);
+    setPhoneVerificationStatus("Откройте чат с @BroastedZakaz_bot и нажмите «Старт», затем подтвердите номер.",true);
+   }
+  }else{
+   alert("Заказ не отправлен. "+(message||"Проверь подключение и попробуй ещё раз."));
+  }
   return;
  }finally{placeOrderButton.disabled=false;}
  const order={id:serverOrderId,createdAt:new Date().toLocaleString("ru-RU"),status:"Новый",mode:"pickup",customer:customer.value.trim(),phone:phone.value.trim(),address:"",comment:comment.value.trim(),items,total};
