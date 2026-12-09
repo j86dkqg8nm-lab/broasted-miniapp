@@ -94,18 +94,11 @@ async function getVerifiedPhoneRecord(env, userId) {
     const digits = normalizeAdminPhone(record.phone);
     const privileged = String(userId) === String(env.ADMIN_CHAT_ID) ||
       Boolean(digits && await env.PHONE_BOOK.get("admin-phone:" + digits));
-    if (!privileged) {
-      const marker = {
-        telegramId: String(userId),
-        verified: true,
-        verifiedAt: record.verifiedAt || new Date().toISOString(),
-        permanent: true
-      };
-      await env.PHONE_BOOK.put(key, JSON.stringify(marker));
-      return marker;
-    }
-    if (record.permanent !== true) {
+    // Customer phone records expire after 24 hours; never refresh their TTL on reads.
+    if (!privileged) return record;
+    if (record.permanent !== true || record.verified !== true) {
       record.permanent = true;
+      record.verified = true;
       await env.PHONE_BOOK.put(key, JSON.stringify(record));
     }
   }
@@ -127,9 +120,9 @@ async function saveOrder(env, order) {
 }
 
 async function cleanupLegacyCustomerPhoneRecords(env) {
-  // v3 converts legacy customer records to verification-only markers.
-  if (await env.PHONE_BOOK.get("telegram:cleanup:v3:done")) return;
-  let cursor = await env.PHONE_BOOK.get("telegram:cleanup:v3:cursor");
+  // v4 enforces a 24-hour phone lifetime for customers and permanent records for staff.
+  if (await env.PHONE_BOOK.get("telegram:cleanup:v4:done")) return;
+  let cursor = await env.PHONE_BOOK.get("telegram:cleanup:v4:cursor");
   const page = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 500, ...(cursor ? { cursor } : {}) });
   for (const entry of page.keys || []) {
     if (entry.name.startsWith("telegram:cleanup:")) continue;
@@ -138,7 +131,8 @@ async function cleanupLegacyCustomerPhoneRecords(env) {
     const record = await env.PHONE_BOOK.get(entry.name, "json");
     if (!record) continue;
     if (!record.phone) {
-      if (!record.verified) await env.PHONE_BOOK.delete(entry.name);
+      // Old permanent verification-only markers must not bypass the new daily re-verification.
+      await env.PHONE_BOOK.delete(entry.name);
       continue;
     }
     const digits = normalizeAdminPhone(record.phone);
@@ -151,19 +145,16 @@ async function cleanupLegacyCustomerPhoneRecords(env) {
         await env.PHONE_BOOK.put(entry.name, JSON.stringify(record));
       }
     } else {
-      await env.PHONE_BOOK.put(entry.name, JSON.stringify({
-        telegramId: userId,
-        verified: true,
-        verifiedAt: record.verifiedAt || new Date().toISOString(),
-        permanent: true
-      }));
+      record.verified = true;
+      record.permanent = false;
+      await env.PHONE_BOOK.put(entry.name, JSON.stringify(record), { expirationTtl: 24 * 60 * 60 });
     }
   }
   if (page.list_complete || !page.cursor) {
-    await env.PHONE_BOOK.put("telegram:cleanup:v3:done", "1");
-    await env.PHONE_BOOK.delete("telegram:cleanup:v3:cursor");
+    await env.PHONE_BOOK.put("telegram:cleanup:v4:done", "1");
+    await env.PHONE_BOOK.delete("telegram:cleanup:v4:cursor");
   } else {
-    await env.PHONE_BOOK.put("telegram:cleanup:v3:cursor", page.cursor, { expirationTtl: TEMPORARY_DATA_RETENTION_SECONDS });
+    await env.PHONE_BOOK.put("telegram:cleanup:v4:cursor", page.cursor, { expirationTtl: TEMPORARY_DATA_RETENTION_SECONDS });
   }
 }
 
@@ -576,8 +567,12 @@ async function handleTelegramWebhook(request, env) {
     verifiedAt: new Date().toISOString(),
     permanent: true
   };
-  // Keep the verified phone only for owner/staff access; ordinary customers retain a verification marker.
-  await env.PHONE_BOOK.put("telegram:" + sender.id, JSON.stringify(contactRecord));
+  // Customer phone verification is valid for 24 hours; owner/staff access remains permanent.
+  await env.PHONE_BOOK.put(
+    "telegram:" + sender.id,
+    JSON.stringify(contactRecord),
+    isAdminPhone ? undefined : { expirationTtl: 24 * 60 * 60 }
+  );
   const miniAppUrl = String(env.MINI_APP_URL || "https://j86dkqg8nm-lab.github.io/broasted-miniapp/").trim();
   await telegramCall(env, "sendMessage", {
     chat_id: sender.id,
