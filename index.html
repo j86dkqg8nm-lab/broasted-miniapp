@@ -283,7 +283,7 @@ async function requestVerifiedPhone(){
  });
  const data=await response.json().catch(()=>({}));
  if(!response.ok||!data.ok)throw new Error(data.error||"Не удалось отправить запрос боту.");
- if(data.verified&&data.phone)return data.phone;
+ if(data.verified)return data.phone||"";
  setPhoneVerificationStatus("Запрос отправлен боту. Открой чат с @BroastedZakaz_bot и нажми «Поделиться моим номером».");
  for(let attempt=0;attempt<40;attempt++){
   await new Promise(resolve=>setTimeout(resolve,3000));
@@ -291,7 +291,7 @@ async function requestVerifiedPhone(){
    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})
   });
   const result=await check.json().catch(()=>({}));
-  if(check.ok&&result.ok&&result.verified&&result.phone)return result.phone;
+  if(check.ok&&result.ok&&result.verified)return result.phone||"";
   if(!check.ok&&result.error)throw new Error(result.error);
  }
  throw new Error("Время ожидания истекло. Поделись номером в чате с ботом и попробуй зарегистрироваться ещё раз.");
@@ -306,7 +306,16 @@ registrationForm.addEventListener("submit",async event=>{
  registrationSubmit.textContent="Ожидаем подтверждение…";
  try{
   setPhoneVerificationStatus("Отправляем запрос боту…");
-  const phone=await requestVerifiedPhone();
+  const verifiedPhone=await requestVerifiedPhone();
+  if(verifiedPhone)registrationPhoneInput.value=verifiedPhone;
+  const phone=String(verifiedPhone||registrationPhoneInput.value||"").trim();
+  const digits=phone.replace(/\D/g,"");
+  if(digits.length<10||digits.length>15){
+   registrationPhoneWrap.classList.remove("hidden");
+   registrationPhoneInput.required=true;
+   setPhoneVerificationStatus("✅ Telegram уже подтвердил ваш аккаунт. Введите номер телефона для связи по заказу.");
+   throw new Error("Укажите номер телефона с кодом страны.");
+  }
   const profile={name,phone,phoneVerified:true};
   try{localStorage.setItem(PROFILE_KEY,JSON.stringify(profile));}
   catch{throw new Error("Не удалось сохранить профиль на этом устройстве.");}
@@ -326,7 +335,7 @@ registrationForm.addEventListener("submit",async event=>{
 function updateRegistrationPhoneMode(){
  registrationPhoneWrap.classList.add("hidden");
  registrationPhoneInput.required=false;
- phoneVerificationStatus.textContent="Номер телефона будет получен от Telegram после нажатия кнопки в чате с ботом.";
+ phoneVerificationStatus.textContent="Сначала подтвердите аккаунт через Telegram. Сам номер для связи можно будет ввести вручную.";
 }
 updateRegistrationPhoneMode();
 showRegistrationIfNeeded();
@@ -345,19 +354,17 @@ async function refreshVerifiedPhoneFromTelegram(){
   });
   const result=await response.json().catch(()=>({}));
   if(!response.ok||!result.ok)return;
-  if(result.verified&&result.phone){
-   registrationPhoneInput.value=result.phone;
-   const name=document.getElementById("registrationName").value.trim();
-   if(name.length>=2){
-    const profile={name,phone:result.phone,phoneVerified:true};
-    localStorage.setItem(PROFILE_KEY,JSON.stringify(profile));
-    showRegistrationIfNeeded();
-    showToast("Телефон подтверждён","Регистрация завершена. Добро пожаловать в BROASTED!");
-   }else{
-    setPhoneVerificationStatus("✅ Номер подтверждён. Укажите имя и нажмите «Зарегистрироваться».");
+  if(result.verified){
+   if(result.phone)registrationPhoneInput.value=result.phone;
+   else{
+    registrationPhoneWrap.classList.remove("hidden");
+    registrationPhoneInput.required=true;
    }
+   setPhoneVerificationStatus(result.phone
+    ? "✅ Номер подтверждён. Укажите имя и нажмите «Зарегистрироваться»."
+    : "✅ Аккаунт уже подтверждён. Введите номер телефона для связи по заказу.");
    if(phoneStatusWatchTimer){clearInterval(phoneStatusWatchTimer);phoneStatusWatchTimer=null;}
-  }else if(!phoneVerificationStatus.textContent||phoneVerificationStatus.textContent.includes("Номер телефона будет получен")){
+  }else if(!phoneVerificationStatus.textContent||phoneVerificationStatus.textContent.includes("Сначала подтвердите аккаунт")){
    setPhoneVerificationStatus("Откройте чат с @BroastedZakaz_bot и нажмите «Поделиться моим номером». После подтверждения регистрация продолжится автоматически.");
   }
  }catch(error){
