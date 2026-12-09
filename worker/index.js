@@ -527,13 +527,14 @@ async function handleTelegramWebhook(request, env) {
       expirationTtl: CUSTOMER_PHONE_VERIFICATION_TTL_SECONDS
     });
   }
+  const miniAppUrl = String(env.MINI_APP_URL || "https://j86dkqg8nm-lab.github.io/broasted-miniapp/").trim();
   await telegramCall(env, "sendMessage", {
     chat_id: sender.id,
-    text: "✅ Номер телефона успешно подтверждён!\n\nТеперь вы можете открыть BROASTED, посмотреть меню и оформить заказ.",
+    text: "✅ Номер телефона подтверждён!\\n\\nРегистрация в BROASTED завершена. Нажмите кнопку ниже, чтобы открыть меню и оформить заказ.",
     reply_markup: {
-      inline_keyboard: [[{ text: "🍗 Открыть BROASTED", web_app: { url: env.MINI_APP_URL } }]]
+      inline_keyboard: [[{ text: "🍗 Открыть BROASTED", web_app: { url: miniAppUrl } }]]
     }
-  }).catch(() => {});
+  });
   return new Response("OK");
 }
 
