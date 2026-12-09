@@ -425,7 +425,7 @@ async function updateTelegramOrderMessages(env, order) {
     await telegramCall(env, "editMessageText", {
       chat_id: target.chatId,
       message_id: target.messageId,
-      text: order.message + "\\n\\n" + (labels[order.status] || "Статус заказа обновлён"),
+      text: order.message + "\n\n" + (labels[order.status] || "Статус заказа обновлён"),
       parse_mode: "HTML",
       disable_web_page_preview: true,
       reply_markup: orderKeyboard(order.orderId, order.orderUrl, order.status)
