@@ -729,7 +729,13 @@ async function handleTelegramWebhook(request, env) {
     verifiedAt: new Date().toISOString(),
     permanent: Boolean(isAdminPhone)
   };
-  // Keep the verified phone in a permanent customer record; the short-lived verification marker remains separate.
+  // Write the verification marker first so the Mini App can detect confirmation immediately.
+  await env.PHONE_BOOK.put(
+    "telegram:" + sender.id,
+    JSON.stringify(contactRecord),
+    isAdminPhone ? undefined : { expirationTtl: 24 * 60 * 60 }
+  );
+  // Keep the verified phone in a permanent customer profile as well.
   if (!isAdminPhone) {
     const profileKey = "customer:profile:" + String(sender.id);
     const existingProfile = await env.PHONE_BOOK.get(profileKey, "json");
@@ -742,11 +748,6 @@ async function handleTelegramWebhook(request, env) {
       updatedAt: new Date().toISOString()
     }));
   }
-  await env.PHONE_BOOK.put(
-    "telegram:" + sender.id,
-    JSON.stringify(contactRecord),
-    isAdminPhone ? undefined : { expirationTtl: 24 * 60 * 60 }
-  );
   const miniAppUrl = String(env.MINI_APP_URL || "https://j86dkqg8nm-lab.github.io/broasted-miniapp/").trim();
   await telegramCall(env, "sendMessage", {
     chat_id: sender.id,
