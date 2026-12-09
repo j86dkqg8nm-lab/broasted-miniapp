@@ -10,8 +10,8 @@ html{scroll-behavior:auto;scroll-padding-top:120px}#categories{scroll-margin-top
 /* Snow slowly gathers on the cart button while the mini app stays open */
 .cartbar button{position:relative;isolation:isolate;overflow:hidden}
 .cartbar button>span{position:relative;z-index:2}
-.cartbar button:before{content:"";position:absolute;z-index:1;left:-3%;right:-3%;bottom:-2px;height:17px;border-radius:55% 55% 0 0;background:linear-gradient(180deg,#fff 0%,#e8f5ff 48%,#c9e5f7 100%);box-shadow:0 -2px 7px #fff8;transform:scaleY(0);transform-origin:bottom;animation:cart-snow-build 85s ease-out 7s forwards;pointer-events:none}
-.cartbar button:after{content:"❄   ·  ❄      ·   ❄";position:absolute;z-index:1;left:8%;top:-18px;width:84%;color:#fff;font-size:10px;letter-spacing:7px;opacity:0;text-shadow:0 0 4px #fff;animation:cart-snow-fall 5s linear 7s infinite;pointer-events:none}
+.cartbar button:before{content:"";position:absolute;z-index:1;left:-3%;right:-3%;top:-2px;height:15px;border-radius:0 0 55% 55%;background:linear-gradient(180deg,#fff 0%,#edf7ff 55%,#c9e5f7 100%);box-shadow:0 2px 7px #fff8;transform:scaleY(0);transform-origin:top;animation:cart-snow-build 60s ease-out 7s forwards;pointer-events:none}
+.cartbar button:after{content:"❄   ·  ❄      ·   ❄";position:absolute;z-index:1;left:8%;top:-18px;width:84%;color:#fff;font-size:10px;letter-spacing:7px;opacity:0;text-shadow:0 0 4px #fff;animation:cart-snow-fall 4s linear 7s infinite;pointer-events:none}
 @keyframes cart-snow-build{0%{transform:scaleY(0)}100%{transform:scaleY(1)}}
 @keyframes cart-snow-fall{0%{transform:translateY(-8px);opacity:0}15%{opacity:.42}85%{opacity:.35}100%{transform:translateY(58px);opacity:0}}
 @media(prefers-reduced-motion:reduce){.cartbar button:before{animation:none;transform:scaleY(.55)}.cartbar button:after{display:none}}
@@ -185,7 +185,7 @@ header .work-status{margin-top:8px}
 .kbju-item small{font-size:10px;color:#999;font-weight:500}
 @media(max-width:380px){.kbju-grid{gap:5px}.kbju-item{padding:9px 2px}.kbju-item>span{font-size:12px}}
 
-</style><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous" defer></script><script src="https://telegram.org/js/telegram-web-app.js" defer></script><script src="./app.js?v=20261210-cart-snow-build1" defer></script>
+</style><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous" defer></script><script src="https://telegram.org/js/telegram-web-app.js" defer></script><script src="./app.js?v=20261210-cart-snow-top60s2" defer></script>
 </head>
 <body>
 <div class="winter-back" aria-hidden="true">
