@@ -574,10 +574,14 @@ async function handleAdminApi(request, env, pathname) {
       p: Math.max(0, Math.round(Number(p.p) || 0)), e: String(p.e || "🍗").slice(0, 16),
       composition: String(p.composition || "").slice(0, 2000),
       kbju: String(p.kbju || "").slice(0, 300),
+      w: String(p.w ?? "").slice(0, 20),
+      wu: String(p.wu || "г").slice(0, 8),
       image: typeof p.image === "string" && p.image.startsWith("data:image/") ? p.image : ""
     }));
     if (cleanProducts.some(p => !p.n || !p.c || !p.p)) return { status: 400, data: { ok: false, error: "У каждого товара должны быть название, категория и цена." } };
-    const value = JSON.stringify({ products: cleanProducts, categories: categories.map(x => String(x).slice(0, 80)).filter(Boolean).slice(0, 80), updatedAt: new Date().toISOString() });
+    const rawStocks = body.productStocks && typeof body.productStocks === "object" && !Array.isArray(body.productStocks) ? body.productStocks : {};
+    const productStocks = Object.fromEntries(Object.entries(rawStocks).slice(0, 500).filter(([id, value]) => /^\d+$/.test(String(id)) && Number.isInteger(value) && value >= 0).map(([id, value]) => [String(id), value]));
+    const value = JSON.stringify({ products: cleanProducts, categories: categories.map(x => String(x).slice(0, 80)).filter(Boolean).slice(0, 80), productStocks, updatedAt: new Date().toISOString() });
     if (new TextEncoder().encode(value).length > 20 * 1024 * 1024) return { status: 413, data: { ok: false, error: "Меню слишком большое. Уменьши размер фотографий." } };
     await env.PHONE_BOOK.put("shared:menu", value);
     return { status: 200, data: { ok: true, updatedAt: new Date().toISOString() } };
@@ -980,7 +984,7 @@ export default {
       const menu = await env.PHONE_BOOK.get("shared:menu", "json");
       const stoppedProducts = await env.PHONE_BOOK.get("shared:stoplist", "json") || {};
       const workMode = await env.PHONE_BOOK.get("shared:work-mode", "json") || { mode: "auto" };
-      return json({ ok: true, products: menu?.products || null, categories: menu?.categories || null, stoppedProducts, workMode: workMode.mode || "auto", workModeUpdatedAt: workMode.updatedAt || null, updatedAt: menu?.updatedAt || null }, 200, allowedOrigin);
+      return json({ ok: true, products: menu?.products || null, categories: menu?.categories || null, productStocks: menu?.productStocks || {}, stoppedProducts, workMode: workMode.mode || "auto", workModeUpdatedAt: workMode.updatedAt || null, updatedAt: menu?.updatedAt || null }, 200, allowedOrigin);
     }
 
     if ((url.pathname === "/api/admin/work-mode" || url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu" || url.pathname === "/api/admin/stoplist") && request.method === "POST") {
