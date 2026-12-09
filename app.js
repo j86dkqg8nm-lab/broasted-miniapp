@@ -495,7 +495,7 @@ if(cartChicken&&cartTracks){
   cartChicken.classList.remove("run-away");cartTracks.classList.remove("fade-after-scared");
   void cartChicken.offsetWidth;
   cartChicken.classList.add("run-away");cartTracks.classList.add("fade-after-scared");
-  window.setTimeout(()=>{cartChicken.classList.remove("run-away");cartTracks.classList.remove("fade-after-scared");chickenEscapeLock=false;},4150);
+  window.setTimeout(()=>{cartChicken.style.animation="none";cartTracks.style.animation="none";cartChicken.classList.remove("run-away");cartTracks.classList.remove("fade-after-scared");void cartChicken.offsetWidth;cartChicken.style.animation="";cartTracks.style.animation="";chickenEscapeLock=false;},4150);
  };
  cartChicken.style.pointerEvents="auto";
  cartChicken.style.cursor="pointer";
