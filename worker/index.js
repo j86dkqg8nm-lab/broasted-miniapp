@@ -396,8 +396,8 @@ async function cleanupExpiredCustomerPhones(env) {
 }
 
 async function migrateOrderPiiRetention(env) {
-  if (!env.HISTORY_DB || !env.PHONE_BOOK) return;
-  if (await env.PHONE_BOOK.get("orders:pii-retention:v1:done")) return;
+  if (!env.HISTORY_DB) return;
+  // D1 is the migration cursor: rows leave this query as soon as they receive an expiry.
   const rows = await env.HISTORY_DB.prepare(
     "SELECT order_id, created_at, status, order_json FROM orders " +
     "WHERE pii_expires_at IS NULL AND status IN ('completed', 'cancelled') LIMIT 100"
@@ -411,12 +411,6 @@ async function migrateOrderPiiRetention(env) {
     await env.HISTORY_DB.prepare(
       "UPDATE orders SET pii_expires_at = ?, order_json = ? WHERE order_id = ? AND pii_expires_at IS NULL"
     ).bind(expiresAt, JSON.stringify(order), String(row.order_id)).run();
-  }
-  const remaining = await env.HISTORY_DB.prepare(
-    "SELECT COUNT(*) AS remaining FROM orders WHERE pii_expires_at IS NULL AND status IN ('completed', 'cancelled')"
-  ).first();
-  if (Number(remaining?.remaining || 0) === 0) {
-    await env.PHONE_BOOK.put("orders:pii-retention:v1:done", "1");
   }
 }
 
@@ -435,9 +429,18 @@ async function cleanupExpiredOrderPii(env, now) {
     delete order.piiExpiresAt;
     const serialized = JSON.stringify(order);
     await env.HISTORY_DB.prepare(
-      "UPDATE orders SET order_json = ?, pii_expires_at = NULL WHERE order_id = ?"
+      "UPDATE orders SET order_json = ? WHERE order_id = ?"
     ).bind(serialized, String(row.order_id)).run();
-    try { await env.PHONE_BOOK.put("order:" + String(row.order_id), serialized); } catch {}
+    let cacheDeleted = false;
+    try {
+      await env.PHONE_BOOK.delete("order:" + String(row.order_id));
+      cacheDeleted = true;
+    } catch {}
+    if (cacheDeleted) {
+      await env.HISTORY_DB.prepare(
+        "UPDATE orders SET pii_expires_at = NULL WHERE order_id = ?"
+      ).bind(String(row.order_id)).run();
+    }
   }
 }
 
