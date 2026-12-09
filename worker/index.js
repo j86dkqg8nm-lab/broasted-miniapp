@@ -433,7 +433,7 @@ async function updateTelegramOrderMessages(env, order) {
   }
 }
 
-async function updateOrderStatus(env, orderId, nextStatus) {
+async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget = null) {
   const allowedStatuses = ["pending", "accepted", "preparing", "ready", "completed", "cancelled"];
   if (!allowedStatuses.includes(nextStatus)) return { ok: false, error: "Неизвестный статус заказа." };
   const key = "order:" + orderId;
@@ -465,6 +465,18 @@ async function updateOrderStatus(env, orderId, nextStatus) {
     cancelled: "cancelledAt"
   };
   if (timestampFields[nextStatus]) order[timestampFields[nextStatus]] = now;
+  // Remember the exact Telegram message whose button was pressed, including reminder messages.
+  if (sourceMessageTarget?.chatId && sourceMessageTarget?.messageId) {
+    if (!Array.isArray(order.messageTargets)) order.messageTargets = [];
+    const exists = order.messageTargets.some(target =>
+      String(target.chatId) === String(sourceMessageTarget.chatId) &&
+      String(target.messageId) === String(sourceMessageTarget.messageId)
+    );
+    if (!exists) order.messageTargets.push({
+      chatId: String(sourceMessageTarget.chatId),
+      messageId: sourceMessageTarget.messageId
+    });
+  }
   if (nextStatus === "accepted") {
     // The marker is only a short-lived race guard; the order status itself stops reminders.
     await env.PHONE_BOOK.put("accepted:" + orderId, JSON.stringify({ acceptedAt: now }), { expirationTtl: 24 * 60 * 60 });
@@ -673,7 +685,10 @@ async function handleTelegramWebhook(request, env) {
       }).catch(() => {});
       return new Response("OK");
     }
-    const result = await updateOrderStatus(env, orderId, nextStatus);
+    const result = await updateOrderStatus(env, orderId, nextStatus, {
+      chatId: callback.message?.chat?.id,
+      messageId: callback.message?.message_id
+    });
     const statusMessages = {
       accepted: "Заказ принят.",
       preparing: "Заказ переведён в приготовление.",
