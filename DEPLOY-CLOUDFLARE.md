@@ -28,8 +28,8 @@
 - Secret `BOT_TOKEN`: токен из BotFather. Хранить только в Cloudflare.
 - Secret `WEBHOOK_SECRET`: случайная строка из латинских букв, цифр, дефисов или подчёркиваний; не публиковать.
 - Variable `ADMIN_CHAT_ID`: Telegram ID сотрудника для уведомлений о тестовых заказах.
-- Variable `ALLOWED_ORIGIN`: `https://j86dkqg8nm-lab.github.io`.
-- Variable `MINI_APP_URL`: `https://j86dkqg8nm-lab.github.io/broasted-miniapp/` (URL of the published BROASTED Mini App; verify it matches the URL configured in BotFather).
+- Variable `ALLOWED_ORIGIN`: `https://j86dkqg8nm-lab.github.io,https://broasted-miniapp-test.pages.dev` (comma-separated allowlist; both the legacy GitHub Pages site and the Cloudflare Pages site remain accepted during migration).
+- Variable `MINI_APP_URL`: `https://broasted-miniapp-test.pages.dev/` (Cloudflare Pages URL used in Telegram messages that open the BROASTED Mini App; update the BotFather menu-button URL separately if it is configured there).
 
 ## 4. Подключить Telegram webhook — только после проверки текущей настройки бота
 Webhook принимает сообщения с контактами. Telegram отправляет обновления только на один активный webhook для бота. Если бот уже использует сторонний конструктор или сервис автоответов, сначала нужно перенести/объединить его функции, иначе они перестанут работать.
