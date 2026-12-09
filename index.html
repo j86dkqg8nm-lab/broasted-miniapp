@@ -343,6 +343,7 @@ registrationForm.addEventListener("submit",async event=>{
  if(phoneVerificationRunning)return;
  const name=document.getElementById("registrationName").value.trim();
  if(name.length<2){alert("Укажи имя (не менее двух символов).");return;}
+ const initData=window.Telegram?.WebApp?.initData;
  phoneVerificationRunning=true;
  registrationSubmit.disabled=true;
  registrationSubmit.textContent="Ожидаем подтверждение…";
