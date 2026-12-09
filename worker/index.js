@@ -1088,7 +1088,24 @@ export default {
       await env.PHONE_BOOK.delete("customer:orders:" + userId);
       await env.PHONE_BOOK.delete("customer:profile:" + userId);
       await env.PHONE_BOOK.delete("telegram:" + userId);
-      return json({ ok: true, deletedOrders: orderIds.size }, 200, allowedOrigin);
+
+      // Notify the customer only after all server-side profile and order data has been deleted.
+      let notificationSent = false;
+      try {
+        const telegramResponse = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/sendMessage", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            chat_id: userId,
+            text: "Ваш профиль BROASTED удалён. Персональные данные и история заказов удалены с сервера. Вы можете зарегистрироваться заново в любое время."
+          })
+        });
+        notificationSent = telegramResponse.ok;
+      } catch (error) {
+        console.error("Profile deletion notification failed:", error);
+      }
+
+      return json({ ok: true, deletedOrders: orderIds.size, notificationSent }, 200, allowedOrigin);
     }
 
     if (url.pathname === "/api/customer/profile" && request.method === "POST") {
