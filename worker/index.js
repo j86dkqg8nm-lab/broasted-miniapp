@@ -511,6 +511,31 @@ async function getAdminChatIds(env) {
 
 function normalizeAdminPhone(value) { return String(value || "").replace(/\\D/g, "").slice(0, 15); }
 
+async function notifyAdminAccess(env, telegramId, digits) {
+  if (!telegramId || !digits) return false;
+  const markerKey = "admin-notified:" + digits;
+  const previous = await env.PHONE_BOOK.get(markerKey, "json");
+  if (previous?.telegramId === String(telegramId)) return true;
+  const miniAppUrl = String(env.MINI_APP_URL || "https://j86dkqg8nm-lab.github.io/broasted-miniapp/").trim();
+  try {
+    await telegramCall(env, "sendMessage", {
+      chat_id: telegramId,
+      text: "🔐 Вам предоставлен доступ к панели администратора BROASTED. Теперь вы можете открывать приложение и управлять заказами.",
+      reply_markup: {
+        inline_keyboard: [[{ text: "Открыть панель BROASTED", web_app: { url: miniAppUrl } }]]
+      }
+    });
+    await env.PHONE_BOOK.put(markerKey, JSON.stringify({
+      telegramId: String(telegramId),
+      notifiedAt: new Date().toISOString()
+    }));
+    return true;
+  } catch (error) {
+    console.warn("BROASTED admin access notification failed:", error);
+    return false;
+  }
+}
+
 async function getAdminAccess(user, env) {
   if (!user?.id) return { allowed: false, owner: false, phone: null };
   if (String(user.id) === String(env.ADMIN_CHAT_ID)) return { allowed: true, owner: true, phone: null };
@@ -543,10 +568,24 @@ async function handleAdminApi(request, env, pathname) {
       const digits = normalizeAdminPhone(body.phone);
       if (digits.length < 10 || digits.length > 15) return { status: 400, data: { ok: false, error: "Введите корректный номер телефона с кодом страны." } };
       await env.PHONE_BOOK.put("admin-phone:" + digits, JSON.stringify({ phone: String(body.phone).trim(), addedAt: new Date().toISOString() }));
+      let notified = false;
+      let matchedTelegramId = null;
+      const telegramUsers = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 1000 });
+      for (const entry of telegramUsers.keys || []) {
+        const telegramId = entry.name.slice("telegram:".length);
+        const verified = await env.PHONE_BOOK.get(entry.name, "json");
+        if (verified?.verified === true && normalizeAdminPhone(verified.phone) === digits) {
+          matchedTelegramId = telegramId;
+          notified = await notifyAdminAccess(env, telegramId, digits);
+          break;
+        }
+      }
+      body._adminNotification = { sent: notified, pending: !matchedTelegramId };
     } else if (body.action === "remove") {
       const digits = normalizeAdminPhone(body.phone);
       if (!digits) return { status: 400, data: { ok: false, error: "Некорректный номер телефона." } };
       await env.PHONE_BOOK.delete("admin-phone:" + digits);
+      await env.PHONE_BOOK.delete("admin-notified:" + digits);
     }
     const listed = await env.PHONE_BOOK.list({ prefix: "admin-phone:", limit: 500 });
     const contacts = [];
@@ -554,7 +593,7 @@ async function handleAdminApi(request, env, pathname) {
       const item = await env.PHONE_BOOK.get(entry.name, "json");
       contacts.push({ phone: item?.phone || entry.name.slice("admin-phone:".length), addedAt: item?.addedAt || null });
     }
-    return { status: 200, data: { ok: true, contacts } };
+    return { status: 200, data: { ok: true, contacts, ...(body._adminNotification ? { notificationSent: body._adminNotification.sent, notificationPending: body._adminNotification.pending } : {}) } };
   }
   if (pathname === "/api/admin/stoplist") {
     const menu = await env.PHONE_BOOK.get("shared:menu", "json");
@@ -723,6 +762,10 @@ async function handleTelegramWebhook(request, env) {
           inline_keyboard: [[{ text: "🍗 Открыть BROASTED", web_app: { url: "https://j86dkqg8nm-lab.github.io/broasted-miniapp/" } }]]
         }
       });
+      const savedDigits = normalizeAdminPhone(saved.phone);
+      if (savedDigits && await env.PHONE_BOOK.get("admin-phone:" + savedDigits)) {
+        await notifyAdminAccess(env, sender.id, savedDigits);
+      }
     } else {
       await telegramCall(env, "sendMessage", {
         chat_id: sender.id,
@@ -793,6 +836,9 @@ async function handleTelegramWebhook(request, env) {
       inline_keyboard: [[{ text: "🍗 Открыть BROASTED", web_app: { url: miniAppUrl } }]]
     }
   });
+  if (isAdminPhone && String(sender.id) !== String(env.ADMIN_CHAT_ID)) {
+    await notifyAdminAccess(env, sender.id, digits);
+  }
   return new Response("OK");
 }
 
