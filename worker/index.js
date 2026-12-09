@@ -1244,7 +1244,7 @@ export default {
     const mode = "pickup";
     const pickupTime = String(body.pickupTime || "ASAP").trim();
     if (pickupTime !== "ASAP") {
-      const match = pickupTime.match(/^(\\d{2}):(\\d{2})$/);
+      const match = pickupTime.match(/^(\d{2}):(\d{2})$/);
       if (!match) return json({ ok: false, error: "Выберите корректное время приготовления." }, 400, allowedOrigin);
       const hour = Number(match[1]), minute = Number(match[2]);
       const requestedMinutes = hour * 60 + minute;
