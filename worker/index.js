@@ -718,19 +718,14 @@ async function handleTelegramWebhook(request, env) {
   const digits = normalizeAdminPhone(phone);
   const isAdminPhone = String(sender.id) === String(env.ADMIN_CHAT_ID) ||
     Boolean(await env.PHONE_BOOK.get("admin-phone:" + digits));
-  const contactRecord = isAdminPhone ? {
+  const contactRecord = {
     telegramId: String(sender.id),
     phone,
     verified: true,
     verifiedAt: new Date().toISOString(),
-    permanent: true
-  } : {
-    telegramId: String(sender.id),
-    verified: true,
-    verifiedAt: new Date().toISOString(),
-    permanent: true
+    permanent: Boolean(isAdminPhone)
   };
-  // Customer phone verification is valid for 24 hours; owner/staff access remains permanent.
+  // Customer profile is stored separately; customer phone verification remains valid for 24 hours.
   await env.PHONE_BOOK.put(
     "telegram:" + sender.id,
     JSON.stringify(contactRecord),
@@ -1024,6 +1019,45 @@ export default {
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const saved = await getVerifiedPhoneRecord(env, user.id);
       return json({ ok: true, verified: Boolean(saved?.verified || saved?.phone), phone: saved?.phone || null }, 200, allowedOrigin);
+    }
+
+    if (url.pathname === "/api/customer/profile" && request.method === "POST") {
+      if (!env.BOT_TOKEN || !env.PHONE_BOOK) return json({ ok: false, error: "Сервис профилей не настроен" }, 503, allowedOrigin);
+      let body;
+      try { body = await request.json(); } catch { return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin); }
+      const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
+      if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
+      const profileKey = "customer:profile:" + String(user.id);
+      let profile = await env.PHONE_BOOK.get(profileKey, "json");
+      const verifiedContact = await getVerifiedPhoneRecord(env, user.id);
+      if (body.name !== undefined || body.phone !== undefined) {
+        const name = String(body.name || "").trim().slice(0, 80);
+        const phone = String(body.phone || "").trim().slice(0, 40);
+        const digits = phone.replace(/\D/g, "");
+        if (name.length < 2) return json({ ok: false, error: "Укажите имя не короче двух символов" }, 400, allowedOrigin);
+        if (digits.length < 10 || digits.length > 15) return json({ ok: false, error: "Укажите корректный номер телефона" }, 400, allowedOrigin);
+        if (!verifiedContact?.verified && !verifiedContact?.phone) {
+          return json({ ok: false, error: "Сначала подтвердите номер телефона через Telegram" }, 403, allowedOrigin);
+        }
+        if (verifiedContact.phone && digits !== String(verifiedContact.phone).replace(/\D/g, "")) {
+          return json({ ok: false, error: "Номер не совпадает с подтверждённым Telegram-контактом" }, 403, allowedOrigin);
+        }
+        profile = {
+          telegramId: String(user.id),
+          name,
+          phone,
+          createdAt: profile?.createdAt || new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        };
+        // Customer profile has no TTL; only the separate phone-verification record expires.
+        await env.PHONE_BOOK.put(profileKey, JSON.stringify(profile));
+      }
+      return json({
+        ok: true,
+        profile: profile ? { name: profile.name || "", phone: profile.phone || "" } : null,
+        verified: Boolean(verifiedContact?.verified || verifiedContact?.phone),
+        phone: verifiedContact?.phone || profile?.phone || null
+      }, 200, allowedOrigin);
     }
 
     if (url.pathname === "/api/customer/orders" && request.method === "POST") {
