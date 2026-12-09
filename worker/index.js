@@ -348,10 +348,17 @@ async function monitorOrderHistory(env, now) {
   await env.PHONE_BOOK.put("orders:storage:checked-date", today);
 }
 
-function orderKeyboard(orderId, orderUrl) {
+function orderKeyboard(orderId, orderUrl, status = "pending") {
+  const actions = {
+    pending: ["accepted", "✅ Принять заказ"],
+    accepted: ["preparing", "👨‍🍳 Начать готовить"],
+    preparing: ["ready", "🎉 Заказ готов"],
+    ready: ["completed", "📦 Заказ выдан"]
+  };
+  const action = actions[status];
   return { inline_keyboard: [
     [{ text: "📲 Открыть заказ", url: orderUrl }],
-    [{ text: "✅ Принять заказ", callback_data: "accept:" + orderId }]
+    ...(action ? [[{ text: action[1], callback_data: "status:" + orderId + ":" + action[0] }]] : [])
   ] };
 }
 
@@ -399,34 +406,31 @@ async function notifyCustomerStatus(env, order) {
   return changed;
 }
 
-async function markOrderAccepted(env, orderId, chatId, messageId) {
-  // Telegram and the Mini App use the same canonical server-side status transition.
-  const result = await updateOrderStatus(env, orderId, "accepted");
-  if (!result.ok) {
-    return {
-      ok: false,
-      message: result.error || "Заказ не найден или срок хранения истёк."
-    };
-  }
-  const order = result.order;
-  // Keep the reminder guard even if the order was already accepted earlier.
-  await env.PHONE_BOOK.put("accepted:" + orderId, JSON.stringify({
-    acceptedAt: order.acceptedAt || order.statusUpdatedAt || new Date().toISOString()
-  }), { expirationTtl: 24 * 60 * 60 });
-  await notifyCustomerStatus(env, order);
-  const targetChat = chatId || order.chatId;
-  const targetMessage = messageId || order.messageId;
-  if (targetChat && targetMessage) {
+
+
+async function updateTelegramOrderMessages(env, order) {
+  if (!order?.message || !order?.orderUrl) return;
+  const labels = {
+    pending: "⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>",
+    accepted: "✅ <b>ЗАКАЗ ПРИНЯТ</b>",
+    preparing: "👨‍🍳 <b>ЗАКАЗ ГОТОВИТСЯ</b>",
+    ready: "🎉 <b>ЗАКАЗ ГОТОВ</b>",
+    completed: "📦 <b>ЗАКАЗ ВЫДАН</b>",
+    cancelled: "❌ <b>ЗАКАЗ ОТМЕНЁН</b>"
+  };
+  const targets = Array.isArray(order.messageTargets) && order.messageTargets.length
+    ? order.messageTargets
+    : order.chatId && order.messageId ? [{ chatId: order.chatId, messageId: order.messageId }] : [];
+  for (const target of targets) {
     await telegramCall(env, "editMessageText", {
-      chat_id: targetChat,
-      message_id: targetMessage,
-      text: (order.message || ("🍗 Заказ " + orderId)) + "\n\n✅ <b>ЗАКАЗ ПРИНЯТ</b>",
+      chat_id: target.chatId,
+      message_id: target.messageId,
+      text: order.message + "\\n\\n" + (labels[order.status] || "Статус заказа обновлён"),
       parse_mode: "HTML",
-      reply_markup: { inline_keyboard: [[{ text: "📲 Открыть заказ", url: order.orderUrl }]] }
-    }).catch(() => {});
+      disable_web_page_preview: true,
+      reply_markup: orderKeyboard(order.orderId, order.orderUrl, order.status)
+    }).catch(error => console.error("BROASTED Telegram order message update failed", String(error?.message || error).slice(0, 160)));
   }
-  const savedOrder = await getOrder(env, orderId) || order;
-  return { ok: true, order: savedOrder };
 }
 
 async function updateOrderStatus(env, orderId, nextStatus) {
@@ -467,6 +471,7 @@ async function updateOrderStatus(env, orderId, nextStatus) {
   }
   await saveOrder(env, order);
   await notifyCustomerStatus(env, order);
+  await updateTelegramOrderMessages(env, order);
   const updatedOrder = await env.PHONE_BOOK.get(key, "json") || order;
   return { ok: true, order: updatedOrder };
 }
@@ -650,7 +655,7 @@ async function handleTelegramWebhook(request, env) {
   if (callback) {
     const callbackChatId = String(callback.message?.chat?.id || "");
     const callbackUserId = String(callback.from?.id || "");
-    const match = /^accept:(BR-[A-Za-z0-9-]{4,24})$/.exec(String(callback.data || ""));
+    const match = /^status:(BR-[A-Za-z0-9-]{4,24}):(accepted|preparing|ready|completed)$/.exec(String(callback.data || ""));
     const access = await getAdminAccess({ id: callbackUserId }, env);
     // The configured admin chat is trusted (it may be a private chat or a staff group).
     // Other private chats require the clicking Telegram user to have verified admin access.
@@ -659,15 +664,21 @@ async function handleTelegramWebhook(request, env) {
     if (!match || (!isConfiguredAdminChat && !isVerifiedAdminPrivateChat)) {
       await telegramCall(env, "answerCallbackQuery", {
         callback_query_id: callback.id,
-        text: "Нет доступа к принятию этого заказа.",
+        text: "Нет доступа к изменению статуса заказа.",
         show_alert: true
       }).catch(() => {});
       return new Response("OK");
     }
-    const result = await markOrderAccepted(env, match[1], callbackChatId, callback.message.message_id);
+    const result = await updateOrderStatus(env, match[1], match[2]);
+    const statusMessages = {
+      accepted: "Заказ принят.",
+      preparing: "Заказ переведён в приготовление.",
+      ready: "Заказ отмечен готовым.",
+      completed: "Заказ отмечен как выданный."
+    };
     await telegramCall(env, "answerCallbackQuery", {
       callback_query_id: callback.id,
-      text: result.ok ? "Заказ принят. Повторные напоминания остановлены." : result.message
+      text: result.ok ? statusMessages[match[2]] : (result.error || "Не удалось изменить статус.")
     }).catch(() => {});
     return new Response("OK");
   }
@@ -1395,7 +1406,7 @@ export default {
             text: reminder,
             parse_mode: "HTML",
             disable_web_page_preview: true,
-            reply_markup: orderKeyboard(orderId, order.orderUrl)
+            reply_markup: orderKeyboard(orderId, order.orderUrl, order.status || "pending")
           });
           delivered = true;
         } catch (error) {
