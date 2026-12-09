@@ -137,7 +137,7 @@ async function saveCustomerData(env, userId, contact, profile) {
     const digits = normalizeAdminPhone(phone);
     let privileged = id === String(env.ADMIN_CHAT_ID || "");
     if (!privileged && digits) {
-      try { privileged = Boolean(await env.PHONE_BOOK.get("admin-phone:" + digits)); } catch {}
+      try { privileged = Boolean(await getAdminContact(env, digits)); } catch {}
     }
     const contactToStore = contact ? { ...contact } : (phone && profile?.phoneVerified ? {
       telegramId: id, phone, verified: true, verifiedAt: now, permanent: false
@@ -770,21 +770,37 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
 
 async function getAdminChatIds(env) {
   const ids = new Set([String(env.ADMIN_CHAT_ID || "")].filter(Boolean));
-  let listed;
-  try {
-    listed = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 1000 });
-  } catch (error) {
-    // KV list quotas can be exhausted on the free plan. Keep order intake available
-    // and notify the owner; additional staff recipients can be refreshed later.
-    return [...ids];
+  if (env.HISTORY_DB) {
+    try {
+      await ensureAdminContactsSchema(env);
+      const [admins, users] = await Promise.all([
+        env.HISTORY_DB.prepare("SELECT phone_digits FROM admin_contacts").all(),
+        env.HISTORY_DB.prepare(
+          "SELECT telegram_id, phone FROM customer_profiles WHERE phone_verified = 1 AND deleted_at IS NULL AND (phone_expires_at IS NULL OR phone_expires_at > ?)"
+        ).bind(new Date().toISOString()).all()
+      ]);
+      const allowedPhones = new Set((admins.results || []).map(row => normalizeAdminPhone(row.phone_digits)));
+      for (const row of users.results || []) {
+        const digits = normalizeAdminPhone(row.phone);
+        if (row.telegram_id && digits && allowedPhones.has(digits)) ids.add(String(row.telegram_id));
+      }
+      return [...ids];
+    } catch (error) {
+      console.warn("BROASTED D1 admin recipient lookup failed; trying legacy KV:", String(error?.name || "D1Error"));
+    }
   }
-  for (const entry of listed.keys || []) {
-    const userId = entry.name.slice("telegram:".length);
-    const verified = await env.PHONE_BOOK.get(entry.name, "json");
-    const digits = normalizeAdminPhone(verified?.phone);
-    if (!userId || !digits) continue;
-    const allowed = await env.PHONE_BOOK.get("admin-phone:" + digits, "json");
-    if (allowed) ids.add(String(userId));
+  try {
+    const listed = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 1000 });
+    for (const entry of listed.keys || []) {
+      const userId = entry.name.slice("telegram:".length);
+      const verified = await env.PHONE_BOOK.get(entry.name, "json");
+      const digits = normalizeAdminPhone(verified?.phone);
+      if (!userId || !digits) continue;
+      const allowed = await getAdminContact(env, digits);
+      if (allowed) ids.add(String(userId));
+    }
+  } catch (error) {
+    console.warn("BROASTED legacy KV admin recipient lookup failed:", String(error?.name || "KVError"));
   }
   return [...ids];
 }
