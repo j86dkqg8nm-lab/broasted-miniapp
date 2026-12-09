@@ -454,16 +454,28 @@ function renderKbju(value){
 function productDetails(x){return {composition:x.composition||"Состав не указан.",kbju:formatKbju(x.kbju)};}
 function renderProductCard(x){const stock=getStock(x.id),stopped=isProductStopped(x.id),out=stock!==null&&stock===0,history=orderHistory.find(h=>h.id===String(x.id)),qty=Number(cart[String(x.id)]||0),addLocked=stopped||out||!canAddProduct(x.id)||!isRestaurantOpen();return '<article class="item '+(stopped||out?"stopped":"")+'" data-product="'+x.id+'"><div class="food">'+(x.image?'<img src="'+x.image+'" alt="'+safeText(x.n)+'" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover">':'<div class="image-placeholder" aria-label="Фото не загружено"></div>')+(qty?'<span class="in-cart-badge" aria-label="В корзине '+qty+'">'+qty+'</span>':'')+'</div><div class="info"><div class="name">'+safeText(x.n)+'</div><div class="desc">'+safeText(x.d)+'</div>'+(x.w?'<div class="muted">Количество: '+safeText(x.w)+' '+safeText(x.wu||"г")+'</div>':'')+(category==="Вы заказывали"&&history?'<div class="card-meta muted">Заказывали: '+history.orders+' '+(history.orders===1?"раз":history.orders<5?"раза":"раз")+' · '+history.units+' шт.</div>':'<div class="card-meta muted">Нажмите, чтобы посмотреть состав и КБЖУ</div>')+(stopped?'<div class="stock-label">Временно в стоп-листе</div>':(out?'<div class="stock-label">Нет в наличии</div>':(stock!==null?'<div class="stock-label">'+stockLabel(x.id)+'</div>':(!isRestaurantOpen()?'<div class="stock-label">Приём заказов с 11:30 до 22:30</div>':""))))+'<div class="buy"><span class="price">'+money(x.p)+'</span><button class="favorite-btn '+(favorites.includes(String(x.id))?"active":"")+'" data-fav-toggle="'+x.id+'" aria-label="Избранное">&#9734;</button>'+(qty?'<div class="qty-stepper"><button type="button" data-dec="'+x.id+'" aria-label="Уменьшить количество">−</button><span class="qty-count">'+qty+'</span><button type="button" data-add="'+x.id+'" aria-label="Увеличить количество" '+(addLocked?"disabled":"")+'>+</button></div>':'<button class="add" data-add="'+x.id+'" '+(addLocked?"disabled":"")+'>'+(stopped||out?"Нет в наличии":(!isRestaurantOpen()?"Закрыто":(!canAddProduct(x.id)?"Лимит в корзине":"＋")))+'</button>')+'</div></div></article>';}
 let lastPreparedCategory="";function prepareCategoryImages(section){if(!section)return;section.querySelectorAll(".food img").forEach(img=>{if(img.loading!=="eager"){img.loading="eager";img.fetchPriority="high";}});}function prepareNearbyCategoryImages(section){if(!section)return;const sections=[...document.querySelectorAll("[data-menu-section]")],index=sections.indexOf(section);prepareCategoryImages(section);if(index>=0&&sections[index+1])prepareCategoryImages(sections[index+1]);}function updateActiveCategory(){if(category!=="Все")return;const bar=document.getElementById("categories"),header=document.querySelector("header");if(!bar)return;const offset=(header?.getBoundingClientRect().height||0)+(bar.getBoundingClientRect().height||0)+24;let active="";const sections=[...document.querySelectorAll("[data-menu-section]")];sections.forEach(section=>{if(section.getBoundingClientRect().top<=offset)active=section.dataset.menuSection;});if(!active)active=sections[0]?.dataset.menuSection||"";if(active){const activeSection=sections.find(section=>section.dataset.menuSection===active);if(active!==lastPreparedCategory){lastPreparedCategory=active;prepareNearbyCategoryImages(activeSection);}bar.querySelectorAll("[data-cat]").forEach(button=>{const selected=button.dataset.cat===active;button.classList.toggle("active",selected);if(selected){const left=button.offsetLeft,right=left+button.offsetWidth;if(left<bar.scrollLeft)bar.scrollLeft=left;else if(right>bar.scrollLeft+bar.clientWidth)bar.scrollLeft=right-bar.clientWidth;}});}}
-// Telegram MTProto connections can intermittently delay image requests. Retry each
-// failed menu image once without changing the stored image URL or menu data.
+// Telegram MTProto connections can intermittently delay image requests.
+// Retry twice with backoff, reusing the exact same URL so retries keep the
+// existing Cloudflare edge-cache key and do not trigger extra D1 reads on cache misses.
 document.addEventListener("error",event=>{
  const img=event.target;
  if(!(img instanceof HTMLImageElement)||!img.closest(".food"))return;
- if(img.dataset.mtprotoRetry==="1"){img.style.display="none";return;}
- img.dataset.mtprotoRetry="1";
- const retryUrl=new URL(img.src);
- retryUrl.searchParams.set("retry","1");
- setTimeout(()=>{img.src=retryUrl.href;},800);
+ const retries=Number(img.dataset.menuImageRetries||0);
+ if(retries>=2){
+  const placeholder=document.createElement("div");
+  placeholder.className="image-placeholder";
+  placeholder.setAttribute("aria-label","Фото временно недоступно");
+  img.replaceWith(placeholder);
+  return;
+ }
+ const source=img.currentSrc||img.src;
+ const nextRetry=retries+1;
+ img.dataset.menuImageRetries=String(nextRetry);
+ const delay=nextRetry===1?700:1600;
+ setTimeout(()=>{
+  if(!img.isConnected)return;
+  img.src=source;
+ },delay);
 },true);
 function renderMenu(){renderCats();let list=category==="Избранное"?products.filter(x=>favorites.includes(String(x.id))):category==="Вы заказывали"?orderedProducts().map(x=>x.product):products.filter(x=>category==="Все"||x.c===category);list=list.filter(x=>!isIndefinitelyStopped(x.id));if(category==="Все"){const groups=productCategories.filter(cat=>!QUICK_MENU_VIEWS.has(cat)).map(cat=>({cat,items:list.filter(x=>x.c===cat)})).filter(group=>group.items.length);menu.innerHTML=groups.map(group=>'<section class="menu-category" data-menu-section="'+safeText(group.cat)+'"><h2 class="menu-category-title">'+safeText(group.cat)+'</h2><div class="grid menu-category-grid">'+group.items.map(renderProductCard).join("")+'</div></section>').join("")||'<div class="muted" style="padding:18px">В меню пока нет доступных блюд.</div>';updateActiveCategory();}else{menu.innerHTML=list.map(renderProductCard).join("")||(category==="Вы заказывали"?'<div class="muted" style="padding:18px">Вы пока ничего не заказывали. Здесь появятся ваши блюда после первого заказа.</div>':category==="Избранное"?'<div class="muted" style="padding:18px">Здесь пока пусто. Добавьте понравившиеся блюда в избранное </div>':'<div class="muted" style="padding:18px">В этой категории пока нет блюд.</div>');}}
 
