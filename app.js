@@ -12,23 +12,39 @@ async function restoreCustomerProfileFromServer(){
    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})
   });
   const result=await response.json().catch(()=>({}));
-  if(!response.ok||!result.ok||!result.profile)return;
-  const profile={name:String(result.profile.name||""),phone:String(result.profile.phone||result.phone||""),phoneVerified:Boolean(result.verified)};
-  if(!profile.phone)return;
-  if(profile.name.length>=2&&profile.phoneVerified){
-   localStorage.setItem(PROFILE_KEY,JSON.stringify(profile));
-   showRegistrationIfNeeded();
-  }else{
+  if(!response.ok||!result.ok)return;
+  if(!result.profile){
    localStorage.removeItem(PROFILE_KEY);
-   document.getElementById("registrationName").value=profile.name;
-   registrationPhoneInput.value=profile.phone;
-   registrationPhoneWrap.classList.add("hidden");
-   registrationPhoneInput.required=false;
-   registrationVerifyPhone.classList.add("hidden");
-   setPhoneVerificationStatus("✅ Номер уже подтверждён через Telegram. Осталось указать только имя.");
    showRegistrationIfNeeded();
+   return;
   }
- }catch(error){console.warn("BROASTED profile restore failed:",error);}
+  const profile={name:String(result.profile.name||""),phone:String(result.profile.phone||result.phone||""),phoneVerified:Boolean(result.verified)};
+  if(profile.phone&&profile.phoneVerified){
+   if(profile.name.length>=2){
+    localStorage.setItem(PROFILE_KEY,JSON.stringify(profile));
+    showRegistrationIfNeeded();
+   }else{
+    localStorage.removeItem(PROFILE_KEY);
+    document.getElementById("registrationName").value=profile.name;
+    registrationPhoneInput.value=profile.phone;
+    registrationPhoneWrap.classList.add("hidden");
+    registrationPhoneInput.required=false;
+    registrationVerifyPhone.classList.add("hidden");
+    setPhoneVerificationStatus("✅ Номер уже подтверждён через Telegram. Осталось указать только имя.");
+    showRegistrationIfNeeded();
+   }
+   return;
+  }
+  // The server's 24-hour phone retention has expired: clear the stale local verification too.
+  localStorage.removeItem(PROFILE_KEY);
+  document.getElementById("registrationName").value=profile.name;
+  registrationPhoneWrap.classList.remove("hidden");
+  registrationPhoneInput.value="";
+  registrationPhoneInput.required=true;
+  registrationVerifyPhone.classList.remove("hidden");
+  setPhoneVerificationStatus("⏳ Срок подтверждения номера истёк. Подтвердите его через Telegram.");
+  showRegistrationIfNeeded();
+ }catch(error){console.warn("BROASTED profile restore failed:",String(error?.name||"Error"));}
 }
 const REGISTRATION_API="https://broasted-orders-api.j86dkqg8nm.workers.dev";
 /* Checkout handler is registered early so later UI initialization cannot leave the button inert. */
