@@ -85,13 +85,21 @@ async function getCustomerData(env, userId) {
   let profile = null;
   if (env.HISTORY_DB) {
     const row = await env.HISTORY_DB.prepare(
-      "SELECT contact_json, profile_json FROM customer_profiles WHERE telegram_id = ?"
+      "SELECT contact_json, profile_json, deleted_at FROM customer_profiles WHERE telegram_id = ?"
     ).bind(id).first();
+    // A tombstone prevents old KV copies from resurrecting a deliberately deleted profile.
+    if (row?.deleted_at) return { contact: null, profile: null };
     try { contact = row?.contact_json ? JSON.parse(row.contact_json) : null; } catch {}
     try { profile = row?.profile_json ? JSON.parse(row.profile_json) : null; } catch {}
+    // Legacy KV fallback is only used for users not yet migrated into D1.
+    if (!row) {
+      try { contact = await env.PHONE_BOOK.get("telegram:" + id, "json"); } catch {}
+      try { profile = await env.PHONE_BOOK.get("customer:profile:" + id, "json"); } catch {}
+    }
+  } else {
+    try { contact = await env.PHONE_BOOK.get("telegram:" + id, "json"); } catch {}
+    try { profile = await env.PHONE_BOOK.get("customer:profile:" + id, "json"); } catch {}
   }
-  if (!contact) { try { contact = await env.PHONE_BOOK.get("telegram:" + id, "json"); } catch {} }
-  if (!profile) { try { profile = await env.PHONE_BOOK.get("customer:profile:" + id, "json"); } catch {} }
   return { contact, profile };
 }
 
@@ -100,8 +108,8 @@ async function saveCustomerData(env, userId, contact, profile) {
   const now = new Date().toISOString();
   if (env.HISTORY_DB) {
     await env.HISTORY_DB.prepare(
-      "INSERT INTO customer_profiles (telegram_id, phone, name, phone_verified, contact_json, profile_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
-      "ON CONFLICT(telegram_id) DO UPDATE SET phone=excluded.phone, name=excluded.name, phone_verified=excluded.phone_verified, contact_json=excluded.contact_json, profile_json=excluded.profile_json, updated_at=excluded.updated_at"
+      "INSERT INTO customer_profiles (telegram_id, phone, name, phone_verified, contact_json, profile_json, created_at, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL) " +
+      "ON CONFLICT(telegram_id) DO UPDATE SET phone=excluded.phone, name=excluded.name, phone_verified=excluded.phone_verified, contact_json=excluded.contact_json, profile_json=excluded.profile_json, updated_at=excluded.updated_at, deleted_at=NULL"
     ).bind(id, String(contact?.phone || profile?.phone || ""), String(profile?.name || ""),
       contact?.verified || profile?.phoneVerified ? 1 : 0,
       contact ? JSON.stringify(contact) : null, profile ? JSON.stringify(profile) : null,
@@ -1169,48 +1177,61 @@ export default {
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const userId = String(user.id);
-      const orderIds = new Set();
-      const customerIndex = await env.PHONE_BOOK.get("customer:orders:" + userId, "json");
-      if (Array.isArray(customerIndex)) for (const id of customerIndex) orderIds.add(String(id));
-      const globalIndex = await env.PHONE_BOOK.get("orders:index", "json");
+      const now = new Date().toISOString();
+      let orderIds = [];
       if (env.HISTORY_DB) {
         const rows = await env.HISTORY_DB.prepare("SELECT order_id FROM orders WHERE telegram_id = ?").bind(userId).all();
-        for (const row of rows.results || []) orderIds.add(String(row.order_id));
-      }
-      const matchingKeys = [];
-      for (const prefix of ["order:", "orders:archive:"]) {
-        let cursor;
-        do {
-          const page = await env.PHONE_BOOK.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
-          for (const entry of page.keys || []) {
-            const order = await env.PHONE_BOOK.get(entry.name, "json");
-            if (String(order?.telegramId || "") === userId) {
-              matchingKeys.push(entry.name);
-              const id = String(order.orderId || entry.name.slice(prefix.length));
-              if (id) orderIds.add(id);
-            }
-          }
-          cursor = page.list_complete ? undefined : page.cursor;
-        } while (cursor);
-      }
-      if (env.HISTORY_DB) {
+        orderIds = (rows.results || []).map(row => String(row.order_id));
+        // D1 is authoritative: delete personal data first and leave a tombstone.
         await env.HISTORY_DB.prepare("DELETE FROM orders WHERE telegram_id = ?").bind(userId).run();
+        await env.HISTORY_DB.prepare(
+          "INSERT INTO customer_profiles (telegram_id, phone, name, phone_verified, contact_json, profile_json, created_at, updated_at, deleted_at) VALUES (?, '', '', 0, NULL, NULL, ?, ?, ?) " +
+          "ON CONFLICT(telegram_id) DO UPDATE SET phone='', name='', phone_verified=0, contact_json=NULL, profile_json=NULL, updated_at=excluded.updated_at, deleted_at=excluded.deleted_at"
+        ).bind(userId, now, now, now).run();
       }
-      for (const key of matchingKeys) await env.PHONE_BOOK.delete(key);
-      for (const id of orderIds) {
-        await env.PHONE_BOOK.delete("order:" + id);
-        await env.PHONE_BOOK.delete("orders:archive:" + id);
-        await env.PHONE_BOOK.delete("accepted:" + id);
-      }
-      if (Array.isArray(globalIndex)) {
-        await env.PHONE_BOOK.put("orders:index", JSON.stringify(globalIndex.filter(id => !orderIds.has(String(id)))));
-      }
-      await env.PHONE_BOOK.delete("customer:orders:" + userId);
-      await env.HISTORY_DB?.prepare("DELETE FROM customer_profiles WHERE telegram_id = ?").bind(userId).run();
-      await env.PHONE_BOOK.delete("customer:profile:" + userId).catch(() => {});
-      await env.PHONE_BOOK.delete("telegram:" + userId).catch(() => {});
 
-      // Notify the customer only after all server-side profile and order data has been deleted.
+      // KV is only a legacy/cache layer. Its daily quota must never block profile deletion.
+      let kvCleanupComplete = true;
+      try {
+        const customerIndex = await env.PHONE_BOOK.get("customer:orders:" + userId, "json");
+        if (Array.isArray(customerIndex)) orderIds.push(...customerIndex.map(String));
+      } catch { kvCleanupComplete = false; }
+      try {
+        for (const prefix of ["order:", "orders:archive:"]) {
+          let cursor;
+          do {
+            const page = await env.PHONE_BOOK.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
+            for (const entry of page.keys || []) {
+              try {
+                const order = await env.PHONE_BOOK.get(entry.name, "json");
+                if (String(order?.telegramId || "") === userId) {
+                  await env.PHONE_BOOK.delete(entry.name);
+                  const id = String(order.orderId || entry.name.slice(prefix.length));
+                  if (id) orderIds.push(id);
+                }
+              } catch { kvCleanupComplete = false; }
+            }
+            cursor = page.list_complete ? undefined : page.cursor;
+          } while (cursor);
+        }
+      } catch { kvCleanupComplete = false; }
+
+      const uniqueOrderIds = [...new Set(orderIds)];
+      for (const id of uniqueOrderIds) {
+        for (const key of ["order:" + id, "orders:archive:" + id, "accepted:" + id]) {
+          try { await env.PHONE_BOOK.delete(key); } catch { kvCleanupComplete = false; }
+        }
+      }
+      try {
+        const globalIndex = await env.PHONE_BOOK.get("orders:index", "json");
+        if (Array.isArray(globalIndex)) {
+          await env.PHONE_BOOK.put("orders:index", JSON.stringify(globalIndex.filter(id => !uniqueOrderIds.includes(String(id)))));
+        }
+      } catch { kvCleanupComplete = false; }
+      for (const key of ["customer:orders:" + userId, "customer:profile:" + userId, "telegram:" + userId]) {
+        try { await env.PHONE_BOOK.delete(key); } catch { kvCleanupComplete = false; }
+      }
+
       let notificationSent = false;
       try {
         const telegramResponse = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/sendMessage", {
@@ -1226,7 +1247,7 @@ export default {
         console.error("Profile deletion notification failed:", error);
       }
 
-      return json({ ok: true, deletedOrders: orderIds.size, notificationSent }, 200, allowedOrigin);
+      return json({ ok: true, deletedOrders: uniqueOrderIds.length, notificationSent, kvCleanupComplete }, 200, allowedOrigin);
     }
 
     if (url.pathname === "/api/customer/profile" && request.method === "POST") {
