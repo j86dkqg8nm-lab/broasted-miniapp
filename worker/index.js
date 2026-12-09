@@ -192,49 +192,74 @@ async function getVerifiedPhoneRecord(env, userId) {
 
 async function saveOrder(env, order) {
   if (!order?.orderId) return false;
-  // D1 is the durable source of truth; KV remains synchronized for active workflows and fallback.
   const savedOrder = { ...order };
   delete savedOrder.retentionMs;
   const serialized = JSON.stringify(savedOrder);
+  const orderId = String(savedOrder.orderId);
+  const kvOptions = (() => {
+    const expiresAt = savedOrder.expiresAt || savedOrder.piiExpiresAt;
+    return expiresAt
+      ? { expiration: Math.floor(Date.parse(expiresAt) / 1000) }
+      : { expirationTtl: 365 * 24 * 60 * 60 };
+  })();
+
   if (env.HISTORY_DB) {
-    await env.HISTORY_DB.prepare(
-      "INSERT INTO orders (order_id, telegram_id, created_at, status, total, order_json, expires_at, pii_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
-      "ON CONFLICT(order_id) DO UPDATE SET telegram_id=excluded.telegram_id, created_at=excluded.created_at, status=excluded.status, total=excluded.total, order_json=excluded.order_json, expires_at=excluded.expires_at, pii_expires_at=excluded.pii_expires_at"
-    ).bind(
-      String(savedOrder.orderId),
-      String(savedOrder.telegramId || ""),
-      String(savedOrder.createdAt || new Date().toISOString()),
-      String(savedOrder.status || "pending"),
-      Number(savedOrder.total) || 0,
-      serialized,
-      savedOrder.expiresAt ? String(savedOrder.expiresAt) : null,
-      savedOrder.piiExpiresAt ? String(savedOrder.piiExpiresAt) : null
-    ).run();
-  }
-  // D1 is authoritative when available; avoid duplicating customer PII in KV.
-  if (!env.HISTORY_DB) {
     try {
-      const expiresAt = savedOrder.expiresAt || savedOrder.piiExpiresAt;
-      const options = expiresAt
-        ? { expiration: Math.floor(Date.parse(expiresAt) / 1000) }
-        : { expirationTtl: 365 * 24 * 60 * 60 };
-      await env.PHONE_BOOK.put("order:" + savedOrder.orderId, serialized, options);
-    } catch (error) {
-      console.warn("BROASTED order KV fallback skipped:", String(error?.name || "Error"));
+      await env.HISTORY_DB.prepare(
+        "INSERT INTO orders (order_id, telegram_id, created_at, status, total, order_json, expires_at, pii_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
+        "ON CONFLICT(order_id) DO UPDATE SET telegram_id=excluded.telegram_id, created_at=excluded.created_at, status=excluded.status, total=excluded.total, order_json=excluded.order_json, expires_at=excluded.expires_at, pii_expires_at=excluded.pii_expires_at"
+      ).bind(
+        orderId,
+        String(savedOrder.telegramId || ""),
+        String(savedOrder.createdAt || new Date().toISOString()),
+        String(savedOrder.status || "pending"),
+        Number(savedOrder.total) || 0,
+        serialized,
+        savedOrder.expiresAt ? String(savedOrder.expiresAt) : null,
+        savedOrder.piiExpiresAt ? String(savedOrder.piiExpiresAt) : null
+      ).run();
+      return true;
+    } catch (d1Error) {
+      // D1 unavailable/quota-limited: fall back to the already-bound KV namespace.
+      // Do not acknowledge the order unless this fallback write succeeds.
+      try {
+        if (!env.PHONE_BOOK) throw new Error("KV fallback is not configured");
+        await env.PHONE_BOOK.put("order:" + orderId, serialized, kvOptions);
+        console.warn("BROASTED order saved via KV fallback after D1 failure:", String(d1Error?.name || "D1Error"));
+        return true;
+      } catch (kvError) {
+        console.error("BROASTED order persistence failed in D1 and KV:", String(d1Error?.name || "D1Error"), String(kvError?.name || "KVError"));
+        throw new Error("Не удалось сохранить заказ ни в основном, ни в резервном хранилище.");
+      }
     }
   }
+
+  if (!env.PHONE_BOOK) throw new Error("Хранилище заказов не настроено.");
+  await env.PHONE_BOOK.put("order:" + orderId, serialized, kvOptions);
   return true;
 }
 
 async function getOrder(env, orderId) {
   if (env.HISTORY_DB) {
-    const row = await env.HISTORY_DB.prepare(
-      "SELECT order_json FROM orders WHERE order_id = ?"
-    ).bind(String(orderId)).first();
-    if (!row?.order_json) return null;
-    try { return JSON.parse(row.order_json); } catch { return null; }
+    try {
+      const row = await env.HISTORY_DB.prepare(
+        "SELECT order_json FROM orders WHERE order_id = ?"
+      ).bind(String(orderId)).first();
+      if (row?.order_json) {
+        try { return JSON.parse(row.order_json); } catch { return null; }
+      }
+      // A missing D1 row may be an order written to KV during a previous D1 outage.
+    } catch (d1Error) {
+      console.warn("BROASTED order read falling back from D1:", String(d1Error?.name || "D1Error"));
+    }
   }
-  return await env.PHONE_BOOK.get("order:" + String(orderId), "json");
+  if (!env.PHONE_BOOK) return null;
+  try {
+    return await env.PHONE_BOOK.get("order:" + String(orderId), "json");
+  } catch (kvError) {
+    console.error("BROASTED order read failed in KV:", String(kvError?.name || "KVError"));
+    throw new Error("Не удалось прочитать заказ из доступных хранилищ.");
+  }
 }
 
 async function cleanupLegacyCustomerPhoneRecords(env) {
@@ -733,8 +758,7 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
   await saveOrder(env, order);
   await notifyCustomerStatus(env, order);
   await updateTelegramOrderMessages(env, order);
-  const updatedOrder = await env.PHONE_BOOK.get(key, "json") || order;
-  return { ok: true, order: updatedOrder };
+  return { ok: true, order };
 }
 
 async function getAdminChatIds(env) {
