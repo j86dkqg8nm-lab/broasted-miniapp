@@ -199,6 +199,154 @@ async function cleanupOldOrders(env, now) {
   return { scanned: batch.length, migrated, complete };
 }
 
+const ORDER_HISTORY_MAX_BYTES = 500 * 1024 * 1024;
+const ORDER_HISTORY_WARNING_RATIO = 0.70;
+const ORDER_HISTORY_CLEANUP_RATIO = 0.85;
+const ORDER_HISTORY_TARGET_RATIO = 0.70;
+const ORDER_HISTORY_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
+const ORDER_HISTORY_CLEANUP_BATCH_SIZE = 25;
+const ORDER_HISTORY_MAX_CLEANUP_BATCHES = 4;
+
+async function archiveAndDeleteOrders(env, rows) {
+  const ids = [];
+  const customerIds = new Set();
+  for (const row of rows || []) {
+    const orderId = String(row.order_id || "");
+    const orderJson = String(row.order_json || "");
+    if (!orderId || !orderJson) continue;
+    // Keep an archive copy in KV before removing the live D1 row.
+    await env.PHONE_BOOK.put("orders:archive:" + orderId, orderJson);
+    ids.push(orderId);
+    if (row.telegram_id) customerIds.add(String(row.telegram_id));
+  }
+  if (!ids.length) return { deleted: 0, sizeBytes: null };
+  const placeholders = ids.map(() => "?").join(",");
+  const deletion = await env.HISTORY_DB.prepare(
+    "DELETE FROM orders WHERE order_id IN (" + placeholders + ")"
+  ).bind(...ids).run();
+  for (const orderId of ids) {
+    await env.PHONE_BOOK.delete("order:" + orderId);
+    await env.PHONE_BOOK.delete("accepted:" + orderId);
+  }
+  const globalIndex = await env.PHONE_BOOK.get("orders:index", "json");
+  if (Array.isArray(globalIndex)) {
+    const removed = new Set(ids);
+    await env.PHONE_BOOK.put("orders:index", JSON.stringify(globalIndex.filter(id => !removed.has(String(id)))));
+  }
+  for (const customerId of customerIds) {
+    const key = "customer:orders:" + customerId;
+    const customerIndex = await env.PHONE_BOOK.get(key, "json");
+    if (Array.isArray(customerIndex)) {
+      const removed = new Set(ids);
+      await env.PHONE_BOOK.put(key, JSON.stringify(customerIndex.filter(id => !removed.has(String(id)))));
+    }
+  }
+  return {
+    deleted: ids.length,
+    sizeBytes: Number(deletion.meta?.size_after) || null
+  };
+}
+
+async function monitorOrderHistory(env, now) {
+  if (!env.HISTORY_DB || !env.PHONE_BOOK) return;
+  const today = new Date(now).toISOString().slice(0, 10);
+  if (await env.PHONE_BOOK.get("orders:storage:checked-date") === today) return;
+
+  const before = await env.HISTORY_DB.prepare(
+    "SELECT COUNT(*) AS order_count FROM orders"
+  ).all();
+  let orderCount = Number(before.results?.[0]?.order_count) || 0;
+  let sizeBytes = Number(before.meta?.size_after) || 0;
+  if (!sizeBytes) {
+    const fallback = await env.HISTORY_DB.prepare(
+      "SELECT COALESCE(SUM(length(order_json)), 0) AS json_bytes FROM orders"
+    ).all();
+    sizeBytes = Number(fallback.results?.[0]?.json_bytes) || 0;
+  }
+
+  const cutoff = new Date(now - ORDER_HISTORY_RETENTION_MS).toISOString();
+  let archived = 0;
+  let batches = 0;
+
+  // Routine retention: archive completed/cancelled orders older than 12 months.
+  const expired = await env.HISTORY_DB.prepare(
+    "SELECT order_id, telegram_id, created_at, status, order_json FROM orders " +
+    "WHERE status IN ('completed', 'cancelled') AND created_at < ? " +
+    "ORDER BY created_at ASC LIMIT ?"
+  ).bind(cutoff, ORDER_HISTORY_CLEANUP_BATCH_SIZE).all();
+  if (expired.results?.length) {
+    const result = await archiveAndDeleteOrders(env, expired.results);
+    archived += result.deleted;
+    if (result.sizeBytes !== null) sizeBytes = result.sizeBytes;
+    batches++;
+  }
+
+  // Capacity protection: if the database reaches 85%, archive the oldest
+  // completed/cancelled orders (even if younger than 12 months) until below 70%.
+  while (sizeBytes >= ORDER_HISTORY_MAX_BYTES * ORDER_HISTORY_CLEANUP_RATIO &&
+         batches < ORDER_HISTORY_MAX_CLEANUP_BATCHES) {
+    const candidates = await env.HISTORY_DB.prepare(
+      "SELECT order_id, telegram_id, created_at, status, order_json FROM orders " +
+      "WHERE status IN ('completed', 'cancelled') ORDER BY created_at ASC LIMIT ?"
+    ).bind(ORDER_HISTORY_CLEANUP_BATCH_SIZE).all();
+    if (!candidates.results?.length) break;
+    const result = await archiveAndDeleteOrders(env, candidates.results);
+    if (!result.deleted) break;
+    archived += result.deleted;
+    if (result.sizeBytes !== null) sizeBytes = result.sizeBytes;
+    else break;
+    batches++;
+    if (sizeBytes < ORDER_HISTORY_MAX_BYTES * ORDER_HISTORY_TARGET_RATIO) break;
+  }
+
+  const percent = Math.round(sizeBytes / ORDER_HISTORY_MAX_BYTES * 100);
+  const previousStage = await env.PHONE_BOOK.get("orders:storage:alert-stage") || "normal";
+  let stage = "normal";
+  if (sizeBytes >= ORDER_HISTORY_MAX_BYTES * ORDER_HISTORY_CLEANUP_RATIO) stage = "critical";
+  else if (sizeBytes >= ORDER_HISTORY_MAX_BYTES * ORDER_HISTORY_WARNING_RATIO) stage = "warning";
+
+  if (stage !== previousStage && env.BOT_TOKEN && env.ADMIN_CHAT_ID) {
+    let message = "";
+    if (stage === "warning") {
+      message = "⚠️ BROASTED: база истории заказов занята примерно на " + percent +
+        "% от контрольного лимита 500 МБ. Архивирование начнётся автоматически при 85%.";
+    } else if (stage === "critical") {
+      message = "🚨 BROASTED: база истории заказов достигла " + percent +
+        "% от контрольного лимита 500 МБ. В архив перенесено заказов: " + archived + ".";
+      if (sizeBytes >= ORDER_HISTORY_MAX_BYTES * ORDER_HISTORY_CLEANUP_RATIO) {
+        message += " Свободного места пока недостаточно; активные заказы не удалялись.";
+      }
+    } else if (previousStage !== "normal") {
+      message = "✅ BROASTED: нагрузка на хранилище истории заказов снизилась до " + percent + "%.";
+    }
+    if (message) {
+      try {
+        await telegramCall(env, "sendMessage", {
+          chat_id: env.ADMIN_CHAT_ID,
+          text: message,
+          disable_web_page_preview: true
+        });
+        await env.PHONE_BOOK.put("orders:storage:alert-stage", stage);
+      } catch (error) {
+        console.error("BROASTED storage alert failed", String(error?.message || error).slice(0, 200));
+      }
+    }
+  } else if (stage === "normal" && previousStage === "normal") {
+    // Keep the state explicit so a future threshold crossing is detected.
+    await env.PHONE_BOOK.put("orders:storage:alert-stage", "normal");
+  }
+
+  await env.PHONE_BOOK.put("orders:storage:last-report", JSON.stringify({
+    checkedAt: new Date(now).toISOString(),
+    orderCount,
+    sizeBytes,
+    percent,
+    archived,
+    stage
+  }));
+  await env.PHONE_BOOK.put("orders:storage:checked-date", today);
+}
+
 function orderKeyboard(orderId, orderUrl) {
   return { inline_keyboard: [
     [{ text: "📲 Открыть заказ", url: orderUrl }],
@@ -1077,6 +1225,7 @@ export default {
     const now = Date.now();
     await cleanupOldOrders(env, now).catch(() => {});
     await cleanupLegacyCustomerPhoneRecords(env).catch(() => {});
+    await monitorOrderHistory(env, now).catch(error => console.error('BROASTED history monitor failed', String(error?.message || error).slice(0, 200)));
     let orderIds = await env.PHONE_BOOK.get("orders:index", "json");
     if (!Array.isArray(orderIds) || !orderIds.length) return;
     for (const orderIdFromIndex of orderIds.slice(-1000)) {
