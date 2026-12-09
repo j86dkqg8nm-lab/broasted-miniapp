@@ -1,7 +1,14 @@
 const corsHeaders = (origin) => ({
   "Access-Control-Allow-Origin": origin,
   "Access-Control-Allow-Methods": "POST, OPTIONS, GET",
-  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  "Access-Control-Max-Age": "600",
+  "Cache-Control": "no-store, max-age=0",
+  "Pragma": "no-cache",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
   "Vary": "Origin"
 });
 
@@ -27,6 +34,20 @@ async function hmac(keyBytes, message) {
 
 function hex(bytes) {
   return [...bytes].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function constantTimeEqual(left, right) {
+  const a = new TextEncoder().encode(String(left || ""));
+  const b = new TextEncoder().encode(String(right || ""));
+  if (a.length !== b.length) return false;
+  let difference = 0;
+  for (let i = 0; i < a.length; i++) difference |= a[i] ^ b[i];
+  return difference === 0;
+}
+
+function hasBotBearer(request, env) {
+  return Boolean(env.BOT_TOKEN) &&
+    constantTimeEqual(request.headers.get("Authorization") || "", "Bearer " + env.BOT_TOKEN);
 }
 
 async function verifyTelegramInitData(initData, botToken) {
@@ -260,8 +281,8 @@ async function archiveAndDeleteOrders(env, rows) {
     const orderId = String(row.order_id || "");
     const orderJson = String(row.order_json || "");
     if (!orderId || !orderJson) continue;
-    // Keep an archive copy in KV before removing the live D1 row.
-    await env.PHONE_BOOK.put("orders:archive:" + orderId, orderJson);
+    // Do not create a second, unbounded KV copy of customer PII.
+    // The D1 record is retained for up to one year and is the only order-history source.
     ids.push(orderId);
     if (row.telegram_id) customerIds.add(String(row.telegram_id));
   }
@@ -291,6 +312,33 @@ async function archiveAndDeleteOrders(env, rows) {
     deleted: ids.length,
     sizeBytes: Number(deletion.meta?.size_after) || null
   };
+}
+
+async function cleanupUnusedArchiveCopies(env) {
+  if (!env.PHONE_BOOK) return;
+  if (await env.PHONE_BOOK.get("orders:archive:cleanup:done")) return;
+  try {
+    let cursor = await env.PHONE_BOOK.get("orders:archive:cleanup:cursor");
+    const page = await env.PHONE_BOOK.list({
+      prefix: "orders:archive:",
+      limit: 1000,
+      ...(cursor ? { cursor } : {})
+    });
+    for (const entry of page.keys || []) {
+      await env.PHONE_BOOK.delete(entry.name);
+    }
+    if (page.list_complete || !page.cursor) {
+      await env.PHONE_BOOK.put("orders:archive:cleanup:done", "1");
+      await env.PHONE_BOOK.delete("orders:archive:cleanup:cursor");
+    } else {
+      await env.PHONE_BOOK.put("orders:archive:cleanup:cursor", page.cursor, {
+        expirationTtl: TEMPORARY_DATA_RETENTION_SECONDS
+      });
+    }
+  } catch (error) {
+    // Cleanup is best-effort and must never interrupt order processing.
+    console.warn("BROASTED legacy archive cleanup deferred:", String(error?.message || error).slice(0, 160));
+  }
 }
 
 async function monitorOrderHistory(env, now) {
@@ -982,7 +1030,7 @@ export default {
     const allowedOrigin = env.ALLOWED_ORIGIN || "https://j86dkqg8nm-lab.github.io";
 
     if (url.pathname === "/api/watchdog/integrity" && request.method === "GET") {
-      if (!env.BOT_TOKEN || request.headers.get("Authorization") !== "Bearer " + env.BOT_TOKEN) {
+      if (!hasBotBearer(request, env)) {
         return json({ ok: false, error: "Unauthorized" }, 401, allowedOrigin);
       }
       if (!env.PHONE_BOOK) return json({ ok: false, error: "Storage is not configured" }, 503, allowedOrigin);
@@ -995,7 +1043,7 @@ export default {
     }
 
     if (url.pathname === "/api/watchdog/order-readiness" && request.method === "GET") {
-      if (!env.BOT_TOKEN || request.headers.get("Authorization") !== "Bearer " + env.BOT_TOKEN) {
+      if (!hasBotBearer(request, env)) {
         return json({ ok: false, error: "Unauthorized" }, 401, allowedOrigin);
       }
       if (!env.PHONE_BOOK || !env.ADMIN_CHAT_ID) {
@@ -1039,7 +1087,7 @@ export default {
 
     if (url.pathname === "/api/watchdog/repair-webhook" && request.method === "POST") {
       // Private watchdog-only recovery endpoint. The bot token is never returned or logged.
-      if (!env.BOT_TOKEN || request.headers.get("Authorization") !== "Bearer " + env.BOT_TOKEN) {
+      if (!hasBotBearer(request, env)) {
         return json({ ok: false, error: "Unauthorized" }, 401, allowedOrigin);
       }
       if (!env.WEBHOOK_SECRET) return json({ ok: false, error: "Webhook secret is not configured" }, 503, allowedOrigin);
@@ -1501,6 +1549,7 @@ export default {
     const now = Date.now();
     await cleanupOldOrders(env, now).catch(() => {});
     await cleanupLegacyCustomerPhoneRecords(env).catch(() => {});
+    await cleanupUnusedArchiveCopies(env);
     await monitorOrderHistory(env, now).catch(error => console.error('BROASTED history monitor failed', String(error?.message || error).slice(0, 200)));
     let orderIds = await env.PHONE_BOOK.get("orders:index", "json");
     if (!Array.isArray(orderIds) || !orderIds.length) return;
