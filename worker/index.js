@@ -211,8 +211,15 @@ async function saveOrder(env, order) {
       savedOrder.piiExpiresAt ? String(savedOrder.piiExpiresAt) : null
     ).run();
   }
-  try { await env.PHONE_BOOK.put("order:" + savedOrder.orderId, serialized); }
-  catch (error) { console.warn("BROASTED order KV cache skipped:", String(error?.message || error).slice(0, 180)); }
+  try {
+    const expiresAt = savedOrder.expiresAt || savedOrder.piiExpiresAt;
+    const options = expiresAt
+      ? { expiration: Math.floor(Date.parse(expiresAt) / 1000) }
+      : { expirationTtl: 365 * 24 * 60 * 60 };
+    await env.PHONE_BOOK.put("order:" + savedOrder.orderId, serialized, options);
+  } catch (error) {
+    console.warn("BROASTED order KV cache skipped:", String(error?.name || "Error"));
+  }
   return true;
 }
 
@@ -221,9 +228,8 @@ async function getOrder(env, orderId) {
     const row = await env.HISTORY_DB.prepare(
       "SELECT order_json FROM orders WHERE order_id = ?"
     ).bind(String(orderId)).first();
-    if (row?.order_json) {
-      try { return JSON.parse(row.order_json); } catch {}
-    }
+    if (!row?.order_json) return null;
+    try { return JSON.parse(row.order_json); } catch { return null; }
   }
   return await env.PHONE_BOOK.get("order:" + String(orderId), "json");
 }
@@ -883,8 +889,8 @@ async function handleAdminApi(request, env, pathname) {
         try { return JSON.parse(row.order_json); } catch { return null; }
       }).filter(Boolean);
     }
-    // KV fallback keeps the admin panel available during a database outage or migration.
-    if (!orders.length) {
+    // KV fallback is used only when D1 is not bound. An empty D1 result is authoritative.
+    if (!env.HISTORY_DB) {
       let orderIds = await env.PHONE_BOOK.get("orders:index", "json");
       if (!Array.isArray(orderIds)) orderIds = [];
       for (const id of orderIds.slice(-1000).reverse()) {
@@ -1498,8 +1504,8 @@ export default {
           } catch {}
         }
       }
-      // KV fallback for orders not yet present in D1.
-      if (!orders.length) {
+      // D1 is authoritative when available; never resurrect deleted orders from KV.
+      if (!env.HISTORY_DB) {
         let ids = await env.PHONE_BOOK.get("customer:orders:" + String(user.id), "json");
         if (!Array.isArray(ids)) {
           const legacyIds = await env.PHONE_BOOK.get("orders:index", "json");
@@ -1694,7 +1700,7 @@ export default {
     if (!Array.isArray(orderIds) || !orderIds.length) return;
     for (const orderIdFromIndex of orderIds.slice(-1000)) {
       const entry = { name: "order:" + String(orderIdFromIndex) };
-      const order = await env.PHONE_BOOK.get(entry.name, "json");
+      const order = await getOrder(env, String(orderIdFromIndex));
       if (!order) continue;
       await notifyCustomerStatus(env, order);
       if (order.status !== "pending" || now - Number(order.lastReminderAt || 0) < 30000) continue;
@@ -1710,7 +1716,7 @@ export default {
       for (const chatId of recipients) {
         try {
           if (await env.PHONE_BOOK.get("accepted:" + orderId)) break;
-          const current = await env.PHONE_BOOK.get(entry.name, "json");
+          const current = await getOrder(env, orderId);
           if (!current || current.status !== "pending") break;
           await telegramCall(env, "sendMessage", {
             chat_id: chatId,
@@ -1726,7 +1732,7 @@ export default {
         }
       }
       // Persist both successful sends and failures so a silent Telegram/API error is diagnosable.
-      const current = await env.PHONE_BOOK.get(entry.name, "json");
+      const current = await getOrder(env, orderId);
       if (current && current.status === "pending" && !(await env.PHONE_BOOK.get("accepted:" + orderId))) {
         current.lastReminderAttemptAt = now;
         if (delivered) {
