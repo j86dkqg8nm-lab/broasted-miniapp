@@ -999,14 +999,17 @@ export default {
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const saved = await getVerifiedPhoneRecord(env, user.id);
       const savedProfile = await env.PHONE_BOOK.get("customer:profile:" + String(user.id), "json");
-      if (saved?.verified || saved?.phone || savedProfile?.phoneVerified) {
+      const savedPhone = saved?.phone || savedProfile?.phone || "";
+      const savedPhoneDigits = normalizeAdminPhone(savedPhone);
+      const hasVerifiedPhone = Boolean(savedPhone && savedPhoneDigits.length >= 10 && savedPhoneDigits.length <= 15);
+      if (hasVerifiedPhone) {
         // Clear any old contact-request keyboard for users who have already verified.
         await telegramCall(env, "sendMessage", {
           chat_id: user.id,
           text: "✅ Ваш номер уже подтверждён. Повторная регистрация не требуется.",
           reply_markup: { remove_keyboard: true, selective: false }
         }).catch(() => {});
-        return json({ ok: true, verified: true, phone: saved?.phone || savedProfile?.phone || null }, 200, allowedOrigin);
+        return json({ ok: true, verified: true, phone: savedPhone }, 200, allowedOrigin);
       }
       try {
         await telegramCall(env, "sendMessage", {
@@ -1033,7 +1036,10 @@ export default {
       const saved = await getVerifiedPhoneRecord(env, user.id);
       const profile = await env.PHONE_BOOK.get("customer:profile:" + String(user.id), "json");
       const phone = saved?.phone || profile?.phone || null;
-      return json({ ok: true, verified: Boolean(saved?.verified || profile?.phoneVerified || phone), phone }, 200, allowedOrigin);
+      const digits = normalizeAdminPhone(phone);
+      const verified = Boolean(phone && digits.length >= 10 && digits.length <= 15 &&
+        (saved?.verified || profile?.phoneVerified || saved?.phone || profile?.phone));
+      return json({ ok: true, verified, phone: verified ? phone : null }, 200, allowedOrigin);
     }
 
     if (url.pathname === "/api/customer/profile" && request.method === "POST") {
@@ -1046,12 +1052,15 @@ export default {
       let profile = await env.PHONE_BOOK.get(profileKey, "json");
       const verifiedContact = await getVerifiedPhoneRecord(env, user.id);
       const savedPhone = profile?.phone || verifiedContact?.phone || "";
+      const savedPhoneDigits = normalizeAdminPhone(savedPhone);
+      const hasVerifiedPhone = Boolean(savedPhone && savedPhoneDigits.length >= 10 && savedPhoneDigits.length <= 15 &&
+        (verifiedContact?.verified || profile?.phoneVerified || profile?.phone));
       if (body.name !== undefined) {
         const name = String(body.name || "").trim().slice(0, 80);
         const phone = savedPhone;
         const digits = phone.replace(/\D/g, "");
         if (name.length < 2) return json({ ok: false, error: "Укажите имя не короче двух символов" }, 400, allowedOrigin);
-        if (digits.length < 10 || digits.length > 15 || (!verifiedContact?.verified && !profile?.phoneVerified)) {
+        if (digits.length < 10 || digits.length > 15 || !hasVerifiedPhone) {
           return json({ ok: false, error: "Сначала подтвердите номер телефона через Telegram" }, 403, allowedOrigin);
         }
         profile = {
@@ -1068,8 +1077,8 @@ export default {
       return json({
         ok: true,
         profile: (profile || savedPhone) ? { name: profile?.name || "", phone: savedPhone } : null,
-        verified: Boolean(verifiedContact?.verified || profile?.phoneVerified || profile?.phone),
-        phone: savedPhone || null
+        verified: hasVerifiedPhone,
+        phone: hasVerifiedPhone ? savedPhone : null
       }, 200, allowedOrigin);
     }
 
