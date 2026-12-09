@@ -999,8 +999,16 @@ export default {
     if (!nextOrderIndex.includes(orderId)) nextOrderIndex.push(orderId);
     await env.PHONE_BOOK.put("orders:index", JSON.stringify(nextOrderIndex.slice(-5000)));
     const customerIndexKey = "customer:orders:" + String(user.id);
-    const customerIndex = await env.PHONE_BOOK.get(customerIndexKey, "json");
-    const nextCustomerIndex = Array.isArray(customerIndex) ? customerIndex : [];
+    let customerIndex = await env.PHONE_BOOK.get(customerIndexKey, "json");
+    if (!Array.isArray(customerIndex)) {
+      customerIndex = [];
+      // Preserve this customer's older orders when their dedicated index is first created.
+      for (const legacyId of nextOrderIndex) {
+        const legacyOrder = await env.PHONE_BOOK.get("order:" + String(legacyId), "json");
+        if (legacyOrder && String(legacyOrder.telegramId || "") === String(user.id)) customerIndex.push(String(legacyId));
+      }
+    }
+    const nextCustomerIndex = customerIndex;
     if (!nextCustomerIndex.includes(orderId)) nextCustomerIndex.push(orderId);
     await env.PHONE_BOOK.put(customerIndexKey, JSON.stringify(nextCustomerIndex.slice(-CUSTOMER_ORDER_INDEX_LIMIT)));
     return json({ ok: true, orderId, total, ephemeral: false }, 200, allowedOrigin);
