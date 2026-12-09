@@ -1293,7 +1293,7 @@ async function runIntegrityAudit(env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const origin = request.headers.get("Origin") || "";
     const allowedOrigin = env.ALLOWED_ORIGIN || "https://j86dkqg8nm-lab.github.io";
@@ -1426,10 +1426,20 @@ export default {
     }
 
     if (url.pathname === "/api/menu" && request.method === "GET") {
+      const cache = caches.default;
+      const cacheKey = new Request(url.origin + "/api/menu?edge-cache=v1", { method: "GET" });
+      const cached = await cache.match(cacheKey);
+      if (cached) return new Response(cached.body, { status: cached.status, headers: cached.headers });
       const menu = await getSharedMenu(env);
       const stoppedProducts = await env.PHONE_BOOK.get("shared:stoplist", "json") || {};
       const workMode = await env.PHONE_BOOK.get("shared:work-mode", "json") || { mode: "auto" };
-      return json({ ok: true, products: menu?.products || null, categories: menu?.categories || null, productStocks: menu?.productStocks || {}, stoppedProducts, workMode: workMode.mode || "auto", workModeUpdatedAt: workMode.updatedAt || null, updatedAt: menu?.updatedAt || null }, 200, allowedOrigin);
+      const payload = { ok: true, products: menu?.products || null, categories: menu?.categories || null, productStocks: menu?.productStocks || {}, stoppedProducts, workMode: workMode.mode || "auto", workModeUpdatedAt: workMode.updatedAt || null, updatedAt: menu?.updatedAt || null };
+      const response = new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { ...corsHeaders(allowedOrigin), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=30, s-maxage=300" }
+      });
+      ctx.waitUntil(cache.put(cacheKey, response.clone()));
+      return response;
     }
 
     if ((url.pathname === "/api/admin/work-mode" || url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu" || url.pathname === "/api/admin/stoplist") && request.method === "POST") {
@@ -1437,6 +1447,10 @@ export default {
         return json({ ok: false, error: "Админ-сервис ещё не настроен" }, 503, allowedOrigin);
       }
       const result = await handleAdminApi(request, env, url.pathname);
+      if (result.status === 200 && ["/api/admin/menu", "/api/admin/stoplist", "/api/admin/work-mode"].includes(url.pathname)) {
+        const cacheKey = new Request(url.origin + "/api/menu?edge-cache=v1", { method: "GET" });
+        await caches.default.delete(cacheKey);
+      }
       return json(result.data, result.status, allowedOrigin);
     }
 
