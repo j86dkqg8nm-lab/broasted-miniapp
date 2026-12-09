@@ -382,7 +382,7 @@ async function cleanupExpiredCustomerPhones(env) {
   const now = new Date().toISOString();
   await env.HISTORY_DB.prepare(
     "UPDATE customer_profiles SET phone = '', phone_verified = 0, contact_json = NULL, " +
-    "profile_json = CASE WHEN profile_json IS NULL THEN NULL ELSE json_remove(profile_json, '$.phone') END, " +
+    "profile_json = CASE WHEN profile_json IS NULL OR NOT json_valid(profile_json) THEN NULL ELSE json_remove(profile_json, '$.phone') END, " +
     "phone_expires_at = NULL, updated_at = ? " +
     "WHERE phone_expires_at IS NOT NULL AND phone_expires_at <= ? AND deleted_at IS NULL"
   ).bind(now, now).run();
