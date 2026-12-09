@@ -443,6 +443,12 @@ async function cleanupExpiredOrderPii(env, now) {
       await env.HISTORY_DB.prepare(
         "UPDATE orders SET pii_expires_at = NULL WHERE order_id = ?"
       ).bind(String(row.order_id)).run();
+    } else {
+      // Retry after a day rather than hammering KV while its daily write/delete quota is exhausted.
+      const retryAt = new Date(now + 24 * 60 * 60 * 1000).toISOString();
+      await env.HISTORY_DB.prepare(
+        "UPDATE orders SET pii_expires_at = ? WHERE order_id = ?"
+      ).bind(retryAt, String(row.order_id)).run();
     }
   }
 }
