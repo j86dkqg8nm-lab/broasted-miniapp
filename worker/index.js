@@ -966,7 +966,10 @@ export default {
       if (order.status !== "pending" || now - Number(order.lastReminderAt || 0) < 55000) continue;
       const orderId = order.orderId || entry.name.slice("order:".length);
       if (await env.PHONE_BOOK.get("accepted:" + orderId)) continue;
-      const reminder = "🔔 <b>ЗАКАЗ ВСЁ ЕЩЁ НЕ ПРИНЯТ</b>\\nЗаказ: <b>" + escapeHtml(orderId) + "</b>\\nСумма: <b>" + Number(order.total || 0).toLocaleString("ru-RU") + " ₽</b>\\nНажмите «Принять заказ», чтобы остановить напоминания.";
+      const reminder = `🔔 <b>ЗАКАЗ ВСЁ ЕЩЁ НЕ ПРИНЯТ</b>
+Заказ: <b>${escapeHtml(orderId)}</b>
+Сумма: <b>${Number(order.total || 0).toLocaleString("ru-RU")} ₽</b>
+Нажмите «Принять заказ», чтобы остановить напоминания.`;
       const recipients = Array.isArray(order.adminChatIds) && order.adminChatIds.length ? order.adminChatIds : [order.chatId].filter(Boolean);
       let delivered = false;
       for (const chatId of recipients) {
