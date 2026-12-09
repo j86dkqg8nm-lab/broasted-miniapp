@@ -972,6 +972,7 @@ export default {
 Нажмите «Принять заказ», чтобы остановить напоминания.`;
       const recipients = Array.isArray(order.adminChatIds) && order.adminChatIds.length ? order.adminChatIds : [order.chatId].filter(Boolean);
       let delivered = false;
+      let deliveryError = "";
       for (const chatId of recipients) {
         try {
           if (await env.PHONE_BOOK.get("accepted:" + orderId)) break;
@@ -986,17 +987,24 @@ export default {
           });
           delivered = true;
         } catch (error) {
-          // Retry on a later scheduled run if no recipient could be reached.
+          deliveryError = String(error?.message || "Telegram reminder delivery failed").slice(0, 250);
+          console.error("BROASTED reminder delivery failed", orderId, deliveryError);
         }
       }
-      if (delivered) {
-        // Merge reminder metadata into the latest record; never overwrite a concurrent acceptance.
-        const current = await env.PHONE_BOOK.get(entry.name, "json");
-        if (current && current.status === "pending" && !(await env.PHONE_BOOK.get("accepted:" + orderId))) {
+      // Persist both successful sends and failures so a silent Telegram/API error is diagnosable.
+      const current = await env.PHONE_BOOK.get(entry.name, "json");
+      if (current && current.status === "pending" && !(await env.PHONE_BOOK.get("accepted:" + orderId))) {
+        current.lastReminderAttemptAt = now;
+        if (delivered) {
           current.lastReminderAt = now;
           current.reminderCount = Number(current.reminderCount || 0) + 1;
-          await saveOrder(env, current);
+          delete current.lastReminderError;
+          delete current.lastReminderErrorAt;
+        } else {
+          current.lastReminderError = deliveryError || "No reminder recipient could be reached";
+          current.lastReminderErrorAt = new Date(now).toISOString();
         }
+        await saveOrder(env, current);
       }
     }
   }
