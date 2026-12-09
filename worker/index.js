@@ -75,16 +75,9 @@ async function telegramCall(env, method, payload) {
 }
 
 
-const ORDER_RETENTION_MS = 3 * 24 * 60 * 60 * 1000;
 const TEMPORARY_DATA_RETENTION_SECONDS = 3 * 24 * 60 * 60;
 const ORDER_CLEANUP_BATCH_SIZE = 100;
-
-function orderExpiryTime(order) {
-  if (!order) return null;
-  const timestamp = Date.parse(order.createdAt || "");
-  const retentionMs = Number(order.retentionMs) === 60 * 60 * 1000 ? 60 * 60 * 1000 : ORDER_RETENTION_MS;
-  return Number.isFinite(timestamp) ? timestamp + retentionMs : null;
-}
+const CUSTOMER_ORDER_INDEX_LIMIT = 100000;
 
 async function getVerifiedPhoneRecord(env, userId) {
   const key = "telegram:" + userId;
@@ -106,16 +99,11 @@ async function getVerifiedPhoneRecord(env, userId) {
 }
 
 async function saveOrder(env, order) {
-  const key = "order:" + order.orderId;
-  const retentionMs = Number(order.retentionMs) === 60 * 60 * 1000 ? 60 * 60 * 1000 : ORDER_RETENTION_MS;
-  const createdAt = Date.parse(order.createdAt || "");
-  const expiresAt = Number.isFinite(createdAt) ? createdAt + retentionMs : null;
-  // If the original creation time is missing, do not keep the record indefinitely.
-  if (expiresAt === null || expiresAt <= Date.now()) {
-    await env.PHONE_BOOK.delete(key);
-    return false;
-  }
-  await env.PHONE_BOOK.put(key, JSON.stringify(order), { expiration: Math.ceil(expiresAt / 1000) });
+  if (!order?.orderId) return false;
+  // Customer and admin order records are permanent; phone verification has its own TTL.
+  const savedOrder = { ...order };
+  delete savedOrder.retentionMs;
+  await env.PHONE_BOOK.put("order:" + savedOrder.orderId, JSON.stringify(savedOrder));
   return true;
 }
 
@@ -159,38 +147,30 @@ async function cleanupLegacyCustomerPhoneRecords(env) {
 }
 
 async function cleanupOldOrders(env, now) {
-  if (await env.PHONE_BOOK.get("orders:cleanup:v3:done")) return { scanned: 0, deleted: 0, complete: true };
+  // One-time migration: remove the old three-day TTL from all still-existing indexed orders.
+  if (await env.PHONE_BOOK.get("orders:retention:v4:done")) return { scanned: 0, migrated: 0, complete: true };
   const ids = await env.PHONE_BOOK.get("orders:index", "json");
   if (!Array.isArray(ids) || !ids.length) {
-    await env.PHONE_BOOK.put("orders:cleanup:v3:done", "1");
-    return { scanned: 0, deleted: 0, complete: true };
+    await env.PHONE_BOOK.put("orders:retention:v4:done", "1");
+    return { scanned: 0, migrated: 0, complete: true };
   }
-  const savedCursor = Number(await env.PHONE_BOOK.get("orders:cleanup:v3:cursor")) || 0;
+  const savedCursor = Number(await env.PHONE_BOOK.get("orders:retention:v4:cursor")) || 0;
   const start = savedCursor >= ids.length ? 0 : savedCursor;
   const batch = ids.slice(start, start + ORDER_CLEANUP_BATCH_SIZE);
-  let deleted = 0;
+  let migrated = 0;
   for (const rawId of batch) {
-    const orderId = String(rawId);
-    const order = await env.PHONE_BOOK.get("order:" + orderId, "json");
+    const order = await env.PHONE_BOOK.get("order:" + String(rawId), "json");
     if (!order) continue;
-    const expiresAt = orderExpiryTime(order);
-    if (expiresAt === null) continue;
-    if (expiresAt <= now) {
-      await env.PHONE_BOOK.delete("order:" + orderId);
-      await env.PHONE_BOOK.delete("accepted:" + orderId);
-      deleted++;
-    } else {
-      await saveOrder(env, order);
-    }
+    if (await saveOrder(env, order)) migrated++;
   }
   const complete = start + batch.length >= ids.length;
   if (complete) {
-    await env.PHONE_BOOK.put("orders:cleanup:v3:done", "1");
-    await env.PHONE_BOOK.delete("orders:cleanup:v3:cursor");
+    await env.PHONE_BOOK.put("orders:retention:v4:done", "1");
+    await env.PHONE_BOOK.delete("orders:retention:v4:cursor");
   } else {
-    await env.PHONE_BOOK.put("orders:cleanup:v3:cursor", String(start + batch.length), { expirationTtl: TEMPORARY_DATA_RETENTION_SECONDS });
+    await env.PHONE_BOOK.put("orders:retention:v4:cursor", String(start + batch.length), { expirationTtl: TEMPORARY_DATA_RETENTION_SECONDS });
   }
-  return { scanned: batch.length, deleted, complete };
+  return { scanned: batch.length, migrated, complete };
 }
 
 function orderKeyboard(orderId, orderUrl) {
@@ -869,9 +849,13 @@ export default {
       try { body = await request.json(); } catch { return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin); }
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
-      const ids = await env.PHONE_BOOK.get("orders:index", "json");
+      let ids = await env.PHONE_BOOK.get("customer:orders:" + String(user.id), "json");
+      if (!Array.isArray(ids)) {
+        const legacyIds = await env.PHONE_BOOK.get("orders:index", "json");
+        ids = (Array.isArray(legacyIds) ? legacyIds : []).filter(Boolean);
+      }
       const orders = [];
-      for (const id of (Array.isArray(ids) ? ids : []).slice(-1000).reverse()) {
+      for (const id of ids.slice(-1000).reverse()) {
         const order = await env.PHONE_BOOK.get("order:" + String(id), "json");
         if (!order || String(order.telegramId || "") !== String(user.id)) continue;
         orders.push({
@@ -1004,7 +988,6 @@ export default {
     const ownerTarget = messageTargets.find(target => target.chatId === String(env.ADMIN_CHAT_ID)) || messageTargets[0];
     const orderRecord = {
       orderId, status: "pending", createdAt: new Date().toISOString(),
-      retentionMs: isAdminTestOrder ? 60 * 60 * 1000 : ORDER_RETENTION_MS,
       telegramId: String(user.id), statusHistory: [],
       chatId: ownerTarget.chatId, messageId: ownerTarget.messageId, messageTargets,
       adminChatIds, message, orderUrl, customer, phone, address, comment, mode, items, total,
@@ -1015,6 +998,11 @@ export default {
     const nextOrderIndex = Array.isArray(orderIndex) ? orderIndex : [];
     if (!nextOrderIndex.includes(orderId)) nextOrderIndex.push(orderId);
     await env.PHONE_BOOK.put("orders:index", JSON.stringify(nextOrderIndex.slice(-5000)));
+    const customerIndexKey = "customer:orders:" + String(user.id);
+    const customerIndex = await env.PHONE_BOOK.get(customerIndexKey, "json");
+    const nextCustomerIndex = Array.isArray(customerIndex) ? customerIndex : [];
+    if (!nextCustomerIndex.includes(orderId)) nextCustomerIndex.push(orderId);
+    await env.PHONE_BOOK.put(customerIndexKey, JSON.stringify(nextCustomerIndex.slice(-CUSTOMER_ORDER_INDEX_LIMIT)));
     return json({ ok: true, orderId, total, ephemeral: false }, 200, allowedOrigin);
   },
 
