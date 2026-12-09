@@ -224,7 +224,7 @@ async function saveOrder(env, order) {
       // Do not acknowledge the order unless this fallback write succeeds.
       try {
         if (!env.PHONE_BOOK) throw new Error("KV fallback is not configured");
-        await env.PHONE_BOOK.put("order:" + orderId, serialized, kvOptions);
+        await env.PHONE_BOOK.put("order-fallback:" + orderId, serialized, kvOptions);
         console.warn("BROASTED order saved via KV fallback after D1 failure:", String(d1Error?.name || "D1Error"));
         return true;
       } catch (kvError) {
@@ -240,22 +240,29 @@ async function saveOrder(env, order) {
 }
 
 async function getOrder(env, orderId) {
+  let d1Readable = false;
   if (env.HISTORY_DB) {
     try {
       const row = await env.HISTORY_DB.prepare(
         "SELECT order_json FROM orders WHERE order_id = ?"
       ).bind(String(orderId)).first();
+      d1Readable = true;
       if (row?.order_json) {
         try { return JSON.parse(row.order_json); } catch { return null; }
       }
-      // A missing D1 row may be an order written to KV during a previous D1 outage.
     } catch (d1Error) {
       console.warn("BROASTED order read falling back from D1:", String(d1Error?.name || "D1Error"));
     }
   }
   if (!env.PHONE_BOOK) return null;
   try {
-    return await env.PHONE_BOOK.get("order:" + String(orderId), "json");
+    const fallbackOrder = await env.PHONE_BOOK.get("order-fallback:" + String(orderId), "json");
+    if (fallbackOrder && d1Readable && env.HISTORY_DB) {
+      // D1 is responsive again: replay this fallback record into the primary store.
+      await saveOrder(env, fallbackOrder);
+      await env.PHONE_BOOK.delete("order-fallback:" + String(orderId)).catch(() => {});
+    }
+    return fallbackOrder;
   } catch (kvError) {
     console.error("BROASTED order read failed in KV:", String(kvError?.name || "KVError"));
     throw new Error("Не удалось прочитать заказ из доступных хранилищ.");
@@ -918,14 +925,27 @@ async function handleAdminApi(request, env, pathname) {
   if (pathname === "/api/admin/orders") {
     let orders = [];
     if (env.HISTORY_DB) {
-      const result = await env.HISTORY_DB.prepare(
-        "SELECT order_json FROM orders ORDER BY created_at DESC LIMIT 1000"
-      ).all();
-      orders = (result.results || []).map(row => {
-        try { return JSON.parse(row.order_json); } catch { return null; }
-      }).filter(Boolean);
+      try {
+        const result = await env.HISTORY_DB.prepare(
+          "SELECT order_json FROM orders ORDER BY created_at DESC LIMIT 1000"
+        ).all();
+        orders = (result.results || []).map(row => {
+          try { return JSON.parse(row.order_json); } catch { return null; }
+        }).filter(Boolean);
+      } catch (d1Error) {
+        console.warn("BROASTED admin order list falling back from D1:", String(d1Error?.name || "D1Error"));
+      }
+      try {
+        const listed = await env.PHONE_BOOK.list({ prefix: "order-fallback:", limit: 1000 });
+        const known = new Set(orders.map(order => String(order.orderId)));
+        for (const entry of listed.keys || []) {
+          const order = await env.PHONE_BOOK.get(entry.name, "json");
+          if (order && !known.has(String(order.orderId))) orders.push(order);
+        }
+      } catch (kvError) {
+        console.warn("BROASTED fallback order list unavailable:", String(kvError?.name || "KVError"));
+      }
     }
-    // KV fallback is used only when D1 is not bound. An empty D1 result is authoritative.
     if (!env.HISTORY_DB) {
       let orderIds = await env.PHONE_BOOK.get("orders:index", "json");
       if (!Array.isArray(orderIds)) orderIds = [];
@@ -1519,28 +1539,48 @@ export default {
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const orders = [];
       if (env.HISTORY_DB) {
-        const result = await env.HISTORY_DB.prepare(
-          "SELECT order_json FROM orders WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 1000"
-        ).bind(String(user.id)).all();
-        for (const row of result.results || []) {
-          try {
-            const order = JSON.parse(row.order_json);
+        try {
+          const result = await env.HISTORY_DB.prepare(
+            "SELECT order_json FROM orders WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 1000"
+          ).bind(String(user.id)).all();
+          for (const row of result.results || []) {
+            try {
+              const order = JSON.parse(row.order_json);
+              orders.push({
+                orderId: order.orderId,
+                status: order.status || "pending",
+                statusUpdatedAt: order.statusUpdatedAt || order.createdAt,
+                statusHistory: Array.isArray(order.statusHistory) ? order.statusHistory : [],
+                createdAt: order.createdAt,
+                mode: order.mode,
+                pickupTime: order.pickupTime || "ASAP",
+                items: order.items,
+                total: order.total,
+                comment: order.comment
+              });
+            } catch {}
+          }
+        } catch (d1Error) {
+          console.warn("BROASTED customer order list falling back from D1:", String(d1Error?.name || "D1Error"));
+        }
+        try {
+          const listed = await env.PHONE_BOOK.list({ prefix: "order-fallback:", limit: 1000 });
+          const known = new Set(orders.map(order => String(order.orderId)));
+          for (const entry of listed.keys || []) {
+            const order = await env.PHONE_BOOK.get(entry.name, "json");
+            if (!order || String(order.telegramId) !== String(user.id) || known.has(String(order.orderId))) continue;
             orders.push({
-              orderId: order.orderId,
-              status: order.status || "pending",
+              orderId: order.orderId, status: order.status || "pending",
               statusUpdatedAt: order.statusUpdatedAt || order.createdAt,
               statusHistory: Array.isArray(order.statusHistory) ? order.statusHistory : [],
-              createdAt: order.createdAt,
-              mode: order.mode,
-              pickupTime: order.pickupTime || "ASAP",
-              items: order.items,
-              total: order.total,
-              comment: order.comment
+              createdAt: order.createdAt, mode: order.mode, pickupTime: order.pickupTime || "ASAP",
+              items: order.items, total: order.total, comment: order.comment
             });
-          } catch {}
+          }
+        } catch (kvError) {
+          console.warn("BROASTED customer fallback order list unavailable:", String(kvError?.name || "KVError"));
         }
       }
-      // D1 is authoritative when available; never resurrect deleted orders from KV.
       if (!env.HISTORY_DB) {
         let ids = await env.PHONE_BOOK.get("customer:orders:" + String(user.id), "json");
         if (!Array.isArray(ids)) {
@@ -1737,10 +1777,23 @@ export default {
     await monitorOrderHistory(env, now).catch(error => console.error('BROASTED history monitor failed', String(error?.message || error).slice(0, 200)));
     let orderIds = [];
     if (env.HISTORY_DB) {
-      const pending = await env.HISTORY_DB.prepare(
-        "SELECT order_id FROM orders WHERE status = 'pending' ORDER BY created_at DESC LIMIT 1000"
-      ).all();
-      orderIds = (pending.results || []).map(row => String(row.order_id));
+      try {
+        const pending = await env.HISTORY_DB.prepare(
+          "SELECT order_id FROM orders WHERE status = 'pending' ORDER BY created_at DESC LIMIT 1000"
+        ).all();
+        orderIds = (pending.results || []).map(row => String(row.order_id));
+      } catch (d1Error) {
+        console.warn("BROASTED reminder index falling back from D1:", String(d1Error?.name || "D1Error"));
+      }
+      try {
+        const listed = await env.PHONE_BOOK.list({ prefix: "order-fallback:", limit: 1000 });
+        for (const entry of listed.keys || []) {
+          const id = entry.name.slice("order-fallback:".length);
+          if (!orderIds.includes(id)) orderIds.push(id);
+        }
+      } catch (kvError) {
+        console.warn("BROASTED fallback reminder index unavailable:", String(kvError?.name || "KVError"));
+      }
     } else {
       orderIds = await env.PHONE_BOOK.get("orders:index", "json");
     }
