@@ -169,20 +169,17 @@ placeOrderButton.addEventListener("click",async()=>{
    try{localStorage.removeItem(PROFILE_KEY);}catch{}
    document.getElementById("registrationName").value=customer.value.trim();
    showRegistrationIfNeeded();
-   setPhoneVerificationStatus("⏳ Подтверждение номера истекло. Сейчас отправим запрос в Telegram — откройте чат с @BroastedZakaz_bot и нажмите «Поделиться моим номером».");
-   startPhoneStatusWatch();
+   setPhoneVerificationStatus("⏳ Подтверждение номера истекло. Подтверди его прямо здесь через Telegram.");
    try{
-    const initData=window.Telegram?.WebApp?.initData;
-    const promptResponse=await fetch(REGISTRATION_API+"/api/request-phone",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})});
-    const promptResult=await promptResponse.json().catch(()=>({}));
-    if(promptResponse.ok&&promptResult.ok&&promptResult.verified){
-     await refreshVerifiedPhoneFromTelegram();
-    }else if(!promptResponse.ok){
-     setPhoneVerificationStatus(promptResult.error||"Не удалось отправить запрос боту. Откройте чат с @BroastedZakaz_bot и нажмите «Старт».",true);
+    const verifiedPhone=await requestVerifiedPhone();
+    if(verifiedPhone){
+     registrationPhoneInput.value=verifiedPhone;
+     registrationVerifyPhone.classList.add("hidden");
+     setPhoneVerificationStatus("✅ Номер подтверждён. Вернись к оформлению и отправь заказ ещё раз.");
     }
    }catch(promptError){
-    console.warn("BROASTED phone re-verification prompt failed:",promptError);
-    setPhoneVerificationStatus("Откройте чат с @BroastedZakaz_bot и нажмите «Старт», затем подтвердите номер.",true);
+    console.warn("BROASTED phone re-verification failed:",promptError);
+    setPhoneVerificationStatus(promptError.message||"Не удалось подтвердить номер прямо в приложении.",true);
    }
   }else{
    alert("Заказ не отправлен. "+(message||"Проверь подключение и попробуй ещё раз."));
