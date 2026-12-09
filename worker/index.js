@@ -1042,6 +1042,55 @@ export default {
       return json({ ok: true, verified, phone: verified ? phone : null }, 200, allowedOrigin);
     }
 
+    if (url.pathname === "/api/customer/delete-profile" && request.method === "POST") {
+      if (!env.BOT_TOKEN || !env.PHONE_BOOK) return json({ ok: false, error: "Сервис профилей не настроен" }, 503, allowedOrigin);
+      let body;
+      try { body = await request.json(); } catch { return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin); }
+      const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
+      if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
+      const userId = String(user.id);
+      const orderIds = new Set();
+      const customerIndex = await env.PHONE_BOOK.get("customer:orders:" + userId, "json");
+      if (Array.isArray(customerIndex)) for (const id of customerIndex) orderIds.add(String(id));
+      const globalIndex = await env.PHONE_BOOK.get("orders:index", "json");
+      if (env.HISTORY_DB) {
+        const rows = await env.HISTORY_DB.prepare("SELECT order_id FROM orders WHERE telegram_id = ?").bind(userId).all();
+        for (const row of rows.results || []) orderIds.add(String(row.order_id));
+      }
+      const matchingKeys = [];
+      for (const prefix of ["order:", "orders:archive:"]) {
+        let cursor;
+        do {
+          const page = await env.PHONE_BOOK.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
+          for (const entry of page.keys || []) {
+            const order = await env.PHONE_BOOK.get(entry.name, "json");
+            if (String(order?.telegramId || "") === userId) {
+              matchingKeys.push(entry.name);
+              const id = String(order.orderId || entry.name.slice(prefix.length));
+              if (id) orderIds.add(id);
+            }
+          }
+          cursor = page.list_complete ? undefined : page.cursor;
+        } while (cursor);
+      }
+      if (env.HISTORY_DB) {
+        await env.HISTORY_DB.prepare("DELETE FROM orders WHERE telegram_id = ?").bind(userId).run();
+      }
+      for (const key of matchingKeys) await env.PHONE_BOOK.delete(key);
+      for (const id of orderIds) {
+        await env.PHONE_BOOK.delete("order:" + id);
+        await env.PHONE_BOOK.delete("orders:archive:" + id);
+        await env.PHONE_BOOK.delete("accepted:" + id);
+      }
+      if (Array.isArray(globalIndex)) {
+        await env.PHONE_BOOK.put("orders:index", JSON.stringify(globalIndex.filter(id => !orderIds.has(String(id)))));
+      }
+      await env.PHONE_BOOK.delete("customer:orders:" + userId);
+      await env.PHONE_BOOK.delete("customer:profile:" + userId);
+      await env.PHONE_BOOK.delete("telegram:" + userId);
+      return json({ ok: true, deletedOrders: orderIds.size }, 200, allowedOrigin);
+    }
+
     if (url.pathname === "/api/customer/profile" && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.PHONE_BOOK) return json({ ok: false, error: "Сервис профилей не настроен" }, 503, allowedOrigin);
       let body;
