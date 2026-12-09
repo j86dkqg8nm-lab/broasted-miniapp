@@ -1033,12 +1033,22 @@ export default {
         return json({ ok: false, error: "Webhook secrets are not configured" }, 503, allowedOrigin);
       }
       try {
+        const expectedUrl = "https://broasted-orders-api.j86dkqg8nm.workers.dev/api/telegram-webhook";
         const configured = await telegramCall(env, "setWebhook", {
-          url: "https://broasted-orders-api.j86dkqg8nm.workers.dev/api/telegram-webhook",
+          url: expectedUrl,
           secret_token: env.WEBHOOK_SECRET,
           allowed_updates: ["message", "callback_query"]
         });
-        return json({ ok: true, webhookConfigured: Boolean(configured) }, 200, allowedOrigin);
+        const info = await telegramCall(env, "getWebhookInfo", {});
+        return json({
+          ok: true,
+          webhookConfigured: Boolean(configured),
+          webhookUrlMatches: info.url === expectedUrl,
+          pendingUpdateCount: Number(info.pending_update_count || 0),
+          lastErrorDate: info.last_error_date || null,
+          lastErrorMessage: info.last_error_message || null,
+          allowedUpdates: info.allowed_updates || []
+        }, 200, allowedOrigin);
       } catch (error) {
         const detail = String(error?.message || "Unknown Telegram API error").slice(0, 240);
         return json({ ok: false, error: "Telegram could not register the webhook", detail }, 502, allowedOrigin);
