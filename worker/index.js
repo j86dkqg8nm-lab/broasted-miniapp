@@ -716,12 +716,12 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
       messageId: sourceMessageTarget.messageId
     });
   }
-  if (nextStatus === "accepted") {
-    // The marker is only a short-lived race guard; D1 order status remains authoritative.
+  if (nextStatus === "accepted" && !env.HISTORY_DB) {
+    // KV marker is only needed by the legacy KV-only fallback.
     try {
       await env.PHONE_BOOK.put("accepted:" + orderId, JSON.stringify({ acceptedAt: now }), { expirationTtl: 24 * 60 * 60 });
     } catch (error) {
-      console.warn("BROASTED accepted marker skipped:", String(error?.message || error).slice(0, 180));
+      console.warn("BROASTED accepted marker skipped:", String(error?.name || "Error"));
     }
   }
   await saveOrder(env, order);
@@ -1668,24 +1668,27 @@ export default {
       expiresAt: isAdminTestOrder ? new Date(Date.now() + 60 * 60 * 1000).toISOString() : null
     };
     await saveOrder(env, orderRecord);
-    try {
-      const orderIndex = await env.PHONE_BOOK.get("orders:index", "json");
-      const nextOrderIndex = Array.isArray(orderIndex) ? orderIndex : [];
-      if (!nextOrderIndex.includes(orderId)) nextOrderIndex.push(orderId);
-      await env.PHONE_BOOK.put("orders:index", JSON.stringify(nextOrderIndex.slice(-5000)));
-      const customerIndexKey = "customer:orders:" + String(user.id);
-      let customerIndex = await env.PHONE_BOOK.get(customerIndexKey, "json");
-      if (!Array.isArray(customerIndex)) {
-        customerIndex = [];
-        for (const legacyId of nextOrderIndex) {
-          const legacyOrder = await env.PHONE_BOOK.get("order:" + String(legacyId), "json");
-          if (legacyOrder && String(legacyOrder.telegramId || "") === String(user.id)) customerIndex.push(String(legacyId));
+    if (!env.HISTORY_DB) {
+      try {
+        const orderIndex = await env.PHONE_BOOK.get("orders:index", "json");
+        const nextOrderIndex = Array.isArray(orderIndex) ? orderIndex : [];
+        if (!nextOrderIndex.includes(orderId)) nextOrderIndex.push(orderId);
+        await env.PHONE_BOOK.put("orders:index", JSON.stringify(nextOrderIndex.slice(-5000)));
+        const customerIndexKey = "customer:orders:" + String(user.id);
+        let customerIndex = await env.PHONE_BOOK.get(customerIndexKey, "json");
+        if (!Array.isArray(customerIndex)) {
+          customerIndex = [];
+          for (const legacyId of nextOrderIndex) {
+            const legacyOrder = await env.PHONE_BOOK.get("order:" + String(legacyId), "json");
+            if (legacyOrder && String(legacyOrder.telegramId || "") === String(user.id)) customerIndex.push(String(legacyId));
+          }
         }
+        if (!customerIndex.includes(orderId)) customerIndex.push(orderId);
+        await env.PHONE_BOOK.put(customerIndexKey, JSON.stringify(customerIndex.slice(-CUSTOMER_ORDER_INDEX_LIMIT)));
+      } catch (error) {
+        console.warn("BROASTED order KV indexes skipped:", String(error?.message || error).slice(0, 180));
       }
-      if (!customerIndex.includes(orderId)) customerIndex.push(orderId);
-      await env.PHONE_BOOK.put(customerIndexKey, JSON.stringify(customerIndex.slice(-CUSTOMER_ORDER_INDEX_LIMIT)));
-    } catch (error) {
-      console.warn("BROASTED order KV indexes skipped:", String(error?.message || error).slice(0, 180));
+      return json({ ok: true, orderId, total, ephemeral: false }, 200, allowedOrigin);
     }
     return json({ ok: true, orderId, total, ephemeral: false }, 200, allowedOrigin);
   },
@@ -1702,7 +1705,15 @@ export default {
     await cleanupExpiredOrderPii(env, now).catch(() => {});
     await cleanupUnusedArchiveCopies(env);
     await monitorOrderHistory(env, now).catch(error => console.error('BROASTED history monitor failed', String(error?.message || error).slice(0, 200)));
-    let orderIds = await env.PHONE_BOOK.get("orders:index", "json");
+    let orderIds = [];
+    if (env.HISTORY_DB) {
+      const pending = await env.HISTORY_DB.prepare(
+        "SELECT order_id FROM orders WHERE status = 'pending' ORDER BY created_at DESC LIMIT 1000"
+      ).all();
+      orderIds = (pending.results || []).map(row => String(row.order_id));
+    } else {
+      orderIds = await env.PHONE_BOOK.get("orders:index", "json");
+    }
     if (!Array.isArray(orderIds) || !orderIds.length) return;
     for (const orderIdFromIndex of orderIds.slice(-1000)) {
       const entry = { name: "order:" + String(orderIdFromIndex) };
@@ -1711,7 +1722,7 @@ export default {
       await notifyCustomerStatus(env, order);
       if (order.status !== "pending" || now - Number(order.lastReminderAt || 0) < 30000) continue;
       const orderId = order.orderId || entry.name.slice("order:".length);
-      if (await env.PHONE_BOOK.get("accepted:" + orderId)) continue;
+      if (!env.HISTORY_DB && await env.PHONE_BOOK.get("accepted:" + orderId)) continue;
       const reminder = `🔔 <b>ЗАКАЗ ВСЁ ЕЩЁ НЕ ПРИНЯТ</b>
 Заказ: <b>${escapeHtml(orderId)}</b>
 Сумма: <b>${Number(order.total || 0).toLocaleString("ru-RU")} ₽</b>
@@ -1721,7 +1732,7 @@ export default {
       let deliveryError = "";
       for (const chatId of recipients) {
         try {
-          if (await env.PHONE_BOOK.get("accepted:" + orderId)) break;
+          if (!env.HISTORY_DB && await env.PHONE_BOOK.get("accepted:" + orderId)) break;
           const current = await getOrder(env, orderId);
           if (!current || current.status !== "pending") break;
           await telegramCall(env, "sendMessage", {
@@ -1739,7 +1750,7 @@ export default {
       }
       // Persist both successful sends and failures so a silent Telegram/API error is diagnosable.
       const current = await getOrder(env, orderId);
-      if (current && current.status === "pending" && !(await env.PHONE_BOOK.get("accepted:" + orderId))) {
+      if (current && current.status === "pending" && (env.HISTORY_DB || !(await env.PHONE_BOOK.get("accepted:" + orderId)))) {
         current.lastReminderAttemptAt = now;
         if (delivered) {
           current.lastReminderAt = now;
