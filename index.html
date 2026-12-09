@@ -132,15 +132,18 @@ async function restoreCustomerProfileFromServer(){
   });
   const result=await response.json().catch(()=>({}));
   if(!response.ok||!result.ok||!result.profile)return;
-  const profile={name:String(result.profile.name||""),phone:String(result.profile.phone||""),phoneVerified:Boolean(result.verified)};
-  if(profile.name.length<2||!profile.phone)return;
-  if(profile.phoneVerified){
+  const profile={name:String(result.profile.name||""),phone:String(result.profile.phone||result.phone||""),phoneVerified:Boolean(result.verified)};
+  if(!profile.phone)return;
+  if(profile.name.length>=2&&profile.phoneVerified){
    localStorage.setItem(PROFILE_KEY,JSON.stringify(profile));
    showRegistrationIfNeeded();
   }else{
    localStorage.removeItem(PROFILE_KEY);
    document.getElementById("registrationName").value=profile.name;
    registrationPhoneInput.value=profile.phone;
+   registrationPhoneWrap.classList.add("hidden");
+   registrationPhoneInput.required=false;
+   setPhoneVerificationStatus("✅ Номер уже подтверждён через Telegram. Осталось указать только имя.");
    showRegistrationIfNeeded();
   }
  }catch(error){console.warn("BROASTED profile restore failed:",error);}
@@ -349,21 +352,18 @@ registrationForm.addEventListener("submit",async event=>{
  registrationSubmit.disabled=true;
  registrationSubmit.textContent="Ожидаем подтверждение…";
  try{
-  setPhoneVerificationStatus("Отправляем запрос боту…");
-  const verifiedPhone=await requestVerifiedPhone();
-  if(verifiedPhone)registrationPhoneInput.value=verifiedPhone;
-  const phone=String(verifiedPhone||registrationPhoneInput.value||"").trim();
-  const digits=phone.replace(/\D/g,"");
-  if(digits.length<10||digits.length>15){
-   registrationPhoneWrap.classList.remove("hidden");
-   registrationPhoneInput.required=true;
-   setPhoneVerificationStatus("✅ Telegram уже подтвердил ваш аккаунт. Введите номер телефона для связи по заказу.");
-   throw new Error("Укажите номер телефона с кодом страны.");
-  }
+  setPhoneVerificationStatus("Проверяем подтверждение Telegram…");
   const initData=window.Telegram?.WebApp?.initData;
+  const statusResponse=await fetch(REGISTRATION_API+"/api/phone-status",{
+   method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})
+  });
+  const statusResult=await statusResponse.json().catch(()=>({}));
+  if(!statusResponse.ok||!statusResult.ok)throw new Error(statusResult.error||"Не удалось проверить номер.");
+  if(!statusResult.verified||!statusResult.phone)throw new Error("Сначала подтверди номер в Telegram через кнопку «Поделиться моим номером».");
+  const phone=String(statusResult.phone).trim();
   const profileResponse=await fetch(REGISTRATION_API+"/api/customer/profile",{
    method:"POST",headers:{"Content-Type":"application/json"},
-   body:JSON.stringify({initData,name,phone})
+   body:JSON.stringify({initData,name})
   });
   const profileResult=await profileResponse.json().catch(()=>({}));
   if(!profileResponse.ok||!profileResult.ok)throw new Error(profileResult.error||"Не удалось сохранить профиль на сервере.");
@@ -386,7 +386,7 @@ registrationForm.addEventListener("submit",async event=>{
 function updateRegistrationPhoneMode(){
  registrationPhoneWrap.classList.add("hidden");
  registrationPhoneInput.required=false;
- phoneVerificationStatus.textContent="Сначала подтвердите аккаунт через Telegram. Сам номер для связи можно будет ввести вручную.";
+ phoneVerificationStatus.textContent="Номер телефона подтверждается через Telegram и подставляется автоматически.";
 }
 updateRegistrationPhoneMode();
 showRegistrationIfNeeded();
