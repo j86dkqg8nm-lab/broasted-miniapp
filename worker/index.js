@@ -794,8 +794,12 @@ function normalizeAdminPhone(value) { return String(value || "").replace(/\D/g, 
 async function notifyAdminAccess(env, telegramId, digits) {
   if (!telegramId || !digits) return false;
   const markerKey = "admin-notified:" + digits;
-  const previous = await env.PHONE_BOOK.get(markerKey, "json");
-  if (previous?.telegramId === String(telegramId)) return true;
+  try {
+    const previous = await env.PHONE_BOOK.get(markerKey, "json");
+    if (previous?.telegramId === String(telegramId)) return true;
+  } catch (error) {
+    console.warn("BROASTED admin notification marker read skipped:", String(error?.name || "Error"));
+  }
   const miniAppUrl = String(env.MINI_APP_URL || "https://j86dkqg8nm-lab.github.io/broasted-miniapp/").trim();
   try {
     await telegramCall(env, "sendMessage", {
@@ -805,15 +809,39 @@ async function notifyAdminAccess(env, telegramId, digits) {
         inline_keyboard: [[{ text: "Открыть панель BROASTED", web_app: { url: miniAppUrl } }]]
       }
     });
-    await env.PHONE_BOOK.put(markerKey, JSON.stringify({
-      telegramId: String(telegramId),
-      notifiedAt: new Date().toISOString()
-    }));
+    try {
+      await env.PHONE_BOOK.put(markerKey, JSON.stringify({
+        telegramId: String(telegramId),
+        notifiedAt: new Date().toISOString()
+      }));
+    } catch (error) {
+      console.warn("BROASTED admin notification marker write skipped:", String(error?.name || "Error"));
+    }
     return true;
   } catch (error) {
     console.warn("BROASTED admin access notification failed:", String(error?.name || "Error"));
     return false;
   }
+}
+
+async function ensureAdminContactsSchema(env) {
+  if (!env.HISTORY_DB) return false;
+  await env.HISTORY_DB.prepare(
+    "CREATE TABLE IF NOT EXISTS admin_contacts (phone_digits TEXT PRIMARY KEY, phone_display TEXT NOT NULL, added_at TEXT NOT NULL)"
+  ).run();
+  return true;
+}
+
+async function getAdminContact(env, digits) {
+  if (!digits) return null;
+  if (env.HISTORY_DB) {
+    await ensureAdminContactsSchema(env);
+    const row = await env.HISTORY_DB.prepare(
+      "SELECT phone_display AS phone, added_at AS addedAt FROM admin_contacts WHERE phone_digits = ?"
+    ).bind(digits).first();
+    if (row) return row;
+  }
+  try { return await env.PHONE_BOOK.get("admin-phone:" + digits, "json"); } catch { return null; }
 }
 
 async function getAdminAccess(user, env) {
@@ -822,7 +850,7 @@ async function getAdminAccess(user, env) {
   const verified = await getVerifiedPhoneRecord(env, user.id);
   const digits = normalizeAdminPhone(verified?.phone);
   if (!digits) return { allowed: false, owner: false, phone: null };
-  const record = await env.PHONE_BOOK.get("admin-phone:" + digits, "json");
+  const record = await getAdminContact(env, digits);
   return { allowed: Boolean(record), owner: false, phone: verified.phone || null };
 }
 
@@ -965,34 +993,78 @@ async function handleAdminApi(request, env, pathname) {
   }
   if (pathname === "/api/admin/contacts") {
     if (!access.owner) return { status: 403, data: { ok: false, error: "Управлять доступом может только владелец." } };
+    const hasD1 = await ensureAdminContactsSchema(env);
     if (body.action === "add") {
       const digits = normalizeAdminPhone(body.phone);
       if (digits.length < 10 || digits.length > 15) return { status: 400, data: { ok: false, error: "Введите корректный номер телефона с кодом страны." } };
-      await env.PHONE_BOOK.put("admin-phone:" + digits, JSON.stringify({ phone: String(body.phone).trim(), addedAt: new Date().toISOString() }));
+      const addedAt = new Date().toISOString();
+      const displayPhone = String(body.phone).trim();
+      if (hasD1) {
+        await env.HISTORY_DB.prepare(
+          "INSERT INTO admin_contacts (phone_digits, phone_display, added_at) VALUES (?, ?, ?) ON CONFLICT(phone_digits) DO UPDATE SET phone_display = excluded.phone_display"
+        ).bind(digits, displayPhone, addedAt).run();
+      } else {
+        await env.PHONE_BOOK.put("admin-phone:" + digits, JSON.stringify({ phone: displayPhone, addedAt }));
+      }
       let notified = false;
-      let matchedTelegramId = null;
-      const telegramUsers = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 1000 });
-      for (const entry of telegramUsers.keys || []) {
-        const telegramId = entry.name.slice("telegram:".length);
-        const verified = await env.PHONE_BOOK.get(entry.name, "json");
-        if (verified?.verified === true && normalizeAdminPhone(verified.phone) === digits) {
-          matchedTelegramId = telegramId;
-          notified = await notifyAdminAccess(env, telegramId, digits);
-          break;
+      try {
+        if (hasD1) {
+          const userRow = await env.HISTORY_DB.prepare(
+            "SELECT telegram_id FROM customer_profiles WHERE phone = ? AND phone_verified = 1 AND deleted_at IS NULL AND (phone_expires_at IS NULL OR phone_expires_at > ?) LIMIT 1"
+          ).bind(displayPhone, new Date().toISOString()).first();
+          if (userRow?.telegram_id) notified = await notifyAdminAccess(env, String(userRow.telegram_id), digits);
+        } else {
+          const telegramUsers = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 1000 });
+          for (const entry of telegramUsers.keys || []) {
+            const telegramId = entry.name.slice("telegram:".length);
+            const verified = await env.PHONE_BOOK.get(entry.name, "json");
+            if (verified?.verified === true && normalizeAdminPhone(verified.phone) === digits) {
+              notified = await notifyAdminAccess(env, telegramId, digits);
+              break;
+            }
+          }
         }
+      } catch (error) {
+        console.warn("BROASTED admin notification lookup failed:", String(error?.name || "Error"));
       }
       body._adminNotification = { sent: notified, pending: !notified };
     } else if (body.action === "remove") {
       const digits = normalizeAdminPhone(body.phone);
       if (!digits) return { status: 400, data: { ok: false, error: "Некорректный номер телефона." } };
-      await env.PHONE_BOOK.delete("admin-phone:" + digits);
-      await env.PHONE_BOOK.delete("admin-notified:" + digits);
+      if (hasD1) await env.HISTORY_DB.prepare("DELETE FROM admin_contacts WHERE phone_digits = ?").bind(digits).run();
+      else await env.PHONE_BOOK.delete("admin-phone:" + digits);
+      try { await env.PHONE_BOOK.delete("admin-notified:" + digits); } catch {}
     }
-    const listed = await env.PHONE_BOOK.list({ prefix: "admin-phone:", limit: 500 });
-    const contacts = [];
-    for (const entry of listed.keys || []) {
-      const item = await env.PHONE_BOOK.get(entry.name, "json");
-      contacts.push({ phone: item?.phone || entry.name.slice("admin-phone:".length), addedAt: item?.addedAt || null });
+    let contacts = [];
+    if (hasD1) {
+      const result = await env.HISTORY_DB.prepare(
+        "SELECT phone_display AS phone, added_at AS addedAt FROM admin_contacts ORDER BY added_at DESC LIMIT 500"
+      ).all();
+      contacts = result.results || [];
+      // Import any surviving legacy KV entries once into D1; a failed KV read does not block admin management.
+      try {
+        const legacy = await env.PHONE_BOOK.list({ prefix: "admin-phone:", limit: 500 });
+        for (const entry of legacy.keys || []) {
+          const digits = normalizeAdminPhone(entry.name.slice("admin-phone:".length));
+          if (!digits || contacts.some(item => normalizeAdminPhone(item.phone) === digits)) continue;
+          const item = await env.PHONE_BOOK.get(entry.name, "json");
+          await env.HISTORY_DB.prepare(
+            "INSERT OR IGNORE INTO admin_contacts (phone_digits, phone_display, added_at) VALUES (?, ?, ?)"
+          ).bind(digits, String(item?.phone || digits), String(item?.addedAt || new Date().toISOString())).run();
+        }
+        const refreshed = await env.HISTORY_DB.prepare(
+          "SELECT phone_display AS phone, added_at AS addedAt FROM admin_contacts ORDER BY added_at DESC LIMIT 500"
+        ).all();
+        contacts = refreshed.results || [];
+      } catch (error) {
+        console.warn("BROASTED legacy admin contacts migration skipped:", String(error?.name || "Error"));
+      }
+    } else {
+      const listed = await env.PHONE_BOOK.list({ prefix: "admin-phone:", limit: 500 });
+      for (const entry of listed.keys || []) {
+        const item = await env.PHONE_BOOK.get(entry.name, "json");
+        contacts.push({ phone: item?.phone || entry.name.slice("admin-phone:".length), addedAt: item?.addedAt || null });
+      }
     }
     return { status: 200, data: { ok: true, contacts, ...(body._adminNotification ? { notificationSent: body._adminNotification.sent, notificationPending: body._adminNotification.pending } : {}) } };
   }
