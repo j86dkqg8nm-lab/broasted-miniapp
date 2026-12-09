@@ -59,6 +59,33 @@ header .work-status{margin-top:8px}
 .hero-location{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:43px;padding:10px 14px;border:1px solid #70404a;border-radius:11px;background:#171313;color:#f5e9eb;text-decoration:none;font-size:12px;font-weight:800;transition:background .18s,border-color .18s}
 .hero-location:active{background:#302025;border-color:var(--accent)}
 .location-pin{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:#e21b3526;color:#ff6675;font-size:18px;line-height:1}
+
+/* BROASTED menu card refresh */
+.grid{gap:14px}
+.item{border:1px solid #343434;border-radius:18px;background:linear-gradient(180deg,#202020 0%,#171717 100%);box-shadow:0 5px 16px #0005;transition:transform .18s ease,border-color .18s ease,box-shadow .18s ease}
+.item:active{transform:scale(.985)}
+.food{height:178px;background:radial-gradient(ellipse at 50% 35%,#3a2024 0%,#211719 48%,#151515 100%);border-bottom:1px solid #343434}
+.food img{display:block;width:100%;height:100%;object-fit:cover;transition:transform .35s ease}
+.item:active .food img{transform:scale(1.025)}
+.food:after{content:"";position:absolute;inset:45% 0 0;background:linear-gradient(180deg,transparent,#09090935);pointer-events:none}
+.image-placeholder{min-height:100%;border:0;border-radius:0;background:radial-gradient(ellipse at center,#44252a 0%,#292020 42%,#171717 100%)}
+.info{padding:13px;gap:0}
+.name{font-size:15px;letter-spacing:.05px;min-height:2.45em}
+.desc{font-size:12px;line-height:1.4;color:#b8b2b2;min-height:34px;margin:7px 0 9px}
+.card-meta{font-size:11px;color:#929292;min-height:2.5em}
+.buy{padding-top:10px;border-top:1px solid #303030;row-gap:9px}
+.buy .price{font-size:17px;letter-spacing:.1px;color:#fff;align-self:center}
+.buy .favorite-btn{background:#242020;border-color:#514044}
+.buy .add,.qty-stepper{height:42px;border-radius:12px}
+.buy .add{font-size:13px;letter-spacing:.1px;box-shadow:0 3px 10px #e21b3528}
+.buy .add:disabled,.qty-stepper button:disabled{opacity:.48}
+.qty-stepper{background:linear-gradient(135deg,#f02b45,#c9152e);box-shadow:0 3px 10px #e21b3528}
+.chips{gap:9px;padding:10px 0 18px;scrollbar-width:none}
+.chip{background:#1b1b1b;border-color:#383838;padding:10px 15px;font-size:13px;font-weight:700}
+.chip.active{background:#e21b35;border-color:#e21b35;color:#fff;box-shadow:0 3px 12px #e21b3535}
+@media(min-width:600px){.food{height:205px}.grid{gap:16px}}
+@media(max-width:380px){.food{height:150px}.info{padding:11px}.buy .add{font-size:12px}}
+
 </style><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous" defer></script><script src="https://telegram.org/js/telegram-web-app.js" defer></script><script src="./app.js" defer></script>
 </head>
 <body>
