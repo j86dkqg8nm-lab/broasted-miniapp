@@ -516,8 +516,12 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
     });
   }
   if (nextStatus === "accepted") {
-    // The marker is only a short-lived race guard; the order status itself stops reminders.
-    await env.PHONE_BOOK.put("accepted:" + orderId, JSON.stringify({ acceptedAt: now }), { expirationTtl: 24 * 60 * 60 });
+    // The marker is only a short-lived race guard; D1 order status remains authoritative.
+    try {
+      await env.PHONE_BOOK.put("accepted:" + orderId, JSON.stringify({ acceptedAt: now }), { expirationTtl: 24 * 60 * 60 });
+    } catch (error) {
+      console.warn("BROASTED accepted marker skipped:", String(error?.message || error).slice(0, 180));
+    }
   }
   await saveOrder(env, order);
   await notifyCustomerStatus(env, order);
