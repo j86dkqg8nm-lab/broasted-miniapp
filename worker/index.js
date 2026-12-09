@@ -509,7 +509,7 @@ async function getAdminChatIds(env) {
   return [...ids];
 }
 
-function normalizeAdminPhone(value) { return String(value || "").replace(/\\D/g, "").slice(0, 15); }
+function normalizeAdminPhone(value) { return String(value || "").replace(/\D/g, "").slice(0, 15); }
 
 async function notifyAdminAccess(env, telegramId, digits) {
   if (!telegramId || !digits) return false;
@@ -869,7 +869,7 @@ async function runIntegrityAudit(env) {
   const adminScan = await scan("admin-phone:");
   counts.orders = orderScan.keys.length;
   counts.acceptedMarkers = acceptedScan.keys.length;
-  const telegramUserKeys = userScan.keys.filter(entry => /^telegram:\\d+$/.test(entry.name));
+  const telegramUserKeys = userScan.keys.filter(entry => /^telegram:\d+$/.test(entry.name));
   counts.telegramUsers = telegramUserKeys.length;
   counts.adminPhones = adminScan.keys.length;
   if (![orderScan, acceptedScan, userScan, adminScan].every(x => x.complete)) {
