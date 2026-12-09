@@ -106,12 +106,17 @@ async function getCustomerData(env, userId) {
   let profile = null;
   if (env.HISTORY_DB) {
     const row = await env.HISTORY_DB.prepare(
-      "SELECT contact_json, profile_json, deleted_at FROM customer_profiles WHERE telegram_id = ?"
+      "SELECT contact_json, profile_json, deleted_at, phone_expires_at FROM customer_profiles WHERE telegram_id = ?"
     ).bind(id).first();
     // A tombstone prevents old KV copies from resurrecting a deliberately deleted profile.
     if (row?.deleted_at) return { contact: null, profile: null };
-    try { contact = row?.contact_json ? JSON.parse(row.contact_json) : null; } catch {}
     try { profile = row?.profile_json ? JSON.parse(row.profile_json) : null; } catch {}
+    if (row?.phone_expires_at && Date.parse(row.phone_expires_at) <= Date.now()) {
+      // Fail closed at read time even if the scheduled cleanup has not run yet.
+      if (profile) delete profile.phone;
+      return { contact: null, profile };
+    }
+    try { contact = row?.contact_json ? JSON.parse(row.contact_json) : null; } catch {}
     // Legacy KV fallback is only used for users not yet migrated into D1.
     if (!row) {
       try { contact = await env.PHONE_BOOK.get("telegram:" + id, "json"); } catch {}
@@ -128,17 +133,38 @@ async function saveCustomerData(env, userId, contact, profile) {
   const id = String(userId);
   const now = new Date().toISOString();
   if (env.HISTORY_DB) {
+    const phone = String(contact?.phone || (profile?.phoneVerified ? profile.phone : "") || "");
+    const digits = normalizeAdminPhone(phone);
+    let privileged = id === String(env.ADMIN_CHAT_ID || "");
+    if (!privileged && digits) {
+      try { privileged = Boolean(await env.PHONE_BOOK.get("admin-phone:" + digits)); } catch {}
+    }
+    const contactToStore = contact ? { ...contact } : (phone && profile?.phoneVerified ? {
+      telegramId: id, phone, verified: true, verifiedAt: now, permanent: false
+    } : null);
+    const profileToStore = profile ? { ...profile } : null;
+    // Keep the phone in one verified-contact record, not duplicated in the profile JSON.
+    if (profileToStore) delete profileToStore.phone;
+    const verifiedAt = Date.parse(contactToStore?.verifiedAt || now);
+    const phoneExpiresAt = phone && !privileged
+      ? new Date((Number.isFinite(verifiedAt) ? verifiedAt : Date.now()) + 24 * 60 * 60 * 1000).toISOString()
+      : null;
     await env.HISTORY_DB.prepare(
-      "INSERT INTO customer_profiles (telegram_id, phone, name, phone_verified, contact_json, profile_json, created_at, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL) " +
-      "ON CONFLICT(telegram_id) DO UPDATE SET phone=excluded.phone, name=excluded.name, phone_verified=excluded.phone_verified, contact_json=excluded.contact_json, profile_json=excluded.profile_json, updated_at=excluded.updated_at, deleted_at=NULL"
-    ).bind(id, String(contact?.phone || profile?.phone || ""), String(profile?.name || ""),
-      contact?.verified || profile?.phoneVerified ? 1 : 0,
-      contact ? JSON.stringify(contact) : null, profile ? JSON.stringify(profile) : null,
-      String(profile?.createdAt || contact?.verifiedAt || now), now).run();
+      "INSERT INTO customer_profiles (telegram_id, phone, name, phone_verified, contact_json, profile_json, created_at, updated_at, deleted_at, phone_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?) " +
+      "ON CONFLICT(telegram_id) DO UPDATE SET phone=excluded.phone, name=excluded.name, phone_verified=excluded.phone_verified, contact_json=excluded.contact_json, profile_json=excluded.profile_json, updated_at=excluded.updated_at, deleted_at=NULL, phone_expires_at=excluded.phone_expires_at"
+    ).bind(id, phone, String(profile?.name || ""),
+      contactToStore?.verified || profile?.phoneVerified ? 1 : 0,
+      contactToStore ? JSON.stringify(contactToStore) : null,
+      profileToStore ? JSON.stringify(profileToStore) : null,
+      String(profile?.createdAt || contactToStore?.verifiedAt || now), now, phoneExpiresAt).run();
     return true;
   }
-  if (contact) await env.PHONE_BOOK.put("telegram:" + id, JSON.stringify(contact));
-  if (profile) await env.PHONE_BOOK.put("customer:profile:" + id, JSON.stringify(profile));
+  if (contact) await env.PHONE_BOOK.put("telegram:" + id, JSON.stringify(contact), { expirationTtl: 24 * 60 * 60 });
+  if (profile) {
+    const storedProfile = { ...profile };
+    delete storedProfile.phone;
+    await env.PHONE_BOOK.put("customer:profile:" + id, JSON.stringify(storedProfile));
+  }
   return true;
 }
 
@@ -172,15 +198,16 @@ async function saveOrder(env, order) {
   const serialized = JSON.stringify(savedOrder);
   if (env.HISTORY_DB) {
     await env.HISTORY_DB.prepare(
-      "INSERT INTO orders (order_id, telegram_id, created_at, status, total, order_json) VALUES (?, ?, ?, ?, ?, ?) " +
-      "ON CONFLICT(order_id) DO UPDATE SET telegram_id=excluded.telegram_id, created_at=excluded.created_at, status=excluded.status, total=excluded.total, order_json=excluded.order_json"
+      "INSERT INTO orders (order_id, telegram_id, created_at, status, total, order_json, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?) " +
+      "ON CONFLICT(order_id) DO UPDATE SET telegram_id=excluded.telegram_id, created_at=excluded.created_at, status=excluded.status, total=excluded.total, order_json=excluded.order_json, expires_at=excluded.expires_at"
     ).bind(
       String(savedOrder.orderId),
       String(savedOrder.telegramId || ""),
       String(savedOrder.createdAt || new Date().toISOString()),
       String(savedOrder.status || "pending"),
       Number(savedOrder.total) || 0,
-      serialized
+      serialized,
+      savedOrder.expiresAt ? String(savedOrder.expiresAt) : null
     ).run();
   }
   try { await env.PHONE_BOOK.put("order:" + savedOrder.orderId, serialized); }
@@ -314,6 +341,62 @@ async function archiveAndDeleteOrders(env, rows) {
   };
 }
 
+async function migrateCustomerPhoneRetention(env) {
+  if (!env.HISTORY_DB || !env.PHONE_BOOK) return;
+  if (await env.PHONE_BOOK.get("customer:phone-retention:v1:done")) return;
+  const rows = await env.HISTORY_DB.prepare(
+    "SELECT telegram_id, phone, contact_json, created_at FROM customer_profiles " +
+    "WHERE phone <> '' AND phone_expires_at IS NULL AND deleted_at IS NULL LIMIT 200"
+  ).all();
+  for (const row of rows.results || []) {
+    const id = String(row.telegram_id || "");
+    const phone = String(row.phone || "");
+    const digits = normalizeAdminPhone(phone);
+    let privileged = id === String(env.ADMIN_CHAT_ID || "");
+    if (!privileged && digits) {
+      try { privileged = Boolean(await env.PHONE_BOOK.get("admin-phone:" + digits)); } catch {}
+    }
+    let verifiedAt = Date.parse(row.created_at || new Date().toISOString());
+    try {
+      const contact = row.contact_json ? JSON.parse(row.contact_json) : null;
+      const parsed = Date.parse(contact?.verifiedAt || "");
+      if (Number.isFinite(parsed)) verifiedAt = parsed;
+    } catch {}
+    const expiresAt = privileged
+      ? "9999-12-31T23:59:59.999Z"
+      : new Date((Number.isFinite(verifiedAt) ? verifiedAt : Date.now()) + 24 * 60 * 60 * 1000).toISOString();
+    await env.HISTORY_DB.prepare(
+      "UPDATE customer_profiles SET phone_expires_at = ? WHERE telegram_id = ? AND phone_expires_at IS NULL"
+    ).bind(expiresAt, id).run();
+  }
+  const remaining = await env.HISTORY_DB.prepare(
+    "SELECT COUNT(*) AS remaining FROM customer_profiles WHERE phone <> '' AND phone_expires_at IS NULL AND deleted_at IS NULL"
+  ).first();
+  if (Number(remaining?.remaining || 0) === 0) {
+    await env.PHONE_BOOK.put("customer:phone-retention:v1:done", "1");
+  }
+}
+
+async function cleanupExpiredCustomerPhones(env) {
+  if (!env.HISTORY_DB) return;
+  const now = new Date().toISOString();
+  await env.HISTORY_DB.prepare(
+    "UPDATE customer_profiles SET phone = '', phone_verified = 0, contact_json = NULL, " +
+    "profile_json = CASE WHEN profile_json IS NULL THEN NULL ELSE json_remove(profile_json, '$.phone') END, " +
+    "phone_expires_at = NULL, updated_at = ? " +
+    "WHERE phone_expires_at IS NOT NULL AND phone_expires_at <= ? AND deleted_at IS NULL"
+  ).bind(now, now).run();
+}
+
+async function cleanupExpiredTestOrders(env, now) {
+  if (!env.HISTORY_DB || !env.PHONE_BOOK) return;
+  const expired = await env.HISTORY_DB.prepare(
+    "SELECT order_id, telegram_id, created_at, status, order_json FROM orders " +
+    "WHERE expires_at IS NOT NULL AND expires_at <= ? ORDER BY expires_at ASC LIMIT ?"
+  ).bind(new Date(now).toISOString(), ORDER_CLEANUP_BATCH_SIZE).all();
+  if (expired.results?.length) await archiveAndDeleteOrders(env, expired.results);
+}
+
 async function cleanupUnusedArchiveCopies(env) {
   if (!env.PHONE_BOOK) return;
   if (await env.PHONE_BOOK.get("orders:archive-cleanup:done")) return;
@@ -365,7 +448,7 @@ async function monitorOrderHistory(env, now) {
   // Routine retention: archive completed/cancelled orders older than 12 months.
   const expired = await env.HISTORY_DB.prepare(
     "SELECT order_id, telegram_id, created_at, status, order_json FROM orders " +
-    "WHERE status IN ('completed', 'cancelled') AND created_at < ? " +
+    "WHERE created_at < ? " +
     "ORDER BY created_at ASC LIMIT ?"
   ).bind(cutoff, ORDER_HISTORY_CLEANUP_BATCH_SIZE).all();
   if (expired.results?.length) {
@@ -629,7 +712,7 @@ async function notifyAdminAccess(env, telegramId, digits) {
     }));
     return true;
   } catch (error) {
-    console.warn("BROASTED admin access notification failed:", error);
+    console.warn("BROASTED admin access notification failed:", String(error?.name || "Error"));
     return false;
   }
 }
@@ -1233,8 +1316,8 @@ export default {
         // D1 is authoritative: delete personal data first and leave a tombstone.
         await env.HISTORY_DB.prepare("DELETE FROM orders WHERE telegram_id = ?").bind(userId).run();
         await env.HISTORY_DB.prepare(
-          "INSERT INTO customer_profiles (telegram_id, phone, name, phone_verified, contact_json, profile_json, created_at, updated_at, deleted_at) VALUES (?, '', '', 0, NULL, NULL, ?, ?, ?) " +
-          "ON CONFLICT(telegram_id) DO UPDATE SET phone='', name='', phone_verified=0, contact_json=NULL, profile_json=NULL, updated_at=excluded.updated_at, deleted_at=excluded.deleted_at"
+          "INSERT INTO customer_profiles (telegram_id, phone, name, phone_verified, contact_json, profile_json, created_at, updated_at, deleted_at, phone_expires_at) VALUES (?, '', '', 0, NULL, NULL, ?, ?, ?, NULL) " +
+          "ON CONFLICT(telegram_id) DO UPDATE SET phone='', name='', phone_verified=0, contact_json=NULL, profile_json=NULL, updated_at=excluded.updated_at, deleted_at=excluded.deleted_at, phone_expires_at=NULL"
         ).bind(userId, now, now, now).run();
       }
 
@@ -1292,7 +1375,7 @@ export default {
         });
         notificationSent = telegramResponse.ok;
       } catch (error) {
-        console.error("Profile deletion notification failed:", error);
+        console.error("Profile deletion notification failed:", String(error?.name || "Error"));
       }
 
       return json({ ok: true, deletedOrders: uniqueOrderIds.length, notificationSent, kvCleanupComplete }, 200, allowedOrigin);
@@ -1519,7 +1602,8 @@ export default {
       telegramId: String(user.id), statusHistory: [],
       chatId: ownerTarget.chatId, messageId: ownerTarget.messageId, messageTargets,
       adminChatIds, message, orderUrl, customer, phone, address, comment, mode, pickupTime, items, total,
-      lastReminderAt: Date.now(), reminderCount: 0
+      lastReminderAt: Date.now(), reminderCount: 0,
+      expiresAt: isAdminTestOrder ? new Date(Date.now() + 60 * 60 * 1000).toISOString() : null
     };
     await saveOrder(env, orderRecord);
     try {
@@ -1549,6 +1633,9 @@ export default {
     const now = Date.now();
     await cleanupOldOrders(env, now).catch(() => {});
     await cleanupLegacyCustomerPhoneRecords(env).catch(() => {});
+    await migrateCustomerPhoneRetention(env).catch(() => {});
+    await cleanupExpiredCustomerPhones(env).catch(() => {});
+    await cleanupExpiredTestOrders(env, now).catch(() => {});
     await cleanupUnusedArchiveCopies(env);
     await monitorOrderHistory(env, now).catch(error => console.error('BROASTED history monitor failed', String(error?.message || error).slice(0, 200)));
     let orderIds = await env.PHONE_BOOK.get("orders:index", "json");
