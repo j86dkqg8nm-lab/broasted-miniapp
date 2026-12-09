@@ -76,7 +76,6 @@ async function telegramCall(env, method, payload) {
 
 
 const ORDER_RETENTION_MS = 3 * 24 * 60 * 60 * 1000;
-const CUSTOMER_PHONE_VERIFICATION_TTL_SECONDS = 10 * 60;
 const TEMPORARY_DATA_RETENTION_SECONDS = 3 * 24 * 60 * 60;
 const ORDER_CLEANUP_BATCH_SIZE = 100;
 
@@ -85,6 +84,13 @@ function orderExpiryTime(order) {
   const timestamp = Date.parse(order.createdAt || "");
   const retentionMs = Number(order.retentionMs) === 60 * 60 * 1000 ? 60 * 60 * 1000 : ORDER_RETENTION_MS;
   return Number.isFinite(timestamp) ? timestamp + retentionMs : null;
+}
+
+async function getVerifiedPhoneRecord(env, userId) {
+  const key = "telegram:" + userId;
+  const record = await env.PHONE_BOOK.get(key, "json");
+  if (record?.phone) await env.PHONE_BOOK.put(key, JSON.stringify(record));
+  return record;
 }
 
 async function saveOrder(env, order) {
@@ -102,24 +108,20 @@ async function saveOrder(env, order) {
 }
 
 async function cleanupLegacyCustomerPhoneRecords(env) {
-  if (await env.PHONE_BOOK.get("telegram:cleanup:v1:done")) return;
-  let cursor = await env.PHONE_BOOK.get("telegram:cleanup:v1:cursor");
+  if (await env.PHONE_BOOK.get("telegram:cleanup:v2:done")) return;
+  let cursor = await env.PHONE_BOOK.get("telegram:cleanup:v2:cursor");
   const page = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 500, ...(cursor ? { cursor } : {}) });
   for (const entry of page.keys || []) {
-    // Migration metadata is not a Telegram user's phone record.
-    if (entry.name === "telegram:cleanup:v1:done" || entry.name === "telegram:cleanup:v1:cursor") continue;
-    const userId = entry.name.slice("telegram:".length);
+    if (entry.name === "telegram:cleanup:v2:done" || entry.name === "telegram:cleanup:v2:cursor") continue;
     const record = await env.PHONE_BOOK.get(entry.name, "json");
-    const digits = normalizeAdminPhone(record?.phone);
-    const isOwner = userId && userId === String(env.ADMIN_CHAT_ID || "");
-    const isAllowedAdmin = digits && await env.PHONE_BOOK.get("admin-phone:" + digits, "json");
-    if (!isOwner && !isAllowedAdmin) await env.PHONE_BOOK.delete(entry.name);
+    if (record?.phone) await env.PHONE_BOOK.put(entry.name, JSON.stringify(record));
+    else await env.PHONE_BOOK.delete(entry.name);
   }
   if (page.list_complete || !page.cursor) {
-    await env.PHONE_BOOK.put("telegram:cleanup:v1:done", "1");
-    await env.PHONE_BOOK.delete("telegram:cleanup:v1:cursor");
+    await env.PHONE_BOOK.put("telegram:cleanup:v2:done", "1");
+    await env.PHONE_BOOK.delete("telegram:cleanup:v2:cursor");
   } else {
-    await env.PHONE_BOOK.put("telegram:cleanup:v1:cursor", page.cursor, { expirationTtl: TEMPORARY_DATA_RETENTION_SECONDS });
+    await env.PHONE_BOOK.put("telegram:cleanup:v2:cursor", page.cursor, { expirationTtl: TEMPORARY_DATA_RETENTION_SECONDS });
   }
 }
 
@@ -307,7 +309,7 @@ function normalizeAdminPhone(value) { return String(value || "").replace(/\\D/g,
 async function getAdminAccess(user, env) {
   if (!user?.id) return { allowed: false, owner: false, phone: null };
   if (String(user.id) === String(env.ADMIN_CHAT_ID)) return { allowed: true, owner: true, phone: null };
-  const verified = await env.PHONE_BOOK.get("telegram:" + user.id, "json");
+  const verified = await getVerifiedPhoneRecord(env, user.id);
   const digits = normalizeAdminPhone(verified?.phone);
   if (!digits) return { allowed: false, owner: false, phone: null };
   const record = await env.PHONE_BOOK.get("admin-phone:" + digits, "json");
@@ -477,7 +479,7 @@ async function handleTelegramWebhook(request, env) {
 
   const messageText = String(message.text || "").trim();
   if (!contact && /^\/start(?:@\w+)?(?:\s+\S+)?$/i.test(messageText)) {
-    const saved = await env.PHONE_BOOK.get("telegram:" + sender.id, "json");
+    const saved = await getVerifiedPhoneRecord(env, sender.id);
     if (saved?.phone) {
       await telegramCall(env, "sendMessage", {
         chat_id: sender.id,
@@ -520,17 +522,14 @@ async function handleTelegramWebhook(request, env) {
     phone,
     verifiedAt: new Date().toISOString()
   };
-  if (isAdminPhone) {
-    await env.PHONE_BOOK.put("telegram:" + sender.id, JSON.stringify(contactRecord));
-  } else {
-    await env.PHONE_BOOK.put("telegram:" + sender.id, JSON.stringify(contactRecord), {
-      expirationTtl: CUSTOMER_PHONE_VERIFICATION_TTL_SECONDS
-    });
-  }
+  // Verification is a one-time registration step; keep it until explicitly changed.
+  await env.PHONE_BOOK.put("telegram:" + sender.id, JSON.stringify(contactRecord));
   const miniAppUrl = String(env.MINI_APP_URL || "https://j86dkqg8nm-lab.github.io/broasted-miniapp/").trim();
   await telegramCall(env, "sendMessage", {
     chat_id: sender.id,
-    text: "✅ Номер телефона подтверждён!\\n\\nРегистрация в BROASTED завершена. Нажмите кнопку ниже, чтобы открыть меню и оформить заказ.",
+    text: `✅ Номер телефона подтверждён!
+
+Регистрация в BROASTED завершена. Нажмите кнопку ниже, чтобы открыть меню и оформить заказ.`,
     reply_markup: {
       inline_keyboard: [[{ text: "🍗 Открыть BROASTED", web_app: { url: miniAppUrl } }]]
     }
@@ -774,7 +773,7 @@ export default {
       try { body = await request.json(); } catch { return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin); }
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
-      const saved = await env.PHONE_BOOK.get("telegram:" + user.id, "json");
+      const saved = await getVerifiedPhoneRecord(env, user.id);
       if (saved?.phone) return json({ ok: true, verified: true, phone: saved.phone }, 200, allowedOrigin);
       try {
         await telegramCall(env, "sendMessage", {
@@ -798,7 +797,7 @@ export default {
       try { body = await request.json(); } catch { return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin); }
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
-      const saved = await env.PHONE_BOOK.get("telegram:" + user.id, "json");
+      const saved = await getVerifiedPhoneRecord(env, user.id);
       return json({ ok: true, verified: Boolean(saved?.phone), phone: saved?.phone || null }, 200, allowedOrigin);
     }
 
@@ -843,7 +842,7 @@ export default {
     if (!user || !user.id) {
       return json({ ok: false, error: "Откройте приложение через Telegram и попробуйте снова" }, 401, allowedOrigin);
     }
-    const verifiedContact = await env.PHONE_BOOK.get("telegram:" + user.id, "json");
+    const verifiedContact = await getVerifiedPhoneRecord(env, user.id);
     if (!verifiedContact?.phone) {
       return json({ ok: false, error: "Сначала подтвердите свой номер через Telegram" }, 403, allowedOrigin);
     }
@@ -906,7 +905,7 @@ export default {
     // (including the owner's verified phone) are retained for one hour.
     // They remain normal orders: visible in the admin panel and accept-able.
     const orderPhoneDigits = normalizeAdminPhone(phone);
-    const ownerContact = await env.PHONE_BOOK.get("telegram:" + String(env.ADMIN_CHAT_ID), "json");
+    const ownerContact = await getVerifiedPhoneRecord(env, String(env.ADMIN_CHAT_ID));
     const isOwnerPhone =
       orderPhoneDigits !== "" &&
       orderPhoneDigits === normalizeAdminPhone(ownerContact?.phone);
