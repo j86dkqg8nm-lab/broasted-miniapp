@@ -229,7 +229,6 @@ async function initAdminAccess(){
   manager.classList.toggle("hidden",!result.owner);
   document.getElementById("adminStaffTab").classList.toggle("hidden",!result.owner);
   document.getElementById("staffNoOwnerNote").classList.add("hidden");
-  if(result.owner)await loadAdminContacts();
  }catch(error){currentAdminAccess=null;}
 }
 document.getElementById("addAdminPhone").onclick=async()=>{
@@ -457,7 +456,7 @@ document.getElementById("removeAvatar").onclick=()=>{localStorage.removeItem(AVA
 const products=[];
 const PRODUCTS_KEY="broasted_products_v1";
 const CATEGORIES_KEY="broasted_categories_v1";
-let legacyProductCache=[];try{const cached=JSON.parse(localStorage.getItem(PRODUCTS_KEY)||"[]");if(Array.isArray(cached))legacyProductCache=cached;}catch{}
+let legacyProductCache=[];try{const cached=JSON.parse(localStorage.getItem(PRODUCTS_KEY)||"[]");if(Array.isArray(cached)){legacyProductCache=cached;products.push(...cached.filter(product=>product&&typeof product==="object"&&product.id!==undefined));}}catch{}
 let productCategories=[];
 try{const savedCategories=JSON.parse(localStorage.getItem(CATEGORIES_KEY)||"[]");if(Array.isArray(savedCategories))productCategories=savedCategories.filter(x=>typeof x==="string"&&x.trim());}catch{}
 products.forEach(p=>{if(p.c&&!productCategories.includes(p.c))productCategories.push(p.c);});
@@ -660,7 +659,7 @@ function renderAdmin(){
 }
 document.querySelectorAll("[data-work-mode]").forEach(button=>button.onclick=async()=>{const previous=workMode,next=button.dataset.workMode;workMode=next;updateWorkStatus();renderMenu();button.disabled=true;try{const result=await adminApi("/api/admin/work-mode",{mode:next});try{localStorage.setItem(WORK_MODE_KEY,next);}catch{}showToast("Режим работы изменён",next==="auto"?"Работаем по расписанию 11:30–22:30":next==="open"?"Приём заказов открыт вручную":"Приём заказов закрыт вручную");}catch(error){workMode=previous;updateWorkStatus();renderMenu();alert("Не удалось изменить режим для всех посетителей. "+(error.message||"Проверь подключение."));}finally{button.disabled=false;}});
 function openAdminTab(name){const valid=["orders","products","create","categories","stock","stop","hours","staff"];const selected=valid.includes(name)?name:"orders";document.querySelectorAll("[data-admin-screen]").forEach(screen=>screen.classList.toggle("hidden",screen.dataset.adminScreen!==selected));document.querySelectorAll("[data-admin-tab]").forEach(tab=>tab.classList.toggle("active",tab.dataset.adminTab===selected));const titles={orders:"Заказы",products:"Товары",create:"Создать товар",categories:"Категории",stock:"Остатки",stop:"Стоп-лист",hours:"Режим работы",staff:"Администраторы"};document.getElementById("adminScreenTitle").textContent=titles[selected];}
-document.querySelectorAll("[data-admin-tab]").forEach(tab=>tab.onclick=()=>openAdminTab(tab.dataset.adminTab));
+document.querySelectorAll("[data-admin-tab]").forEach(tab=>tab.onclick=()=>{openAdminTab(tab.dataset.adminTab);if(tab.dataset.adminTab==="staff"&&currentAdminAccess?.owner)loadAdminContacts();});
 document.getElementById("closeAdmin").onclick=()=>document.getElementById("adminPanel").classList.add("hidden");
 document.getElementById("toggleAdmin").onclick=()=>{const panel=document.getElementById("adminPanel");panel.classList.toggle("hidden");if(!panel.classList.contains("hidden")){openAdminTab("orders");renderAdmin();renderStopManager();renderStockManager();renderProductManager();renderCategoryManager();}};
 document.getElementById("addCategory").onclick=()=>{const field=document.getElementById("newCategoryName"),name=field.value.trim();if(!name){alert("Введи название категории.");return;}if(productCategories.some(x=>x.toLocaleLowerCase()===name.toLocaleLowerCase())){alert("Такая категория уже существует.");return;}productCategories.push(name);saveCategories();field.value="";renderCats();renderCategoryManager();showToast("Категория создана",name+" доступна для добавления блюд.");};
@@ -693,5 +692,5 @@ document.getElementById("adminOrders").addEventListener("click",async event=>{
  }catch(error){button.disabled=false;button.textContent=originalText;alert(error.message||"Не удалось изменить статус заказа.");}
 });
 
-(async()=>{await loadSharedMenu();await initAdminAccess();if(currentAdminAccess?.allowed)await persistSharedMenu();if(!sharedMenuExists&&currentAdminAccess?.owner)await persistSharedMenu();renderMenu();renderProductManager();renderCategoryManager();updateCart();updateAdminBadge();updateWorkStatus();renderStockManager();openLinkedServerOrder();syncServerOrderStatuses();})();setInterval(()=>{refreshExpiredStops();syncServerOrderStatuses();},15000);setInterval(()=>{syncSharedStopList();updateWorkStatus();},60000);document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshExpiredStops();syncSharedStopList();updateWorkStatus();syncServerOrderStatuses();}});
+(()=>{renderMenu();renderProductManager();renderCategoryManager();updateCart();updateAdminBadge();updateWorkStatus();renderStockManager();openLinkedServerOrder();syncServerOrderStatuses();const menuTask=loadSharedMenu().then(()=>{renderMenu();renderProductManager();renderCategoryManager();updateCart();updateWorkStatus();renderStockManager();});const adminTask=initAdminAccess();Promise.allSettled([menuTask,adminTask]).then(()=>{if(currentAdminAccess?.allowed)persistSharedMenu();});})();setInterval(()=>{refreshExpiredStops();syncServerOrderStatuses();},15000);setInterval(()=>{syncSharedStopList();updateWorkStatus();},60000);document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshExpiredStops();syncSharedStopList();updateWorkStatus();syncServerOrderStatuses();}});
 </script></body></html>
