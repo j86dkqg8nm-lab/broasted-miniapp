@@ -234,7 +234,7 @@ async function initAdminAccess(){
 document.getElementById("addAdminPhone").onclick=async()=>{
  const input=document.getElementById("adminPhoneInput"),phone=input.value.trim();
  if(!phone){alert("Введи номер телефона.");return;}
- try{await adminApi("/api/admin/contacts",{action:"add",phone});input.value="";await loadAdminContacts();showToast("Доступ добавлен","После подтверждения этого номера в Telegram человек сможет открыть админ-панель.");}
+ try{const result=await adminApi("/api/admin/contacts",{action:"add",phone});input.value="";await loadAdminContacts();showToast("Доступ добавлен",result.notificationSent?"Бот уже отправил человеку сообщение о доступе к панели администратора.":result.notificationPending?"Сообщение придёт после того, как человек запустит бота и подтвердит свой номер.":"Не удалось отправить сообщение сейчас. Бот попробует уведомить человека при следующем запуске.");}
  catch(error){alert(error.message||"Не удалось добавить номер.");}
 };
 document.getElementById("adminContactsList").addEventListener("click",async event=>{
