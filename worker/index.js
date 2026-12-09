@@ -1536,10 +1536,26 @@ export default {
       if (!env.BOT_TOKEN || !env.ADMIN_CHAT_ID || !env.PHONE_BOOK) {
         return json({ ok: false, error: "Админ-сервис ещё не настроен" }, 503, allowedOrigin);
       }
-      const result = await handleAdminApi(request, env, url.pathname);
+      let result;
+      try {
+        result = await handleAdminApi(request, env, url.pathname);
+      } catch (error) {
+        console.error("BROASTED admin API failed:", url.pathname, String(error?.message || error).slice(0, 240));
+        return json({
+          ok: false,
+          error: url.pathname === "/api/admin/work-mode"
+            ? "Не удалось сохранить режим работы. Проверьте подключение и повторите попытку."
+            : "Не удалось выполнить действие. Повторите попытку."
+        }, 503, allowedOrigin);
+      }
       if (result.status === 200 && ["/api/admin/menu", "/api/admin/stoplist", "/api/admin/work-mode"].includes(url.pathname)) {
-        const cacheKey = new Request(url.origin + "/api/menu?edge-cache=v2", { method: "GET" });
-        await caches.default.delete(cacheKey);
+        // Cache invalidation must never turn a successfully saved admin change into a network error.
+        try {
+          const cacheKey = new Request(url.origin + "/api/menu?edge-cache=v2", { method: "GET" });
+          await caches.default.delete(cacheKey);
+        } catch (error) {
+          console.error("BROASTED menu cache invalidation failed:", String(error?.message || error).slice(0, 180));
+        }
       }
       return json(result.data, result.status, allowedOrigin);
     }
