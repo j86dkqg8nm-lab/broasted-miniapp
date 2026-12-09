@@ -299,6 +299,7 @@ async function monitorOrderHistory(env, now) {
     if (sizeBytes < ORDER_HISTORY_MAX_BYTES * ORDER_HISTORY_TARGET_RATIO) break;
   }
 
+  orderCount = Math.max(0, orderCount - archived);
   const percent = Math.round(sizeBytes / ORDER_HISTORY_MAX_BYTES * 100);
   const previousStage = await env.PHONE_BOOK.get("orders:storage:alert-stage") || "normal";
   let stage = "normal";
