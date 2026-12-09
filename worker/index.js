@@ -1512,7 +1512,7 @@ export default {
 
     if (url.pathname === "/api/menu" && request.method === "GET") {
       const cache = caches.default;
-      const cacheKey = new Request(url.origin + "/api/menu?edge-cache=v1", { method: "GET" });
+      const cacheKey = new Request(url.origin + "/api/menu?edge-cache=v2", { method: "GET" });
       const cached = await cache.match(cacheKey);
       if (cached) return new Response(cached.body, { status: cached.status, headers: cached.headers });
       const menu = await getSharedMenu(env);
@@ -1538,7 +1538,7 @@ export default {
       }
       const result = await handleAdminApi(request, env, url.pathname);
       if (result.status === 200 && ["/api/admin/menu", "/api/admin/stoplist", "/api/admin/work-mode"].includes(url.pathname)) {
-        const cacheKey = new Request(url.origin + "/api/menu?edge-cache=v1", { method: "GET" });
+        const cacheKey = new Request(url.origin + "/api/menu?edge-cache=v2", { method: "GET" });
         await caches.default.delete(cacheKey);
       }
       return json(result.data, result.status, allowedOrigin);
