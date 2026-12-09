@@ -211,14 +211,17 @@ async function saveOrder(env, order) {
       savedOrder.piiExpiresAt ? String(savedOrder.piiExpiresAt) : null
     ).run();
   }
-  try {
-    const expiresAt = savedOrder.expiresAt || savedOrder.piiExpiresAt;
-    const options = expiresAt
-      ? { expiration: Math.floor(Date.parse(expiresAt) / 1000) }
-      : { expirationTtl: 365 * 24 * 60 * 60 };
-    await env.PHONE_BOOK.put("order:" + savedOrder.orderId, serialized, options);
-  } catch (error) {
-    console.warn("BROASTED order KV cache skipped:", String(error?.name || "Error"));
+  // D1 is authoritative when available; avoid duplicating customer PII in KV.
+  if (!env.HISTORY_DB) {
+    try {
+      const expiresAt = savedOrder.expiresAt || savedOrder.piiExpiresAt;
+      const options = expiresAt
+        ? { expiration: Math.floor(Date.parse(expiresAt) / 1000) }
+        : { expirationTtl: 365 * 24 * 60 * 60 };
+      await env.PHONE_BOOK.put("order:" + savedOrder.orderId, serialized, options);
+    } catch (error) {
+      console.warn("BROASTED order KV fallback skipped:", String(error?.name || "Error"));
+    }
   }
   return true;
 }
