@@ -316,9 +316,9 @@ async function archiveAndDeleteOrders(env, rows) {
 
 async function cleanupUnusedArchiveCopies(env) {
   if (!env.PHONE_BOOK) return;
-  if (await env.PHONE_BOOK.get("orders:archive:cleanup:done")) return;
+  if (await env.PHONE_BOOK.get("orders:archive-cleanup:done")) return;
   try {
-    let cursor = await env.PHONE_BOOK.get("orders:archive:cleanup:cursor");
+    let cursor = await env.PHONE_BOOK.get("orders:archive-cleanup:cursor");
     const page = await env.PHONE_BOOK.list({
       prefix: "orders:archive:",
       limit: 1000,
@@ -328,10 +328,10 @@ async function cleanupUnusedArchiveCopies(env) {
       await env.PHONE_BOOK.delete(entry.name);
     }
     if (page.list_complete || !page.cursor) {
-      await env.PHONE_BOOK.put("orders:archive:cleanup:done", "1");
-      await env.PHONE_BOOK.delete("orders:archive:cleanup:cursor");
+      await env.PHONE_BOOK.put("orders:archive-cleanup:done", "1");
+      await env.PHONE_BOOK.delete("orders:archive-cleanup:cursor");
     } else {
-      await env.PHONE_BOOK.put("orders:archive:cleanup:cursor", page.cursor, {
+      await env.PHONE_BOOK.put("orders:archive-cleanup:cursor", page.cursor, {
         expirationTtl: TEMPORARY_DATA_RETENTION_SECONDS
       });
     }
