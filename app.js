@@ -173,6 +173,18 @@ async function openLinkedServerOrder(){
  const orderId=startParam.slice(6);
  try{
   if(!webApp?.initData)throw new Error("Откройте заказ через Telegram.");
+  // A deep link may run before the initial admin-access check finishes.
+  // Resolve the access state here instead of treating a pending check as a denial.
+  if(!currentAdminAccess?.allowed){
+   const access=await adminApi("/api/admin/access");
+   currentAdminAccess=access;
+   const toggle=document.getElementById("toggleAdmin");
+   const manager=document.getElementById("adminAccessManager");
+   if(toggle){toggle.classList.remove("hidden");toggle.textContent=access.owner?"Панель владельца":"Панель администратора";}
+   if(manager)manager.classList.toggle("hidden",!access.owner);
+   document.getElementById("adminStaffTab")?.classList.toggle("hidden",!access.owner);
+   document.getElementById("staffNoOwnerNote")?.classList.add("hidden");
+  }
   if(!currentAdminAccess?.allowed)throw new Error("У этого аккаунта нет доступа к административной панели.");
   const response=await fetch(REGISTRATION_API+"/api/admin/order",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:webApp.initData,orderId})});
   const result=await response.json().catch(()=>({}));
