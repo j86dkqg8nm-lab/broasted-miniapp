@@ -963,7 +963,7 @@ export default {
       const order = await env.PHONE_BOOK.get(entry.name, "json");
       if (!order) continue;
       await notifyCustomerStatus(env, order);
-      if (order.status !== "pending" || now - Number(order.lastReminderAt || 0) < 55000) continue;
+      if (order.status !== "pending" || now - Number(order.lastReminderAt || 0) < 30000) continue;
       const orderId = order.orderId || entry.name.slice("order:".length);
       if (await env.PHONE_BOOK.get("accepted:" + orderId)) continue;
       const reminder = `🔔 <b>ЗАКАЗ ВСЁ ЕЩЁ НЕ ПРИНЯТ</b>
