@@ -1003,12 +1003,8 @@ export default {
       const savedPhoneDigits = normalizeAdminPhone(savedPhone);
       const hasVerifiedPhone = Boolean(savedPhone && savedPhoneDigits.length >= 10 && savedPhoneDigits.length <= 15);
       if (hasVerifiedPhone) {
-        // Clear any old contact-request keyboard for users who have already verified.
-        await telegramCall(env, "sendMessage", {
-          chat_id: user.id,
-          text: "✅ Ваш номер уже подтверждён. Повторная регистрация не требуется.",
-          reply_markup: { remove_keyboard: true, selective: false }
-        }).catch(() => {});
+        // A verified phone is not the same as a completed customer profile.
+        // Return the verified phone silently so the Mini App can finish profile registration.
         return json({ ok: true, verified: true, phone: savedPhone }, 200, allowedOrigin);
       }
       try {
