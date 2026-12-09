@@ -442,10 +442,10 @@ async function monitorOrderHistory(env, now) {
   }
 
   const cutoff = new Date(now - ORDER_HISTORY_RETENTION_MS).toISOString();
-  let archived = 0;
+  let removed = 0;
   let batches = 0;
 
-  // Routine retention: archive completed/cancelled orders older than 12 months.
+  // Routine retention: remove all orders older than 12 months; no second PII archive is created.
   const expired = await env.HISTORY_DB.prepare(
     "SELECT order_id, telegram_id, created_at, status, order_json FROM orders " +
     "WHERE created_at < ? " +
@@ -453,7 +453,7 @@ async function monitorOrderHistory(env, now) {
   ).bind(cutoff, ORDER_HISTORY_CLEANUP_BATCH_SIZE).all();
   if (expired.results?.length) {
     const result = await archiveAndDeleteOrders(env, expired.results);
-    archived += result.deleted;
+    removed += result.deleted;
     if (result.sizeBytes !== null) sizeBytes = result.sizeBytes;
     batches++;
   }
@@ -469,14 +469,14 @@ async function monitorOrderHistory(env, now) {
     if (!candidates.results?.length) break;
     const result = await archiveAndDeleteOrders(env, candidates.results);
     if (!result.deleted) break;
-    archived += result.deleted;
+    removed += result.deleted;
     if (result.sizeBytes !== null) sizeBytes = result.sizeBytes;
     else break;
     batches++;
     if (sizeBytes < ORDER_HISTORY_MAX_BYTES * ORDER_HISTORY_TARGET_RATIO) break;
   }
 
-  orderCount = Math.max(0, orderCount - archived);
+  orderCount = Math.max(0, orderCount - removed);
   const percent = Math.round(sizeBytes / ORDER_HISTORY_MAX_BYTES * 100);
   const previousStage = await env.PHONE_BOOK.get("orders:storage:alert-stage") || "normal";
   let stage = "normal";
@@ -490,7 +490,7 @@ async function monitorOrderHistory(env, now) {
         "% от контрольного лимита 500 МБ. Архивирование начнётся автоматически при 85%.";
     } else if (stage === "critical") {
       message = "🚨 BROASTED: база истории заказов достигла " + percent +
-        "% от контрольного лимита 500 МБ. В архив перенесено заказов: " + archived + ".";
+        "% от контрольного лимита 500 МБ. Удалено старых заказов: " + removed + ".";
       if (sizeBytes >= ORDER_HISTORY_MAX_BYTES * ORDER_HISTORY_CLEANUP_RATIO) {
         message += " Свободного места пока недостаточно; активные заказы не удалялись.";
       }
@@ -519,7 +519,7 @@ async function monitorOrderHistory(env, now) {
     orderCount,
     sizeBytes,
     percent,
-    archived,
+    removed,
     stage
   }));
   await env.PHONE_BOOK.put("orders:storage:checked-date", today);
