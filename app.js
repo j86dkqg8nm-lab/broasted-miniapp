@@ -1,0 +1,582 @@
+function appIdentity(){return String(window.Telegram?.WebApp?.initDataUnsafe?.user?.id||"guest");}
+function identitySuffix(){return "_"+appIdentity();}
+const PROFILE_KEY="broasted_customer_profile_v1"+identitySuffix();
+function loadCustomerProfile(){try{const p=JSON.parse(localStorage.getItem(PROFILE_KEY)||"null");return p&&typeof p.name==="string"&&typeof p.phone==="string"&&p.phoneVerified===true?p:null;}catch{return null;}}
+function applyCustomerProfile(profile){document.getElementById("customer").value=profile.name;const phoneInput=document.getElementById("phone");phoneInput.value=profile.phone;phoneInput.readOnly=true;}
+function showRegistrationIfNeeded(){const profile=loadCustomerProfile();const gate=document.getElementById("registrationGate");if(profile){gate.classList.add("hidden");applyCustomerProfile(profile);}else{gate.classList.remove("hidden");}}
+async function restoreCustomerProfileFromServer(){
+ const initData=window.Telegram?.WebApp?.initData;
+ if(!initData)return;
+ try{
+  const response=await fetch(REGISTRATION_API+"/api/customer/profile",{
+   method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})
+  });
+  const result=await response.json().catch(()=>({}));
+  if(!response.ok||!result.ok||!result.profile)return;
+  const profile={name:String(result.profile.name||""),phone:String(result.profile.phone||result.phone||""),phoneVerified:Boolean(result.verified)};
+  if(!profile.phone)return;
+  if(profile.name.length>=2&&profile.phoneVerified){
+   localStorage.setItem(PROFILE_KEY,JSON.stringify(profile));
+   showRegistrationIfNeeded();
+  }else{
+   localStorage.removeItem(PROFILE_KEY);
+   document.getElementById("registrationName").value=profile.name;
+   registrationPhoneInput.value=profile.phone;
+   registrationPhoneWrap.classList.add("hidden");
+   registrationPhoneInput.required=false;
+   registrationVerifyPhone.classList.add("hidden");
+   setPhoneVerificationStatus("✅ Номер уже подтверждён через Telegram. Осталось указать только имя.");
+   showRegistrationIfNeeded();
+  }
+ }catch(error){console.warn("BROASTED profile restore failed:",error);}
+}
+const REGISTRATION_API="https://broasted-orders-api.j86dkqg8nm.workers.dev";
+/* Checkout handler is registered early so later UI initialization cannot leave the button inert. */
+const placeOrderButton=document.getElementById("placeOrder");
+placeOrderButton.addEventListener("click",async()=>{
+ try {
+
+ if(!isRestaurantOpen()){alert("Сейчас ресторан закрыт. Приём заказов — ежедневно с 11:30 до 22:30 по московскому времени.");return;}
+ let requestedPickupTime;try{requestedPickupTime=getRequestedPickupTime();}catch(error){alert(error.message);if(pickupTimeMode==="scheduled")document.getElementById("pickupTime").focus();return;}
+ if(!Object.values(cart).some(x=>x>0)){alert("Добавьте блюда в корзину");return;}for(const [id,qty] of Object.entries(cart)){const stock=getStock(id);if(stock!==null&&qty>stock){alert((products.find(p=>String(p.id)===id)?.n||"Позиция")+" — доступно только "+stock+" шт. Обновите корзину.");return;}}
+ if(mode==="delivery"&&namedAddresses.length===1){applyNamedAddress(0);}if(mode==="delivery"&&namedAddresses.length>1&&document.getElementById("savedAddressSelect").value===""){alert("У вас сохранено несколько адресов. Выберите, куда доставить заказ.");document.getElementById("savedAddressSelect").focus();return;}if(mode==="delivery"&&!namedAddresses.length&&(!selectedStreet||!houseInput.value.trim())){alert("Заполните улицу и дом из подсказок.");return;}const lockedProfile=loadCustomerProfile();if(!lockedProfile||!lockedProfile.phone){alert("Номер телефона подтверждается через Telegram. Перезапустите приложение из бота.");return;}phone.value=lockedProfile.phone;phone.readOnly=true;if(!customer.value.trim()||(mode==="delivery"&&(!selectedStreet||!houseInput.value.trim()))){alert(mode==="delivery"?"Заполните имя и выберите улицу и дом из подсказок.":"Заполните имя.");return;}
+ const items=Object.entries(cart).filter(([id,qty])=>qty>0).map(([id,qty])=>{const product=products.find(x=>String(x.id)===String(id));if(!product)return null;return {id:Number(id),name:product.n||"Товар",price:Number(product.p)||0,qty};}).filter(Boolean);if(!items.length){alert("Не удалось найти товары из корзины. Обновите меню и добавьте товары заново.");cart={};updateCart();return;}
+ const total=items.reduce((sum,item)=>sum+item.price*item.qty,0);
+ const orderAddress=mode==="delivery"?[selectedStreet,"д. "+houseInput.value.trim(),selectedDeliveryPoint?"Карта: https://maps.google.com/?q="+selectedDeliveryPoint.lat.toFixed(6)+","+selectedDeliveryPoint.lon.toFixed(6):"",document.getElementById("corpusInput").value.trim()?"корпус "+document.getElementById("corpusInput").value.trim():"",document.getElementById("structureInput").value.trim()?"строение "+document.getElementById("structureInput").value.trim():"",document.getElementById("paradeInput").value.trim()?"парадная "+document.getElementById("paradeInput").value.trim():"",document.getElementById("floorInput").value.trim()?"этаж "+document.getElementById("floorInput").value.trim():"",document.getElementById("apartmentInput").value.trim()?"кв. "+document.getElementById("apartmentInput").value.trim():"",document.getElementById("intercomInput").value.trim()?"домофон "+document.getElementById("intercomInput").value.trim():""].filter(Boolean).join(", "):"";
+ let serverOrderId="";
+ const initData=window.Telegram?.WebApp?.initData;
+ if(!initData){alert("Открой приложение через Telegram, чтобы отправить заказ.");return;}
+ placeOrderButton.disabled=true;
+ try{
+  const response=await fetch(REGISTRATION_API+"/api/orders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData,customer:customer.value.trim(),phone:phone.value.trim(),address:"",comment:comment.value.trim(),mode:"pickup",pickupTime:requestedPickupTime,items:items.map(item=>({id:item.id,qty:item.qty}))})});
+  const result=await response.json().catch(()=>({}));
+  if(!response.ok||!result.ok)throw new Error(result.error||"Сервер не смог отправить заказ.");
+  serverOrderId=result.orderId;
+ }catch(error){
+  const message=String(error?.message||"");
+  if(message.includes("Сначала подтвердите свой номер через Telegram")){
+   try{localStorage.removeItem(PROFILE_KEY);}catch{}
+   document.getElementById("registrationName").value=customer.value.trim();
+   showRegistrationIfNeeded();
+   setPhoneVerificationStatus("⏳ Подтверждение номера истекло. Подтверди его прямо здесь через Telegram.");
+   try{
+    const verifiedPhone=await requestVerifiedPhone();
+    if(verifiedPhone){
+     registrationPhoneInput.value=verifiedPhone;
+     registrationVerifyPhone.classList.add("hidden");
+     setPhoneVerificationStatus("✅ Номер подтверждён. Вернись к оформлению и отправь заказ ещё раз.");
+    }
+   }catch(promptError){
+    console.warn("BROASTED phone re-verification failed:",promptError);
+    setPhoneVerificationStatus(promptError.message||"Не удалось подтвердить номер прямо в приложении.",true);
+   }
+  }else{
+   alert("Заказ не отправлен. "+(message||"Проверь подключение и попробуй ещё раз."));
+  }
+  return;
+ }finally{placeOrderButton.disabled=false;}
+ const order={id:serverOrderId,createdAt:new Date().toLocaleString("ru-RU"),status:"Новый",mode:"pickup",customer:customer.value.trim(),phone:phone.value.trim(),address:"",comment:comment.value.trim(),items,total};
+ addOrderToAccountHistory(order);recordOrderedItems(items);for(const item of items){const stock=getStock(item.id);if(stock!==null)productStocks[String(item.id)]=Math.max(0,stock-item.qty);}saveStocks();cart={};updateCart();renderMenu();renderStockManager();document.getElementById("checkout").classList.add("hidden");
+ showToast("Заказ отправлен","Ваш заказ поступил в BROASTED. Ожидайте подтверждения.");await syncServerOrderStatuses();
+
+ } catch(error) {
+  console.error("BROASTED checkout error:",error);
+  alert("Не удалось обработать заказ: "+(error?.message||"неизвестная ошибка"));
+ } finally {
+  placeOrderButton.disabled=false;
+ }
+});
+
+
+let currentAdminAccess=null;
+async function adminApi(path,payload={}){
+ const initData=window.Telegram?.WebApp?.initData;
+ if(!initData)throw new Error("Открой приложение через Telegram.");
+ const response=await fetch(REGISTRATION_API+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData,...payload})});
+ const result=await response.json().catch(()=>({}));
+ if(!response.ok||!result.ok)throw new Error(result.error||"Не удалось выполнить запрос.");
+ return result;
+}
+async function loadAdminContacts(){
+ if(!currentAdminAccess?.owner)return;
+ const list=document.getElementById("adminContactsList");
+ try{
+  const result=await adminApi("/api/admin/contacts");
+  list.innerHTML=result.contacts.length?result.contacts.map(item=>'<div class="row" style="align-items:center"><span>'+safeText(item.phone)+'</span><button class="chip" type="button" data-remove-admin-phone="'+safeText(item.phone)+'" style="color:#ff6675;border-color:#a83242">Удалить</button></div>').join(""):'<p class="muted">Пока никого не добавили.</p>';
+ }catch(error){list.innerHTML='<p class="muted">'+safeText(error.message)+'</p>';}
+}
+async function initAdminAccess(){
+ const toggle=document.getElementById("toggleAdmin"),panel=document.getElementById("adminPanel"),manager=document.getElementById("adminAccessManager");
+ toggle.classList.add("hidden");panel.classList.add("hidden");
+ try{
+  const result=await adminApi("/api/admin/access");
+  currentAdminAccess=result;
+  toggle.classList.remove("hidden");
+  toggle.textContent=result.owner?"Панель владельца":"Панель администратора";
+  manager.classList.toggle("hidden",!result.owner);
+  document.getElementById("adminStaffTab").classList.toggle("hidden",!result.owner);
+  document.getElementById("staffNoOwnerNote").classList.add("hidden");
+ }catch(error){currentAdminAccess=null;}
+}
+document.getElementById("addAdminPhone").onclick=async()=>{
+ const input=document.getElementById("adminPhoneInput"),phone=input.value.trim();
+ if(!phone){alert("Введи номер телефона.");return;}
+ try{const result=await adminApi("/api/admin/contacts",{action:"add",phone});input.value="";await loadAdminContacts();showToast("Доступ добавлен",result.notificationSent?"Бот уже отправил человеку сообщение о доступе к панели администратора.":result.notificationPending?"Сообщение придёт после того, как человек запустит бота и подтвердит свой номер.":"Не удалось отправить сообщение сейчас. Бот попробует уведомить человека при следующем запуске.");}
+ catch(error){alert(error.message||"Не удалось добавить номер.");}
+};
+document.getElementById("adminContactsList").addEventListener("click",async event=>{
+ const button=event.target.closest("[data-remove-admin-phone]");if(!button)return;
+ const phone=button.dataset.removeAdminPhone;if(!confirm("Убрать доступ для номера "+phone+"?"))return;
+ try{
+  await adminApi("/api/admin/contacts",{action:"remove",phone});
+  button.closest(".row")?.remove();
+  const list=document.getElementById("adminContactsList");
+  if(!list.querySelector("[data-remove-admin-phone]"))list.innerHTML='<p class="muted">Пока никого не добавили.</p>';
+  showToast("Доступ удалён",phone);
+ }
+ catch(error){alert(error.message||"Не удалось удалить доступ.");}
+});
+async function syncServerOrderStatuses(){
+ const webApp=window.Telegram?.WebApp;
+ if(!webApp?.initData)return;
+ try{
+  const response=await fetch(REGISTRATION_API+"/api/admin/orders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:webApp.initData})});
+  const result=await response.json().catch(()=>({}));
+  if(!response.ok||!result.ok||!Array.isArray(result.orders))return;
+  serverOrders=result.orders.filter(order=>order).sort((a,b)=>String(b.createdAt||"").localeCompare(String(a.createdAt||"")));
+  updateAdminBadge();renderAdmin();syncOrderAlarm();
+ }catch(error){/* Retry on the next refresh. */}
+}
+
+async function openLinkedServerOrder(){
+ const webApp=window.Telegram?.WebApp;
+ const startParam=webApp?.initDataUnsafe?.start_param||new URLSearchParams(location.search).get("startapp")||"";
+ if(!startParam.startsWith("order_"))return;
+ const navigation=performance.getEntriesByType?.("navigation")?.[0];
+ if(navigation?.type==="reload")return;
+ const orderId=startParam.slice(6);
+ try{
+  if(!webApp?.initData)throw new Error("Откройте заказ через Telegram.");
+  if(!currentAdminAccess?.allowed)throw new Error("У этого аккаунта нет доступа к административной панели.");
+  const response=await fetch(REGISTRATION_API+"/api/admin/order",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:webApp.initData,orderId})});
+  const result=await response.json().catch(()=>({}));
+  if(!response.ok||!result.ok)throw new Error(result.error||"Не удалось загрузить заказ.");
+  const panel=document.getElementById("adminPanel");
+  panel.classList.remove("hidden");
+  openAdminTab("orders");
+  serverOrders=serverOrders.filter(order=>String(order.orderId)!==String(orderId));
+  serverOrders.unshift(result.order);
+  renderAdmin();
+  updateAdminBadge();
+  setTimeout(()=>{
+   const card=document.getElementById("order-card-"+orderId);
+   if(card){card.scrollIntoView({behavior:"smooth",block:"center"});card.classList.add("order-highlight");setTimeout(()=>card.classList.remove("order-highlight"),2600);}
+  },180);
+ }catch(error){
+  showToast("Не удалось открыть заказ",error.message||"Проверь доступ к админ-панели.");
+ }
+}
+
+const registrationForm=document.getElementById("registrationForm"),
+ registrationPhoneWrap=document.getElementById("registrationPhoneWrap"),
+ registrationPhoneInput=document.getElementById("registrationPhone"),
+ phoneVerificationStatus=document.getElementById("phoneVerificationStatus"),
+ registrationSubmit=document.getElementById("registrationSubmit"),
+  registrationVerifyPhone=document.getElementById("registrationVerifyPhone");
+let phoneVerificationRunning=false;
+function setPhoneVerificationStatus(message,isError=false){
+  phoneVerificationStatus.textContent=message;
+  phoneVerificationStatus.style.color=isError?"#ff6675":"#ff8b98";
+}
+async function requestVerifiedPhone(){
+ const webApp=window.Telegram?.WebApp,initData=webApp?.initData;
+ if(!initData)throw new Error("Открой приложение через Telegram, а не в Safari.");
+ const checkStatus=async()=>{
+  const response=await fetch(REGISTRATION_API+"/api/phone-status",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})});
+  const result=await response.json().catch(()=>({}));
+  if(!response.ok||!result.ok)throw new Error(result.error||"Не удалось проверить номер.");
+  return result;
+ };
+ const existing=await checkStatus();
+ if(existing.verified&&existing.phone)return existing.phone;
+ if(typeof webApp.requestContact!=="function")throw new Error("Эта версия Telegram не поддерживает подтверждение номера из приложения. Обнови Telegram и попробуй снова.");
+ setPhoneVerificationStatus("Telegram откроет системный запрос на передачу номера. Подтверди его.");
+ const granted=await new Promise(resolve=>{
+  let settled=false;
+  const finish=value=>{if(settled)return;settled=true;resolve(Boolean(value));};
+  try{webApp.requestContact(finish);}catch(error){finish(false);}
+  setTimeout(()=>finish(false),120000);
+ });
+ if(!granted)throw new Error("Передача номера отменена. Нажми «Подтвердить номер через Telegram» и разреши отправку контакта.");
+ setPhoneVerificationStatus("⏳ Номер отправлен боту. Завершаем подтверждение…");
+ for(let attempt=0;attempt<30;attempt++){
+  const result=await checkStatus();
+  if(result.verified&&result.phone)return result.phone;
+  await new Promise(resolve=>setTimeout(resolve,2000));
+ }
+ throw new Error("Telegram отправил контакт, но сервер ещё не получил подтверждение. Попробуй нажать кнопку ещё раз.");
+}
+registrationVerifyPhone.addEventListener("click",async()=>{
+ if(phoneVerificationRunning)return;
+ phoneVerificationRunning=true;
+ registrationVerifyPhone.disabled=true;
+ const oldText=registrationVerifyPhone.textContent;
+ registrationVerifyPhone.textContent="Ожидаем Telegram…";
+ try{
+  const phone=String(await requestVerifiedPhone()).trim();
+  if(!phone)throw new Error("Telegram не вернул номер телефона.");
+  registrationPhoneInput.value=phone;
+  registrationVerifyPhone.classList.add("hidden");
+  setPhoneVerificationStatus("✅ Номер подтверждён. Осталось указать имя и нажать «Зарегистрироваться».");
+ }catch(error){setPhoneVerificationStatus(error.message||"Не удалось подтвердить номер.",true);}
+ finally{phoneVerificationRunning=false;registrationVerifyPhone.disabled=false;registrationVerifyPhone.textContent=oldText;}
+});
+registrationForm.addEventListener("submit",async event=>{
+ event.preventDefault();
+ if(phoneVerificationRunning)return;
+ const name=document.getElementById("registrationName").value.trim();
+ if(name.length<2){alert("Укажи имя (не менее двух символов).");return;}
+ const initData=window.Telegram?.WebApp?.initData;
+ phoneVerificationRunning=true;
+ registrationSubmit.disabled=true;
+ registrationSubmit.textContent="Ожидаем подтверждение…";
+ try{
+  setPhoneVerificationStatus("Проверяем подтверждение Telegram…");
+  const phone=String(await requestVerifiedPhone()).trim();
+  if(!phone)throw new Error("Telegram не вернул подтверждённый номер. Открой чат с ботом и отправь свой контакт.");
+  const profileResponse=await fetch(REGISTRATION_API+"/api/customer/profile",{
+   method:"POST",headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({initData,name})
+  });
+  const profileResult=await profileResponse.json().catch(()=>({}));
+  if(!profileResponse.ok||!profileResult.ok)throw new Error(profileResult.error||"Не удалось сохранить профиль на сервере.");
+  const profile={name,phone,phoneVerified:true};
+  try{localStorage.setItem(PROFILE_KEY,JSON.stringify(profile));}
+  catch{throw new Error("Не удалось сохранить профиль на этом устройстве.");}
+  registrationPhoneInput.value=phone;
+  showRegistrationIfNeeded();
+  showToast("Телефон подтверждён","Регистрация завершена. Добро пожаловать в BROASTED!");
+ }catch(error){
+  setPhoneVerificationStatus(error.message||"Не удалось подтвердить номер.",true);
+  registrationSubmit.textContent="Повторить запрос";
+ }finally{
+  phoneVerificationRunning=false;
+  registrationSubmit.disabled=false;
+  if(!document.getElementById("registrationGate").classList.contains("hidden"))
+   registrationSubmit.textContent="Зарегистрироваться";
+ }
+});
+function updateRegistrationPhoneMode(){
+ registrationPhoneWrap.classList.add("hidden");
+ registrationPhoneInput.required=false;
+ phoneVerificationStatus.textContent="Номер телефона подтверждается через Telegram и подставляется автоматически.";
+}
+updateRegistrationPhoneMode();
+showRegistrationIfNeeded();
+restoreCustomerProfileFromServer();
+
+// Keep the Mini App in sync while the customer switches to the bot to share their contact.
+// This lets the registration finish as soon as Telegram delivers the verified contact.
+let phoneStatusWatchTimer=null;
+const phoneStatusWatchStartedAt=Date.now();
+async function refreshVerifiedPhoneFromTelegram(){
+ if(phoneVerificationRunning||document.getElementById("registrationGate").classList.contains("hidden"))return;
+ const initData=window.Telegram?.WebApp?.initData;
+ if(!initData)return;
+ try{
+  const response=await fetch(REGISTRATION_API+"/api/phone-status",{
+   method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})
+  });
+  const result=await response.json().catch(()=>({}));
+  if(!response.ok||!result.ok)return;
+  if(result.verified){
+   if(result.phone)registrationPhoneInput.value=result.phone;
+   registrationVerifyPhone.classList.add("hidden");
+   registrationPhoneWrap.classList.add("hidden");
+   registrationPhoneInput.required=false;
+   setPhoneVerificationStatus(result.phone
+    ? "✅ Номер подтверждён. Осталось указать имя."
+    : "⚠️ Подтверждение найдено, но номер не сохранён. Нажмите «Зарегистрироваться» — бот запросит контакт повторно.");
+   if(phoneStatusWatchTimer){clearInterval(phoneStatusWatchTimer);phoneStatusWatchTimer=null;}
+  }else if(!phoneVerificationStatus.textContent||phoneVerificationStatus.textContent.includes("Сначала подтвердите аккаунт")){
+   setPhoneVerificationStatus("Откройте чат с @BroastedZakaz_bot и нажмите «Поделиться моим номером». После подтверждения регистрация продолжится автоматически.");
+  }
+ }catch(error){
+  console.warn("BROASTED phone status check failed:",error);
+ }
+}
+function stopPhoneStatusWatch(){
+ if(phoneStatusWatchTimer){clearInterval(phoneStatusWatchTimer);phoneStatusWatchTimer=null;}
+}
+function startPhoneStatusWatch(){
+ if(phoneStatusWatchTimer||document.getElementById("registrationGate").classList.contains("hidden"))return;
+ refreshVerifiedPhoneFromTelegram();
+ phoneStatusWatchTimer=setInterval(()=>{
+  if(document.getElementById("registrationGate").classList.contains("hidden")||
+     Date.now()-phoneStatusWatchStartedAt>5*60*1000){stopPhoneStatusWatch();return;}
+  if(document.visibilityState==="visible")refreshVerifiedPhoneFromTelegram();
+ },12000);
+}
+document.addEventListener("visibilitychange",()=>{
+ if(document.visibilityState==="visible")refreshVerifiedPhoneFromTelegram();
+});
+window.addEventListener("focus",refreshVerifiedPhoneFromTelegram);
+startPhoneStatusWatch();
+const AVATAR_KEY="broasted_avatar_v1"+identitySuffix();
+function defaultAvatarData(){const id=appIdentity();let hash=2166136261;for(let i=0;i<id.length;i++){hash^=id.charCodeAt(i);hash=Math.imul(hash,16777619);}const palettes=[["#ed3045","#512d77"],["#65c7b5","#164b59"],["#f2c14e","#784421"],["#e879a8","#632b59"],["#8b9cff","#303b78"],["#b6d96c","#36552b"],["#ff7777","#713333"],["#b78cff","#49306d"]];const p=palettes[(hash>>>0)%palettes.length],eye=(hash>>>4)%3,mouth=(hash>>>7)%3;const eyes=eye===0?'<circle cx="38" cy="43" r="5" fill="#171717"/><circle cx="62" cy="43" r="5" fill="#171717"/>':eye===1?'<ellipse cx="38" cy="43" rx="4" ry="7" fill="#171717"/><ellipse cx="62" cy="43" rx="4" ry="7" fill="#171717"/>':'<circle cx="38" cy="43" r="7" fill="#fff"/><circle cx="62" cy="43" r="7" fill="#fff"/><circle cx="38" cy="43" r="3" fill="#171717"/><circle cx="62" cy="43" r="3" fill="#171717"/>';const mouths=['<path d="M38 62 Q50 75 62 62" fill="none" stroke="#171717" stroke-width="5" stroke-linecap="round"/>','<ellipse cx="50" cy="65" rx="8" ry="10" fill="#171717"/>','<path d="M38 65 Q50 55 62 65" fill="none" stroke="#171717" stroke-width="5" stroke-linecap="round"/>'];const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="49" fill="'+p[0]+'"/><path d="M14 31 Q5 8 28 20 M72 20 Q95 8 86 31" fill="none" stroke="'+p[1]+'" stroke-width="9" stroke-linecap="round"/><ellipse cx="50" cy="53" rx="34" ry="36" fill="#fff2d8"/><path d="M24 33 Q50 8 76 33" fill="none" stroke="'+p[1]+'" stroke-width="8" stroke-linecap="round"/>'+eyes+'<circle cx="29" cy="56" r="4" fill="#f28b86" opacity=".8"/><circle cx="71" cy="56" r="4" fill="#f28b86" opacity=".8"/>'+mouths[mouth]+'<circle cx="18" cy="78" r="5" fill="'+p[1]+'"/><circle cx="82" cy="78" r="5" fill="'+p[1]+'"/></svg>';return "data:image/svg+xml;charset=UTF-8,"+encodeURIComponent(svg);}function renderAccountAvatar(){const avatar=document.getElementById("accountAvatar");let src="";try{src=localStorage.getItem(AVATAR_KEY)||"";}catch{}const shown=src||defaultAvatarData();avatar.innerHTML='<img alt="Аватар профиля" src="'+shown+'">';renderAccountButton(shown);}function renderAccountButton(src=null){const button=document.getElementById("openAccount"),profile=loadCustomerProfile();if(src===null){try{src=localStorage.getItem(AVATAR_KEY)||"";}catch{src="";}src=src||defaultAvatarData();}button.innerHTML='<img alt="Аватар профиля" src="'+src+'" style="display:block;width:100%;height:100%;object-fit:cover;border-radius:50%">';button.title=profile?.name?("Личный кабинет: "+profile.name):"Личный кабинет";button.setAttribute("aria-label",button.title);}
+
+function accountEscape(value){const node=document.createElement("div");node.textContent=String(value??"");return node.innerHTML;}
+function renderAccountHistory(){const root=document.getElementById("accountOrderHistory"),visible=accountHistoryOrders.filter(order=>accountHistoryIds.includes(order.id)).slice().reverse();if(!visible.length){root.innerHTML='<p class="muted">История заказов пуста. Оформите заказ — он появится здесь.</p>';return;}root.innerHTML=visible.map(order=>{const label=({pending:"Ожидает подтверждения",accepted:"Принят",preparing:"Готовится",ready:"Готов",completed:"Выдан",cancelled:"Отменён"})[order.status]||order.status||"Новый";const history=Array.isArray(order.statusHistory)?order.statusHistory:[];const timeline=history.length?'<div class="muted" style="margin-top:7px">'+history.map(event=>accountEscape(({accepted:"Принят",preparing:"Готовится",ready:"Готов",completed:"Выдан",cancelled:"Отменён"})[event.status]||event.status)+' · '+accountEscape(new Date(event.at).toLocaleString("ru-RU"))).join("<br>")+'</div>':"";return '<div class="account-order"><div class="account-order-top"><b>'+accountEscape(order.id)+'</b><span>'+accountEscape(order.createdAt||"")+'</span></div><div class="muted" style="margin-top:6px">'+(order.mode==="delivery"?"Доставка":"Самовывоз")+(order.pickupTime&&order.pickupTime!=="ASAP"?' · Приготовить к '+accountEscape(order.pickupTime):' · Как можно скорее')+' · <b>'+accountEscape(label)+'</b></div>'+timeline+'<div class="account-order-items">'+(Array.isArray(order.items)?order.items.map(item=>accountEscape(item.name)+" × "+Number(item.qty||0)).join("<br>"):"")+'</div><div style="text-align:right;margin-top:8px;font-weight:800">'+money(order.total||0)+'</div><div class="account-order-actions"><button type="button" data-repeat-order="'+accountEscape(order.id)+'">Повторить заказ</button><button type="button" data-hide-order="'+accountEscape(order.id)+'">Удалить из истории</button></div></div>';}).join("");}
+document.getElementById("accountOrderHistory").addEventListener("click",async event=>{const remove=event.target.closest("[data-hide-order]");if(remove){const id=remove.dataset.hideOrder;if(!confirm("Убрать этот заказ только из вашей истории? В админ-панели он останется."))return;accountHistoryIds=accountHistoryIds.filter(value=>value!==id);accountHistoryOrders=accountHistoryOrders.filter(value=>value.id!==id);saveAccountHistoryIds();saveAccountHistoryOrders();renderAccountHistory();showToast("Заказ скрыт из истории","В админ-панели заказ сохранён.");return;}const repeat=event.target.closest("[data-repeat-order]");if(!repeat)return;const order=accountHistoryOrders.find(item=>item.id===repeat.dataset.repeatOrder);if(!order)return;await syncSharedStopList();let added=0,skipped=[];for(const item of order.items||[]){let product=products.find(value=>item.id!=null&&String(value.id)===String(item.id));const itemName=String(item.name||item.n||"").trim().toLocaleLowerCase("ru-RU");if(!product&&itemName){const matches=products.filter(value=>String(value.n||"").trim().toLocaleLowerCase("ru-RU")===itemName);if(matches.length===1)product=matches[0];else if(matches.length>1){const details=value=>[value.d,value.composition].map(part=>String(part||"").trim().toLocaleLowerCase("ru-RU")).filter(Boolean).join("|");const oldDetails=details(item);if(oldDetails)product=matches.find(value=>details(value)===oldDetails);}}if(!product){skipped.push(item.name||item.n||"Позиция (не удалось определить вариант)");continue;}if(isProductStopped(product.id)){skipped.push(product.n+" (в стоп-листе)");continue;}const stock=getStock(product.id),current=cart[String(product.id)]||0,requested=Number(item.qty)||0,allowed=stock===null?requested:Math.max(0,Math.min(requested,stock-current));if(allowed>0){cart[String(product.id)]=current+allowed;added+=allowed;}if(allowed<requested)skipped.push(product.n);}if(!added){alert("Не удалось повторить заказ: все позиции отсутствуют или закончились.");return;}updateCart();renderMenu();document.getElementById("accountModal").classList.add("hidden");checkout.classList.remove("hidden");renderPickupTimeOptions();checkout.scrollIntoView({behavior:"smooth",block:"start"});showToast("Заказ повторён",added+" шт. добавлено в корзину"+(skipped.length?". Пропущено: "+skipped.join(", "):"."));});
+async function syncCustomerOrderStatuses(){const initData=window.Telegram?.WebApp?.initData;if(!initData)return;try{const response=await fetch(REGISTRATION_API+"/api/customer/orders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})});const result=await response.json().catch(()=>({}));if(!response.ok||!result.ok||!Array.isArray(result.orders))return;for(const serverOrder of result.orders){const id=serverOrder.orderId;let local=accountHistoryOrders.find(order=>order.id===id);if(!local){local={id,createdAt:new Date(serverOrder.createdAt).toLocaleString("ru-RU"),items:serverOrder.items||[],total:serverOrder.total||0,mode:serverOrder.mode||"pickup",pickupTime:serverOrder.pickupTime||"ASAP"};accountHistoryOrders.push(local);}Object.assign(local,{pickupTime:serverOrder.pickupTime||local.pickupTime||"ASAP",status:serverOrder.status,statusUpdatedAt:serverOrder.statusUpdatedAt,statusHistory:serverOrder.statusHistory||[],items:serverOrder.items||local.items,total:serverOrder.total??local.total,mode:serverOrder.mode||local.mode});if(!accountHistoryIds.includes(id))accountHistoryIds.push(id);}saveAccountHistoryIds();saveAccountHistoryOrders();renderAccountHistory();}catch(error){/* A later refresh will retry. */}}
+function openAccount(){const profile=loadCustomerProfile()||{};document.getElementById("accountName").value=profile.name||"";document.getElementById("accountPhone").value=profile.phone||"";renderAccountAvatar();renderAccountHistory();document.getElementById("accountModal").classList.remove("hidden");syncCustomerOrderStatuses();}
+renderAccountButton();
+document.getElementById("refreshCustomerOrders").onclick=()=>syncCustomerOrderStatuses();
+setInterval(()=>{if(!document.getElementById("accountModal").classList.contains("hidden"))syncCustomerOrderStatuses();},30000);
+document.getElementById("openAccount").onclick=openAccount;
+document.getElementById("closeAccount").onclick=()=>document.getElementById("accountModal").classList.add("hidden");
+document.getElementById("accountModal").addEventListener("click",e=>{if(e.target.id==="accountModal")document.getElementById("accountModal").classList.add("hidden");});
+document.getElementById("deleteAccount").onclick=async()=>{if(!confirm("Удалить профиль BROASTED и все связанные с ним заказы? Это действие необратимо."))return;const button=document.getElementById("deleteAccount"),original=button.textContent,initData=window.Telegram?.WebApp?.initData;if(!initData){alert("Откройте приложение через Telegram и повторите удаление.");return;}button.disabled=true;button.textContent="Удаляем…";try{const response=await fetch(REGISTRATION_API+"/api/customer/delete-profile",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})});const result=await response.json().catch(()=>({}));if(!response.ok||!result.ok)throw new Error(result.error||"Не удалось удалить профиль с сервера.");const keys=["broasted_customer_profile_v1","broasted_avatar_v1","broasted_cart_v1","broasted_favorites_v1","broasted_order_history_v1","broasted_delivery_address_v1","broasted_saved_addresses_v1","broasted_account_history_ids_v1","broasted_account_history_orders_v1"];for(const key of keys){try{localStorage.removeItem(key+identitySuffix());}catch{}}alert("Профиль и связанные с ним данные удалены с сервера. Приложение перезапустится.");window.location.reload();}catch(error){alert(String(error?.message||"Не удалось удалить профиль. Попробуйте ещё раз."));button.disabled=false;button.textContent=original;}};
+document.getElementById("saveAccount").onclick=()=>{const name=document.getElementById("accountName").value.trim();if(name.length<2){alert("Имя должно содержать не менее двух символов.");return;}const verifiedProfile=loadCustomerProfile();if(!verifiedProfile||!verifiedProfile.phone||verifiedProfile.phoneVerified!==true){alert("Не удалось проверить подтверждённый номер. Перезапустите приложение через Telegram.");return;}const profile={name,phone:verifiedProfile.phone,phoneVerified:true};try{localStorage.setItem(PROFILE_KEY,JSON.stringify(profile));const saved=JSON.parse(localStorage.getItem(PROFILE_KEY)||"null");if(!saved||saved.name!==name||saved.phone!==verifiedProfile.phone||saved.phoneVerified!==true)throw new Error("profile verification failed");}catch{alert("Не удалось сохранить изменения профиля на этом устройстве.");return;}applyCustomerProfile(profile);document.getElementById("registrationName").value=name;document.getElementById("registrationPhone").value=verifiedProfile.phone;renderAccountButton();document.getElementById("accountModal").classList.add("hidden");showToast("Профиль обновлён","Имя и номер телефона сохранены.");};
+document.getElementById("avatarUpload").onchange=event=>{const file=event.target.files?.[0];if(!file)return;if(!file.type.startsWith("image/")){alert("Выберите изображение.");return;}if(file.size>8*1024*1024){alert("Размер изображения — не более 8 МБ.");return;}const reader=new FileReader();reader.onload=()=>{const img=new Image();img.onload=()=>{const canvas=document.createElement("canvas"),side=256;canvas.width=side;canvas.height=side;const ctx=canvas.getContext("2d"),scale=Math.max(side/img.width,side/img.height),w=img.width*scale,h=img.height*scale;ctx.drawImage(img,(side-w)/2,(side-h)/2,w,h);try{localStorage.setItem(AVATAR_KEY,canvas.toDataURL("image/jpeg",.82));renderAccountAvatar();showToast("Аватар обновлён","Фото сохранено на этом устройстве.");}catch{alert("Не удалось сохранить фото. Попробуйте изображение поменьше.");}};img.onerror=()=>alert("Не удалось открыть это изображение.");img.src=reader.result;};reader.readAsDataURL(file);};
+document.getElementById("removeAvatar").onclick=()=>{localStorage.removeItem(AVATAR_KEY);renderAccountAvatar();document.getElementById("avatarUpload").value="";};
+const products=[];
+const PRODUCTS_KEY="broasted_products_v1";
+const CATEGORIES_KEY="broasted_categories_v1";
+let legacyProductCache=[];try{const cached=JSON.parse(localStorage.getItem(PRODUCTS_KEY)||"[]");if(Array.isArray(cached)){legacyProductCache=cached;products.push(...cached.filter(product=>product&&typeof product==="object"&&product.id!==undefined));}}catch{}
+let productCategories=[];
+try{const savedCategories=JSON.parse(localStorage.getItem(CATEGORIES_KEY)||"[]");if(Array.isArray(savedCategories))productCategories=savedCategories.filter(x=>typeof x==="string"&&x.trim());}catch{}
+products.forEach(p=>{if(p.c&&!productCategories.includes(p.c))productCategories.push(p.c);});
+function saveCategories(){try{localStorage.setItem(CATEGORIES_KEY,JSON.stringify(productCategories));}catch{}persistSharedMenu();}
+let sharedMenuLoaded=false,sharedMenuExists=false,menuSaveQueue=Promise.resolve(),sharedMenuRequestPromise=null;
+async function persistSharedMenu(){if(!sharedMenuLoaded||!currentAdminAccess?.allowed)return;const snapshot={products:JSON.parse(JSON.stringify(products)),categories:[...productCategories],productStocks:{...productStocks}};menuSaveQueue=menuSaveQueue.catch(()=>{}).then(()=>adminApi("/api/admin/menu",snapshot));try{await menuSaveQueue;}catch(error){showToast("Не удалось сохранить меню",error.message||"Проверь подключение.");}}
+function saveProducts(){try{localStorage.setItem(PRODUCTS_KEY,JSON.stringify(products));}catch{}persistSharedMenu();}
+async function fetchSharedMenuData(){if(!sharedMenuRequestPromise){sharedMenuRequestPromise=(async()=>{const response=await fetch(REGISTRATION_API+"/api/menu");const result=await response.json();if(!response.ok||!result.ok)throw new Error(result.error||"Не удалось загрузить меню.");return result;})();}try{return await sharedMenuRequestPromise;}finally{sharedMenuRequestPromise=null;}}
+async function loadSharedMenu(){try{const result=await fetchSharedMenuData();if(result){if(["auto","open","closed"].includes(result.workMode)){workMode=result.workMode;try{localStorage.setItem(WORK_MODE_KEY,workMode);}catch{}}if(Array.isArray(result.products)){sharedMenuExists=true;products.splice(0,products.length,...result.products.map(product=>{const legacy=legacyProductCache.find(item=>String(item.id)===String(product.id));return {...product,...((product.w===undefined||product.w==="")&&legacy?.w!==undefined?{w:legacy.w,wu:legacy.wu||"г"}:{})};}));if(Array.isArray(result.categories))productCategories.splice(0,productCategories.length,...result.categories);if(result.productStocks&&typeof result.productStocks==="object"&&!Array.isArray(result.productStocks))productStocks={...productStocks,...result.productStocks};if(result.stoppedProducts&&typeof result.stoppedProducts==="object")stoppedProducts=result.stoppedProducts;localStorage.setItem(STOCK_KEY,JSON.stringify(productStocks));localStorage.setItem(PRODUCTS_KEY,JSON.stringify(products));localStorage.setItem(CATEGORIES_KEY,JSON.stringify(productCategories));saveStopList();}}}catch(error){}sharedMenuLoaded=true;}
+async function syncSharedStopList(){try{const result=await fetchSharedMenuData();if(result){let changed=false;if(result.stoppedProducts&&typeof result.stoppedProducts==="object"){stoppedProducts=result.stoppedProducts;saveStopList();changed=true;}if(["auto","open","closed"].includes(result.workMode)&&result.workMode!==workMode){workMode=result.workMode;try{localStorage.setItem(WORK_MODE_KEY,workMode);}catch{}changed=true;updateWorkStatus();}if(changed)renderMenu();if(!document.getElementById("adminPanel").classList.contains("hidden"))renderStopManager();}}catch(error){}}
+const CART_KEY="broasted_cart_v1"+identitySuffix();
+function loadCart(){try{const saved=JSON.parse(localStorage.getItem(CART_KEY)||"{}");if(!saved||typeof saved!=="object"||Array.isArray(saved))return {};const valid={};for(const [id,qty] of Object.entries(saved)){if(products.some(p=>String(p.id)===id)&&Number.isInteger(qty)&&qty>0)valid[id]=qty;}return valid;}catch{return {};}}
+const FAVORITES_KEY="broasted_favorites_v1"+identitySuffix();
+function loadFavorites(){try{const saved=JSON.parse(localStorage.getItem(FAVORITES_KEY)||"[]");return Array.isArray(saved)?saved.map(String).filter(id=>products.some(p=>String(p.id)===id)):[];}catch{return [];}}
+let favorites=loadFavorites();
+const ORDER_HISTORY_KEY="broasted_order_history_v1"+identitySuffix();
+function loadOrderHistory(){try{const saved=JSON.parse(localStorage.getItem(ORDER_HISTORY_KEY)||"[]");return Array.isArray(saved)?saved.filter(x=>x&&x.id!==undefined&&Number.isFinite(Number(x.orders))&&Number(x.orders)>0).map(x=>({id:String(x.id),orders:Number(x.orders),units:Math.max(0,Number(x.units)||0),lastOrderedAt:Number(x.lastOrderedAt)||0})):[];}catch{return [];}}
+let orderHistory=loadOrderHistory();
+function saveOrderHistory(){try{localStorage.setItem(ORDER_HISTORY_KEY,JSON.stringify(orderHistory));}catch{showToast("История не сохранена","Проверьте память устройства.");}}
+function recordOrderedItems(items){const now=Date.now();for(const item of items){let entry=orderHistory.find(x=>x.id===String(item.id));if(!entry){entry={id:String(item.id),orders:0,units:0,lastOrderedAt:0};orderHistory.push(entry);}entry.orders+=1;entry.units+=Number(item.qty)||0;entry.lastOrderedAt=now;}saveOrderHistory();}
+function orderedProducts(){return orderHistory.slice().sort((a,b)=>b.orders-a.orders||b.lastOrderedAt-a.lastOrderedAt).map(entry=>({entry,product:products.find(p=>String(p.id)===entry.id)})).filter(x=>x.product);}
+function saveFavorites(){try{localStorage.setItem(FAVORITES_KEY,JSON.stringify(favorites));}catch{showToast("Не удалось сохранить избранное","Проверьте память устройства.");}}
+function toggleFavorite(id){id=String(id);favorites=favorites.includes(id)?favorites.filter(x=>x!==id):[...favorites,id];saveFavorites();renderMenu();if(!document.getElementById("productModal").classList.contains("hidden"))openProductModal(id);}
+let cart=loadCart(),category="Все",mode="pickup";
+function saveCart(){try{localStorage.setItem(CART_KEY,JSON.stringify(cart));}catch{showToast("Корзина не сохранена","Недостаточно места в памяти устройства.");}}
+const WORK_MODE_KEY="broasted_work_mode_v1";
+let workMode="auto";try{workMode=localStorage.getItem(WORK_MODE_KEY)||"auto";}catch{}
+const MOSCOW_TZ="Europe/Moscow";
+function moscowClock(){const parts=new Intl.DateTimeFormat("en-GB",{timeZone:MOSCOW_TZ,hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(new Date());return Number(parts.find(x=>x.type==="hour").value)*60+Number(parts.find(x=>x.type==="minute").value);}
+ let pickupTimeMode="ASAP";
+function renderPickupTimeOptions(){document.querySelectorAll("[data-pickup-mode]").forEach(button=>button.classList.toggle("selected",button.dataset.pickupMode===pickupTimeMode));document.getElementById("pickupTimeWrap")?.classList.toggle("hidden",pickupTimeMode!=="scheduled");}
+document.querySelectorAll("[data-pickup-mode]").forEach(button=>button.addEventListener("click",()=>{pickupTimeMode=button.dataset.pickupMode;renderPickupTimeOptions();}));
+function getRequestedPickupTime(){if(pickupTimeMode==="ASAP")return "ASAP";const input=document.getElementById("pickupTime"),value=String(input?.value||"").trim();if(!value)throw new Error("Укажите время, к которому вы придёте.");const match=/^(\d{2}):(\d{2})$/.exec(value);if(!match)throw new Error("Укажите время в формате ЧЧ:ММ.");const hour=Number(match[1]),minute=Number(match[2]),requested=hour*60+minute;if(hour>23||minute>59||requested>1350)throw new Error("Последнее время приготовления — 22:30.");const parts=new Intl.DateTimeFormat("en-GB",{timeZone:MOSCOW_TZ,hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).formatToParts(new Date());const now=Number(parts.find(x=>x.type==="hour").value)*60+Number(parts.find(x=>x.type==="minute").value)+Number(parts.find(x=>x.type==="second").value)/60;if(requested<now+10)throw new Error("Выберите время минимум через 10 минут от текущего.");return value;}
+
+function isRestaurantOpen(){if(workMode==="open")return true;if(workMode==="closed")return false;const t=moscowClock();return t>=690&&t<1350;}
+function updateWorkStatus(){const open=isRestaurantOpen(),el=document.getElementById("workStatus");if(el){el.className="work-status "+(open?"open":"closed");el.textContent=open?"Открыто · принимаем заказы до 22:30":"Закрыто · откроемся в 11:30";}const modeLabel=document.getElementById("adminWorkMode");if(modeLabel)modeLabel.textContent=workMode==="auto"?"По расписанию":workMode==="open"?"Открыто вручную":"Закрыто вручную";document.querySelectorAll("[data-work-mode]").forEach(b=>b.classList.toggle("selected",b.dataset.workMode===workMode));const orderButton=document.getElementById("placeOrder");if(orderButton){orderButton.disabled=false;orderButton.textContent=open?"Подтвердить заказ":"Приём заказов закрыт";orderButton.style.opacity=open?"1":".65";}}
+const money=n=>n.toLocaleString("ru-RU")+" ₽";
+function renderCats(){let cats=["Все","Избранное","Вы заказывали",...productCategories];categories.innerHTML=cats.map(c=>'<button class="chip '+(c===category?'active':'')+'" data-cat="'+safeText(c)+'">'+safeText(c)+(c==="Избранное"?" ("+favorites.length+")":c==="Вы заказывали"?" ("+orderedProducts().length+")":"")+'</button>').join("");}
+function renderCategorySelect(){const select=document.getElementById("newProductCategory");if(!select)return;const current=select.value;select.innerHTML='<option value="">— Сначала выбери категорию —</option>'+productCategories.map(c=>'<option value="'+safeText(c)+'">'+safeText(c)+'</option>').join("");if(productCategories.includes(current))select.value=current;else select.value="";select.disabled=!productCategories.length;const button=document.getElementById("addProduct");button.disabled=!productCategories.length||!select.value;button.style.opacity=button.disabled?".5":"1";}function renderCategoryManager(){const target=document.getElementById("categoryManager");if(!target)return;target.innerHTML=productCategories.map(cat=>'<div class="product-admin-row"><span>'+safeText(cat)+' <small class="muted">· '+products.filter(p=>p.c===cat).length+' товаров</small></span><div style="display:flex;gap:6px;flex-wrap:wrap"><button data-edit-category="'+safeText(cat)+'">Изменить</button><button data-remove-category="'+safeText(cat)+'">Удалить</button></div></div>').join("")||'<p class="muted">Категорий пока нет.</p>';renderCategorySelect();}
+function productDetails(x){return {composition:x.composition||"Состав не указан.",kbju:x.kbju||"КБЖУ не указано."};}
+function renderMenu(){renderCats();let list=category==="Избранное"?products.filter(x=>favorites.includes(String(x.id))):category==="Вы заказывали"?orderedProducts().map(x=>x.product):products.filter(x=>category==="Все"||x.c===category);list=list.filter(x=>!isIndefinitelyStopped(x.id));menu.innerHTML=list.map(x=>{const stock=getStock(x.id),stopped=isProductStopped(x.id),out=stock!==null&&stock===0,history=orderHistory.find(h=>h.id===String(x.id)),qty=Number(cart[String(x.id)]||0),addLocked=stopped||out||!canAddProduct(x.id)||!isRestaurantOpen();return '<article class="item '+(stopped||out?"stopped":"")+'" data-product="'+x.id+'"><div class="food">'+(x.image?'<img src="'+x.image+'" alt="'+safeText(x.n)+'" style="width:100%;height:100%;object-fit:cover">':'<div class="image-placeholder" aria-label="Фото не загружено"></div>')+(qty?'<span class="in-cart-badge" aria-label="В корзине '+qty+'">'+qty+'</span>':'')+'</div><div class="info"><div class="name">'+safeText(x.n)+'</div><div class="desc">'+safeText(x.d)+'</div>'+(x.w?'<div class="muted">Количество: '+safeText(x.w)+' '+safeText(x.wu||"г")+'</div>':'')+(category==="Вы заказывали"&&history?'<div class="card-meta muted">Заказывали: '+history.orders+' '+(history.orders===1?"раз":history.orders<5?"раза":"раз")+' · '+history.units+' шт.</div>':'<div class="card-meta muted">Нажмите, чтобы посмотреть состав и КБЖУ</div>')+(stopped?'<div class="stock-label">Временно в стоп-листе</div>':(out?'<div class="stock-label">Нет в наличии</div>':(stock!==null?'<div class="stock-label">'+stockLabel(x.id)+'</div>':(!isRestaurantOpen()?'<div class="stock-label">Приём заказов с 11:30 до 22:30</div>':""))))+'<div class="buy"><span class="price">'+money(x.p)+'</span><button class="favorite-btn '+(favorites.includes(String(x.id))?"active":"")+'" data-fav-toggle="'+x.id+'" aria-label="Избранное">&#9734;</button>'+(qty?'<div class="qty-stepper"><button type="button" data-dec="'+x.id+'" aria-label="Уменьшить количество">−</button><span class="qty-count">'+qty+'</span><button type="button" data-add="'+x.id+'" aria-label="Увеличить количество" '+(addLocked?"disabled":"")+'>＋</button></div>':'<button class="add" data-add="'+x.id+'" '+(addLocked?"disabled":"")+'>'+(stopped||out?"Нет в наличии":(!isRestaurantOpen()?"Закрыто":(!canAddProduct(x.id)?"Лимит в корзине":"＋")))+'</button>')+'</div></div></article>';}).join("")||(category==="Вы заказывали"?'<div class="muted" style="padding:18px">Вы пока ничего не заказывали. Здесь появятся ваши блюда после первого заказа.</div>':category==="Избранное"?'<div class="muted" style="padding:18px">Здесь пока пусто. Добавьте понравившиеся блюда в избранное </div>':'<div class="muted" style="padding:18px">В этой категории пока нет блюд.</div>');}
+
+function updateCart(){saveCart();let entries=Object.entries(cart).filter(([id,q])=>q>0);let qty=entries.reduce((s,[id,q])=>s+q,0),total=entries.reduce((s,[id,q])=>{const product=products.find(x=>String(x.id)===String(id));return s+(Number(product?.p)||0)*q;},0);count.textContent=qty;sum.textContent=money(total)+" →";document.getElementById("total").textContent=money(total);cartLines.innerHTML=entries.length?entries.map(([id,q])=>{let x=products.find(p=>String(p.id)===String(id)),stock=getStock(id),atLimit=stock!==null&&q>=stock;if(!x)return "";return '<div class="cart-item"><div class="cart-item-info">'+safeText(x.n)+'<br><small class="muted">'+money(x.p)+(stock!==null?' · Остаток: '+stock+' шт.':'')+'</small></div><div class="cart-item-controls"><button class="chip" data-dec="'+id+'" aria-label="Уменьшить количество">−</button><span class="cart-item-qty">'+q+'</span><button class="chip" data-inc="'+id+'" aria-label="Увеличить количество" '+(atLimit?'disabled':'')+'>＋</button></div><b class="cart-item-price">'+money(x.p*q)+'</b></div>'}).join(""):'Корзина пока пуста';document.getElementById("clearCart").style.display=entries.length?"block":"none";}
+function openProductModal(id){const x=products.find(p=>String(p.id)===String(id));if(!x)return;const d=productDetails(x),stopped=isProductStopped(x.id),stock=getStock(x.id),out=stock!==null&&stock===0,fav=favorites.includes(String(x.id)),description=String(x.d||"");document.getElementById("productModalContent").innerHTML=(x.image?'<div class="product-modal-photo"><img src="'+x.image+'" alt="'+safeText(x.n)+'" style="display:block;width:100%;max-height:300px;object-fit:contain;border-radius:14px;background:#111"></div>':'<div class="image-placeholder product-modal-placeholder">Фото не загружено</div>')+'<div class="product-modal-title">'+safeText(x.n)+'</div>'+'<div class="product-description-preview" id="productDescriptionText">'+safeText(description)+'</div>'+(description.length>110?'<button type="button" class="product-description-toggle" id="productDescriptionToggle">Читать далее</button>':'')+'<div class="product-modal-section"><b>Состав</b>'+safeText(d.composition)+'</div><div class="product-modal-section"><b>КБЖУ на 100 г</b><div class="product-modal-kbju">'+safeText(d.kbju)+'</div><small class="muted">Показатели указаны на карточке товара</small></div><div class="product-modal-section"><b>Цена</b>'+money(x.p)+'</div>'+(stock!==null?'<div class="product-modal-section"><b>Наличие</b>'+stockLabel(x.id)+'</div>':'')+'<button class="product-modal-favorite '+(fav?'active':'')+'" data-fav-toggle="'+x.id+'">'+(fav?'Убрать из избранного':'Добавить в избранное')+'</button><div class="product-modal-qty" style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:16px"><span>В корзине: <b>'+Number(cart[String(x.id)]||0)+'</b></span><span style="display:flex;gap:8px"><button type="button" class="chip" data-dec="'+x.id+'" aria-label="Уменьшить количество">−</button><button type="button" class="chip" data-modal-add="'+x.id+'" aria-label="Увеличить количество" '+(stopped||out||!canAddProduct(x.id)||!isRestaurantOpen()?'disabled':'')+'>＋</button></span></div>';const descriptionToggle=document.getElementById("productDescriptionToggle");if(descriptionToggle)descriptionToggle.onclick=()=>{const text=document.getElementById("productDescriptionText"),expanded=text.classList.toggle("expanded");descriptionToggle.textContent=expanded?"Свернуть":"Читать далее";};document.getElementById("productModal").classList.remove("hidden");}
+
+document.getElementById("closeProductModal").onclick=()=>document.getElementById("productModal").classList.add("hidden");
+document.getElementById("productModal").addEventListener("click",e=>{if(e.target.id==="productModal")document.getElementById("productModal").classList.add("hidden");});
+document.getElementById("clearCart").onclick=()=>{if(!Object.values(cart).some(q=>q>0))return;cart={};updateCart();showToast("Корзина очищена","Все товары удалены.");};
+document.addEventListener("click",e=>{let fav=e.target.closest("[data-fav-toggle]");if(fav){e.preventDefault();e.stopPropagation();toggleFavorite(fav.dataset.favToggle);return;}let dec=e.target.closest("[data-dec]");if(dec){e.preventDefault();e.stopPropagation();let id=String(dec.dataset.dec);cart[id]=Math.max(0,(cart[id]||0)-1);if(!cart[id])delete cart[id];updateCart();renderMenu();if(!document.getElementById("productModal").classList.contains("hidden"))openProductModal(id);return;}let c=e.target.closest("[data-cat]");if(c){category=c.dataset.cat;renderMenu()}let a=e.target.closest("[data-add]");if(a){e.preventDefault();e.stopPropagation();if(!isRestaurantOpen()){showToast("Ресторан закрыт","Приём заказов — ежедневно с 11:30 до 22:30.");return;}tryAddToCart(a.dataset.add);return;}let inc=e.target.closest("[data-inc]");if(inc){e.preventDefault();e.stopPropagation();if(!isRestaurantOpen()){showToast("Ресторан закрыт","Приём заказов — ежедневно с 11:30 до 22:30.");return;}tryAddToCart(inc.dataset.inc);return;}let modalAdd=e.target.closest("[data-modal-add]");if(modalAdd){e.preventDefault();e.stopPropagation();const id=modalAdd.dataset.modalAdd;if(!isRestaurantOpen()){showToast("Ресторан закрыт","Приём заказов — ежедневно с 11:30 до 22:30.");return;}tryAddToCart(id);openProductModal(id);return;}let product=e.target.closest("[data-product]");if(product){openProductModal(product.dataset.product);return;}});
+openCart.onclick=()=>{checkout.classList.toggle("hidden");if(!checkout.classList.contains("hidden"))renderPickupTimeOptions();checkout.scrollIntoView({behavior:"smooth",block:"start"})};
+document.querySelectorAll("[data-mode]").forEach(b=>b.onclick=()=>{mode=b.dataset.mode;document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("selected",x===b));addressWrap.classList.toggle("hidden",mode!=="delivery");if(mode==="delivery"&&namedAddresses.length===1)applyNamedAddress(0)});
+const streetInput=document.getElementById("streetInput"),houseInput=document.getElementById("houseInput"),apartmentInput=document.getElementById("apartmentInput");
+let selectedStreet="",selectedHouse="",streetTimer=null,selectedDeliveryPoint=null,deliveryMap=null;
+const DELIVERY_ADDRESS_KEY="broasted_delivery_address_v1"+identitySuffix();
+const addressFieldIds=["streetInput","houseInput","corpusInput","structureInput","paradeInput","floorInput","apartmentInput","intercomInput"];
+function saveDeliveryAddress(){try{const values={};addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el)values[id]=el.value;});values.selectedStreet=selectedStreet;values.deliveryPoint=selectedDeliveryPoint;localStorage.setItem(DELIVERY_ADDRESS_KEY,JSON.stringify(values));}catch{}}
+function restoreDeliveryAddress(){try{const saved=JSON.parse(localStorage.getItem(DELIVERY_ADDRESS_KEY)||"null");if(!saved||typeof saved!=="object")return;addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el&&typeof saved[id]==="string")el.value=saved[id];});selectedStreet=typeof saved.selectedStreet==="string"?saved.selectedStreet:"";selectedDeliveryPoint=saved.deliveryPoint&&Number.isFinite(Number(saved.deliveryPoint.lat))&&Number.isFinite(Number(saved.deliveryPoint.lon))?{lat:Number(saved.deliveryPoint.lat),lon:Number(saved.deliveryPoint.lon)}:null;selectedHouse=document.getElementById("houseInput").value.trim();}catch{}}
+restoreDeliveryAddress();
+addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el)el.addEventListener("input",saveDeliveryAddress);});
+window.addEventListener("pagehide",saveDeliveryAddress);
+const SAVED_ADDRESSES_KEY="broasted_saved_addresses_v1"+identitySuffix();
+function loadNamedAddresses(){try{const list=JSON.parse(localStorage.getItem(SAVED_ADDRESSES_KEY)||"[]");return Array.isArray(list)?list.filter(x=>x&&typeof x.name==="string"&&x.values&&typeof x.values==="object"):[];}catch{return [];}}
+let namedAddresses=loadNamedAddresses();
+function persistNamedAddresses(){try{localStorage.setItem(SAVED_ADDRESSES_KEY,JSON.stringify(namedAddresses));}catch{alert("Не удалось сохранить адреса на этом устройстве.");}}
+function captureAddress(){const values={};addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el)values[id]=el.value;});values.selectedStreet=selectedStreet;values.deliveryPoint=selectedDeliveryPoint;return values;}
+function renderNamedAddresses(selected=""){const select=document.getElementById("savedAddressSelect"),picker=document.getElementById("namedAddressPickerRow"),single=document.getElementById("singleSavedAddressRow"),singleName=document.getElementById("singleSavedAddressName"),add=document.getElementById("addAnotherAddress"),editor=document.getElementById("savedAddressEditorRow");if(!select||!picker||!single||!add||!editor)return;const count=namedAddresses.length;single.classList.toggle("hidden",count!==1);picker.classList.toggle("hidden",count<2);add.classList.toggle("hidden",count===0);editor.classList.toggle("hidden",count>0);if(count===1){singleName.textContent="Адрес доставки: "+namedAddresses[0].name;}select.innerHTML='<option value="">Выберите адрес доставки</option>'+namedAddresses.map((item,index)=>'<option value="'+index+'">'+safeText(item.name)+'</option>').join("");select.value=count>1?selected:"";}
+function applyNamedAddress(index){const item=namedAddresses[index];if(!item)return;addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el)el.value=typeof item.values[id]==="string"?item.values[id]:"";});selectedStreet=typeof item.values.selectedStreet==="string"?item.values.selectedStreet:document.getElementById("streetInput").value.trim();selectedDeliveryPoint=item.values.deliveryPoint&&Number.isFinite(Number(item.values.deliveryPoint.lat))&&Number.isFinite(Number(item.values.deliveryPoint.lon))?{lat:Number(item.values.deliveryPoint.lat),lon:Number(item.values.deliveryPoint.lon)}:null;selectedHouse=document.getElementById("houseInput").value.trim();saveDeliveryAddress();showToast("Адрес выбран",item.name);}
+renderNamedAddresses();
+document.getElementById("saveNamedAddress").addEventListener("click",()=>{const name=document.getElementById("savedAddressName").value.trim();const values=captureAddress();if(name.length<2){alert("Укажи название адреса, например «Дом» или «Работа».");return;}if(!values.streetInput.trim()||!values.houseInput.trim()){alert("Сначала заполни улицу и дом.");return;}const existing=namedAddresses.findIndex(x=>x.name.toLocaleLowerCase()===name.toLocaleLowerCase());const entry={name,values};if(existing>=0){if(!confirm("Адрес с таким названием уже есть. Обновить его?"))return;namedAddresses[existing]=entry;renderNamedAddresses(String(existing));}else{namedAddresses.push(entry);renderNamedAddresses(String(namedAddresses.length-1));}persistNamedAddresses();document.getElementById("savedAddressName").value="";document.getElementById("savedAddressEditorRow").classList.add("hidden");renderNamedAddresses(namedAddresses.length>1?String(namedAddresses.length-1):"");showToast("Адрес сохранён",name);});
+document.getElementById("savedAddressSelect").addEventListener("change",event=>{if(event.target.value!=="")applyNamedAddress(Number(event.target.value));});
+document.getElementById("deleteSingleAddress").addEventListener("click",()=>{if(namedAddresses.length!==1)return;const item=namedAddresses[0];if(!confirm('Удалить адрес «'+item.name+'»?'))return;namedAddresses=[];persistNamedAddresses();renderNamedAddresses();document.getElementById("savedAddressEditorRow").classList.remove("hidden");showToast("Адрес удалён",item.name);});
+document.getElementById("addAnotherAddress").addEventListener("click",()=>{document.getElementById("savedAddressEditorRow").classList.remove("hidden");document.getElementById("savedAddressName").focus();});
+document.getElementById("deleteNamedAddress").addEventListener("click",()=>{const select=document.getElementById("savedAddressSelect");if(select.value===""){alert("Сначала выбери адрес для удаления.");return;}const index=Number(select.value),item=namedAddresses[index];if(!item||!confirm('Удалить адрес «'+item.name+'»?'))return;namedAddresses.splice(index,1);persistNamedAddresses();renderNamedAddresses();if(!namedAddresses.length)document.getElementById("savedAddressEditorRow").classList.remove("hidden");showToast("Адрес удалён",item.name);});
+function hideAddressSuggestions(){document.getElementById("streetSuggestions").classList.add("hidden");}
+function renderAddressSuggestions(target,items,onPick){target.innerHTML=items.map((item,index)=>'<button type="button" class="address-suggestion" data-address-index="'+index+'">'+safeText(item.label)+'</button>').join("");target.classList.toggle("hidden",!items.length);target.querySelectorAll("button").forEach((button,index)=>button.onclick=()=>onPick(items[index]));}
+async function photonSearch(query){const url="https://photon.komoot.io/api/?q="+encodeURIComponent(query)+"&limit=12&lang=default&lat=59.9343&lon=30.3351";const response=await fetch(url);if(!response.ok)throw new Error("Address lookup failed");const data=await response.json();return Array.isArray(data.features)?data.features:[];}
+const DELIVERY_MAP_DEFAULT={lat:59.9175,lon:30.4685};
+function currentMapPoint(){if(!deliveryMap)return DELIVERY_MAP_DEFAULT;const c=deliveryMap.getCenter();return {lat:c.lat,lon:c.lng};}
+function updateMapHint(){const p=currentMapPoint();const hint=document.getElementById("deliveryMapHint");if(hint)hint.textContent="Точка: "+p.lat.toFixed(5)+", "+p.lon.toFixed(5);}
+function ensureDeliveryMap(){if(typeof L==="undefined")throw new Error("Не удалось загрузить карту. Проверь подключение.");if(deliveryMap)return deliveryMap;deliveryMap=L.map("deliveryMap",{zoomControl:false,attributionControl:true}).setView([DELIVERY_MAP_DEFAULT.lat,DELIVERY_MAP_DEFAULT.lon],15);L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'}).addTo(deliveryMap);L.control.zoom({position:"bottomleft"}).addTo(deliveryMap);deliveryMap.on("moveend",updateMapHint);return deliveryMap;}
+
+function setLocationButtonBusy(busy){const button=document.getElementById("locateDeliveryMap");if(button){button.disabled=busy;button.textContent=busy?"…":"◎";}}
+function applyUserLocation(lat,lon){if(!Number.isFinite(lat)||!Number.isFinite(lon))throw new Error("Геолокация вернула некорректные координаты");deliveryMap.setView([lat,lon],18,{animate:true});setTimeout(()=>{deliveryMap.invalidateSize();updateMapHint();},120);showToast("Местоположение найдено","Карта перемещена к вашей геолокации.");}
+function moveMapToUser(){
+ setLocationButtonBusy(true);
+ const finish=()=>setLocationButtonBusy(false);
+ const fail=()=>{finish();showToast("Не удалось определить геолокацию","Проверь разрешение на геолокацию для Telegram или выбери точку вручную.");};
+ try{
+  const tg=window.Telegram&&window.Telegram.WebApp;
+  const manager=tg&&tg.LocationManager;
+  if(manager&&typeof manager.init==="function"&&typeof manager.getLocation==="function"){
+   manager.init(()=>{
+    manager.getLocation(location=>{
+     if(location&&Number.isFinite(Number(location.latitude))&&Number.isFinite(Number(location.longitude))){try{applyUserLocation(Number(location.latitude),Number(location.longitude));finish();}catch(e){fail();}}
+     else fail();
+    });
+   });
+   setTimeout(()=>{if(document.getElementById("locateDeliveryMap")?.disabled)fail();},12000);
+   return;
+  }
+  if(!navigator.geolocation){fail();return;}
+  navigator.geolocation.getCurrentPosition(position=>{
+   try{applyUserLocation(position.coords.latitude,position.coords.longitude);finish();}catch(e){fail();}
+  },fail,{enableHighAccuracy:false,timeout:10000,maximumAge:120000});
+ }catch(error){fail();}
+}
+function openDeliveryMap(){
+ const overlay=document.getElementById("deliveryMapOverlay");overlay.classList.add("open");
+ try{ensureDeliveryMap();const center=selectedDeliveryPoint||DELIVERY_MAP_DEFAULT;deliveryMap.setView([center.lat,center.lon],selectedDeliveryPoint?18:15);setTimeout(()=>{deliveryMap.invalidateSize();updateMapHint();if(!selectedDeliveryPoint)moveMapToUser();},180);}
+ catch(error){overlay.classList.remove("open");alert(error.message||"Не удалось открыть карту.");}
+}
+async function confirmMapDeliveryPoint(){
+ const point=currentMapPoint(),button=document.getElementById("confirmDeliveryMap");
+ button.disabled=true;button.textContent="Определяем адрес…";
+ const fetchWithTimeout=async(url,ms)=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),ms);try{return await fetch(url,{signal:controller.signal,headers:{"Accept":"application/json"}});}finally{clearTimeout(timer);}};
+ try{
+  let properties=null;
+  try{
+   const response=await fetchWithTimeout("https://photon.komoot.io/reverse?lon="+encodeURIComponent(point.lon)+"&lat="+encodeURIComponent(point.lat)+"&lang=default",6500);
+   if(response.ok){const data=await response.json();properties=data.features?.[0]?.properties||null;}
+  }catch(e){/* use coordinates if the reverse-geocoding service is unavailable */}
+  let street=properties&&(properties.street||properties.name),house=properties&&properties.housenumber;
+  selectedDeliveryPoint={lat:point.lat,lon:point.lon};
+  if(street){selectedStreet=street;selectedHouse=house||"На карте";streetInput.value=street;houseInput.value=selectedHouse;}
+  else{selectedStreet=streetInput.value.trim()||"Точка на карте";selectedHouse=houseInput.value.trim()||"На карте";if(!streetInput.value.trim())streetInput.value=selectedStreet;if(!houseInput.value.trim())houseInput.value=selectedHouse;}
+  saveDeliveryAddress();
+  const status=document.getElementById("mapAddressStatus");
+  if(status)status.textContent=street?" "+street+(house?", дом "+house:"")+" · Координаты сохранены":" Точка сохранена по координатам. Если адрес не подставился, укажи улицу и дом вручную.";
+  document.getElementById("deliveryMapOverlay").classList.remove("open");
+  showToast(street?"Адрес выбран":"Точка сохранена",street?(street+(house?", дом "+house:"")):"Не удалось распознать адрес, но координаты точки сохранены.");
+ }catch(error){showToast("Не удалось сохранить точку","Попробуй ещё раз.");}
+ finally{button.disabled=false;button.textContent="Подтвердить адрес";}
+}
+document.getElementById("openDeliveryMap").addEventListener("click",openDeliveryMap);
+document.getElementById("closeDeliveryMap").addEventListener("click",()=>document.getElementById("deliveryMapOverlay").classList.remove("open"));
+document.getElementById("locateDeliveryMap").addEventListener("click",moveMapToUser);
+document.getElementById("confirmDeliveryMap").addEventListener("click",confirmMapDeliveryPoint);
+
+streetInput.addEventListener("input",()=>{selectedStreet="";selectedHouse="";selectedDeliveryPoint=null;houseInput.value="";saveDeliveryAddress();clearTimeout(streetTimer);const q=streetInput.value.trim();const list=document.getElementById("streetSuggestions");if(q.length<3){list.classList.add("hidden");return;}streetTimer=setTimeout(async()=>{try{const features=await photonSearch(q+", Санкт-Петербург");const seen=new Set(),items=[];for(const feature of features){const p=feature.properties||{};const street=p.street||p.name;if(!street)continue;const city=p.city||p.locality||p.county||"";const label=street+(city?", "+city:"");const key=label.toLocaleLowerCase();if(!seen.has(key)){seen.add(key);items.push({label,street});}}renderAddressSuggestions(list,items,item=>{selectedStreet=item.street;streetInput.value=item.street;saveDeliveryAddress();houseInput.focus();list.classList.add("hidden");});}catch{list.innerHTML='<div class="address-suggestion">Не удалось загрузить подсказки. Проверьте подключение и попробуйте ещё раз.</div>';list.classList.remove("hidden");}},350);});
+houseInput.addEventListener("input",()=>{selectedHouse=houseInput.value.trim();selectedDeliveryPoint=null;saveDeliveryAddress();});
+document.addEventListener("click",event=>{if(!event.target.closest(".address-autocomplete"))hideAddressSuggestions();});
+
+if(window.Telegram?.WebApp){Telegram.WebApp.ready();Telegram.WebApp.expand();}
+const STOP_KEY="broasted_product_stoplist_v1";
+let stoppedProducts={};
+try{stoppedProducts=JSON.parse(localStorage.getItem(STOP_KEY)||"{}");if(!stoppedProducts||typeof stoppedProducts!=="object")stoppedProducts={};}catch{stoppedProducts={};}
+function saveStopList(){try{localStorage.setItem(STOP_KEY,JSON.stringify(stoppedProducts));}catch{alert("Не удалось сохранить стоп-лист на этом устройстве.");}}
+function isProductStopped(id){const entry=stoppedProducts[id];if(!entry)return false;if(entry.until&&entry.until<=Date.now()){delete stoppedProducts[id];saveStopList();return false;}return true;}
+function isIndefinitelyStopped(id){const entry=stoppedProducts[id];return Boolean(entry&&!entry.until);}
+function stopTimeLabel(entry){if(!entry.until)return "Бессрочно";const left=entry.until-Date.now();if(left<=0)return "Срок истёк";const mins=Math.ceil(left/60000);if(mins<60)return "Осталось примерно "+mins+" мин.";const hours=Math.floor(mins/60),rest=mins%60;return "Осталось примерно "+hours+" ч. "+(rest?rest+" мин.":"");}
+const STOCK_KEY="broasted_product_stock_v1";let productStocks={};try{productStocks=JSON.parse(localStorage.getItem(STOCK_KEY)||"{}");if(!productStocks||typeof productStocks!=="object"||Array.isArray(productStocks))productStocks={};}catch{productStocks={};}
+function saveStocks(){try{localStorage.setItem(STOCK_KEY,JSON.stringify(productStocks));}catch{showToast("Не удалось сохранить остатки","Проверьте память устройства.");}persistSharedMenu();}
+function getStock(id){const value=productStocks[String(id)];return Number.isInteger(value)&&value>=0?value:null;}
+function stockLabel(id){const value=getStock(id);return value===null?"":value===0?"Закончился":"Осталось: "+value+" шт.";}
+function canAddProduct(id){const stock=getStock(id);return stock===null||(cart[String(id)]||0)<stock;}
+function tryAddToCart(id){const product=products.find(x=>String(x.id)===String(id));if(!product||!isRestaurantOpen())return false;if(isProductStopped(id)){showToast("Позиция недоступна",product.n+" сейчас в стоп-листе.");return false;}if(!canAddProduct(id)){showToast("Недостаточно остатка",product.n+": доступно "+Math.max(0,(getStock(id)||0)-(cart[String(id)]||0))+" шт.");return false;}cart[id]=(cart[id]||0)+1;updateCart();renderMenu();return true;}
+function renderStockManager(){const target=document.getElementById("stockManager");if(!target)return;target.innerHTML=products.map(product=>{const stock=getStock(product.id);return '<div class="stop-row"><div class="stop-row-top"><div class="admin-product-title">'+productThumbnail(product,48)+'<b>'+safeText(product.n)+'</b></div><span class="muted">'+(stock===null?"Без ограничения":stock===0?'<span class="status">Нет в наличии</span>':"Остаток: "+stock+" шт.")+'</span></div><div class="choice"><input class="field" type="number" min="0" step="1" data-stock-value="'+product.id+'" value="'+(stock===null?"":stock)+'" placeholder="Количество · пусто = без лимита"><button data-save-stock="'+product.id+'">Сохранить</button></div></div>';}).join("")||'<p class="muted">В меню пока нет товаров.</p>';}
+
+function renderProductManager(){const target=document.getElementById("productManager");if(!target)return;target.innerHTML=products.map(product=>'<div class="product-admin-row" style="align-items:center;gap:8px;flex-wrap:wrap"><span class="admin-product-title" style="flex:1;min-width:130px">'+productThumbnail(product,48)+'<span><b>'+safeText(product.n)+'</b><br><small class="muted">'+money(product.p)+'</small></span></span><button data-edit-product="'+product.id+'">Изменить</button><button data-remove-product="'+product.id+'">Удалить</button></div>').join("")||'<p class="muted">В меню пока нет блюд.</p>';}
+function productThumbnail(product,size=48){const px=Math.max(32,Number(size)||48);return product.image?'<img class="admin-product-thumb" src="'+product.image+'" alt="'+safeText(product.n)+'" style="width:'+px+'px;height:'+px+'px">':'<span class="admin-product-thumb image-placeholder" style="width:'+px+'px;height:'+px+'px"></span>';}
+function stopProductWeight(product){const weight=String(product.w??"").trim(),unit=String(product.wu||"г").trim();if(weight)return weight+" "+unit;const text=[product.n,product.d,product.composition].filter(Boolean).join(" ");const match=text.match(/(\d+(?:[.,]\d+)?)\s*(г|гр|грамм(?:а|ов)?|кг|мл|л|шт\.?)/i);return match?match[1]+" "+match[2].toLocaleLowerCase("ru-RU"):"Вес не указан";}
+function renderStopManager(){const target=document.getElementById("stopManager");if(!target)return;target.innerHTML=products.map(product=>{const entry=stoppedProducts[product.id],active=isProductStopped(product.id),weight=stopProductWeight(product);return '<div class="stop-row"><div class="stop-row-top"><div class="admin-product-title" style="flex:1;min-width:0;align-items:center">'+productThumbnail(product,52)+'<div style="min-width:0"><b style="display:block;line-height:1.35">'+safeText(product.n)+'</b><div style="color:#ff8b98;font-size:13px;font-weight:800;margin-top:3px">'+safeText(weight)+'</div></div></div><span class="muted" style="text-align:right;flex:0 0 auto">'+(active?'<span class="status">В стоп-листе</span>':"Доступно")+(active?' · '+stopTimeLabel(entry):"")+'</span></div><div class="choice"><select data-stop-duration="'+product.id+'"><option value="remove">Убрать из стоп-листа</option><option value="1800000">На 30 минут</option><option value="3600000">На 1 час</option><option value="7200000">На 2 часа</option><option value="86400000">На 24 часа</option><option value="0">Бессрочно</option></select><button data-stop-product="'+product.id+'">Применить</button></div></div>';}).join("");}
+function refreshExpiredStops(){let changed=false;for(const id of Object.keys(stoppedProducts)){const entry=stoppedProducts[id];if(entry?.until&&entry.until<=Date.now()){delete stoppedProducts[id];changed=true;}}if(changed){saveStopList();renderMenu();renderStopManager();}}
+let serverOrders=[];
+const ACCOUNT_HISTORY_IDS_KEY="broasted_account_history_ids_v1"+identitySuffix();
+let accountHistoryIds=[];
+try{const saved=localStorage.getItem(ACCOUNT_HISTORY_IDS_KEY);accountHistoryIds=saved?JSON.parse(saved):[];if(!Array.isArray(accountHistoryIds))accountHistoryIds=[];}catch{accountHistoryIds=[];}
+function saveAccountHistoryIds(){try{localStorage.setItem(ACCOUNT_HISTORY_IDS_KEY,JSON.stringify(accountHistoryIds));}catch{alert("Не удалось обновить историю на этом устройстве.");}}
+const ACCOUNT_HISTORY_ORDERS_KEY="broasted_account_history_orders_v1"+identitySuffix();
+let accountHistoryOrders=[];
+try{const savedOrders=localStorage.getItem(ACCOUNT_HISTORY_ORDERS_KEY);accountHistoryOrders=savedOrders?JSON.parse(savedOrders):[];if(!Array.isArray(accountHistoryOrders))accountHistoryOrders=[];}catch{accountHistoryOrders=[];}
+function saveAccountHistoryOrders(){try{localStorage.setItem(ACCOUNT_HISTORY_ORDERS_KEY,JSON.stringify(accountHistoryOrders));}catch{alert("Не удалось сохранить историю заказов на этом устройстве.");}}
+function addOrderToAccountHistory(order){if(!accountHistoryIds.includes(order.id)){accountHistoryIds.push(order.id);saveAccountHistoryIds();}if(!accountHistoryOrders.some(item=>item.id===order.id)){accountHistoryOrders.push(JSON.parse(JSON.stringify(order)));saveAccountHistoryOrders();}}
+function updateAdminBadge(){const count=serverOrders.filter(order=>order.status==="pending").length;const badge=document.getElementById("newOrderCount"),tabBadge=document.getElementById("adminTabOrderCount");if(badge)badge.textContent=count;if(tabBadge)tabBadge.textContent=count;}
+let toastTimer;
+function showToast(title,message){const toast=document.getElementById("appToast");toast.innerHTML="<strong>"+safeText(title)+"</strong>"+safeText(message);toast.classList.remove("clickable");delete toast.dataset.orderId;toast.classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(()=>toast.classList.remove("show"),4200);}function showNewOrderToast(order){const toast=document.getElementById("appToast");toast.innerHTML="<strong> Новый заказ · нажми, чтобы открыть</strong>"+safeText(order.id)+" · "+money(order.total);toast.dataset.orderId=order.id;toast.classList.add("show","clickable");clearTimeout(toastTimer);toastTimer=setTimeout(()=>toast.classList.remove("show","clickable"),10000);}document.getElementById("appToast").addEventListener("click",()=>{const toast=document.getElementById("appToast"),orderId=toast.dataset.orderId;if(!orderId)return;toast.classList.remove("show","clickable");const panel=document.getElementById("adminPanel");panel.classList.remove("hidden");openAdminTab("orders");renderAdmin();renderStopManager();renderStockManager();renderProductManager();renderCategoryManager();setTimeout(()=>{const card=document.getElementById("order-card-"+orderId);if(card){card.scrollIntoView({behavior:"smooth",block:"center"});card.classList.add("order-highlight");setTimeout(()=>card.classList.remove("order-highlight"),2200);}},350);});
+let alarmContext=null,alarmTimer=null,alarmEnabled=false;
+function playBell(){if(!alarmContext||alarmContext.state!=="running")return;const now=alarmContext.currentTime;[[880,.38],[1320,.27],[1760,.18]].forEach(([frequency,volume],index)=>{const osc=alarmContext.createOscillator(),gain=alarmContext.createGain();osc.type="sine";osc.frequency.setValueAtTime(frequency,now);gain.gain.setValueAtTime(.0001,now);gain.gain.exponentialRampToValueAtTime(volume,now+.018);gain.gain.exponentialRampToValueAtTime(.0001,now+.75);osc.connect(gain);gain.connect(alarmContext.destination);osc.start(now);osc.stop(now+.78);});}
+function syncOrderAlarm(){const pending=serverOrders.some(order=>order.status==="pending");if(pending&&alarmEnabled){if(!alarmTimer){playBell();alarmTimer=setInterval(playBell,1500);}}else if(!pending){if(alarmTimer){clearInterval(alarmTimer);alarmTimer=null;}if(alarmContext){alarmContext.close().catch(()=>{});alarmContext=null;}alarmEnabled=false;}}
+async function enableOrderAlarm(){try{const AudioContextClass=window.AudioContext||window.webkitAudioContext;if(!AudioContextClass){showToast("Звук недоступен","Браузер не поддерживает аудио.");return;}if(!alarmContext)alarmContext=new AudioContextClass();if(alarmContext.state==="suspended")await alarmContext.resume();alarmEnabled=true;syncOrderAlarm();if(!serverOrders.some(order=>order.status==="pending"))showToast("Сигнал включён","Звук сработает при новом заказе.");}catch(e){showToast("Не удалось включить звук","Проверь настройки звука устройства.");}}
+function safeText(value){return String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));}
+function orderStatusLabel(status){
+ const labels={pending:"Новый",accepted:"Принят",preparing:"Готовится",ready:"Готов",completed:"Выдан",cancelled:"Отменён"};
+ return labels[status]||"Неизвестный статус";
+}
+function orderNextAction(status){
+ const actions={pending:["accepted","Принять заказ"],accepted:["preparing","Начать готовить"],preparing:["ready","Отметить готовым"],ready:["completed","Заказ выдан"]};
+ return actions[status]||null;
+}
+function renderAdmin(){
+ const target=document.getElementById("adminOrders");
+ if(!serverOrders.length){target.innerHTML='<p class="muted">Пока нет заказов. Новые заказы появятся здесь автоматически.</p>';return;}
+ target.innerHTML=serverOrders.map(order=>{
+  const lines=(order.items||[]).map(item=>'<div class="row"><span>'+safeText(item.name)+' × '+Number(item.qty||0)+'</span><b>'+money(Number(item.price||0)*Number(item.qty||0))+'</b></div>').join("");
+  const action=orderNextAction(order.status);
+  const controls=action?'<button data-order-status="'+safeText(order.orderId)+'" data-next-status="'+action[0]+'">'+action[1]+'</button>':"";
+  const cancelButton=!["completed","cancelled"].includes(order.status)?'<button data-cancel-order="'+safeText(order.orderId)+'">Отменить</button>':"";
+  return '<article class="admin-order" id="order-card-'+safeText(order.orderId)+'"><h3>'+safeText(order.orderId)+' · <span class="status">'+orderStatusLabel(order.status)+'</span></h3><div class="muted">'+safeText(new Date(order.createdAt).toLocaleString("ru-RU"))+' · '+(order.mode==="delivery"?"Доставка":"Самовывоз")+(order.pickupTime&&order.pickupTime!=="ASAP"?' · Приготовить к '+safeText(order.pickupTime):' · Как можно скорее')+'</div>'+lines+'<div class="row"><b>Итого</b><b>'+money(order.total)+'</b></div><div class="muted">Клиент: '+safeText(order.customer)+' · '+safeText(order.phone)+'</div>'+(order.mode==="delivery"&&order.address?'<div class="muted">Адрес: '+safeText(order.address)+'</div>':'')+(order.comment?'<div class="muted">Комментарий: '+safeText(order.comment)+'</div>':'')+'<div class="admin-actions">'+controls+cancelButton+'</div></article>';
+ }).join("");
+}
+document.querySelectorAll("[data-work-mode]").forEach(button=>button.onclick=async()=>{const previous=workMode,next=button.dataset.workMode;workMode=next;updateWorkStatus();renderMenu();button.disabled=true;try{const result=await adminApi("/api/admin/work-mode",{mode:next});try{localStorage.setItem(WORK_MODE_KEY,next);}catch{}showToast("Режим работы изменён",next==="auto"?"Работаем по расписанию 11:30–22:30":next==="open"?"Приём заказов открыт вручную":"Приём заказов закрыт вручную");}catch(error){workMode=previous;updateWorkStatus();renderMenu();alert("Не удалось изменить режим для всех посетителей. "+(error.message||"Проверь подключение."));}finally{button.disabled=false;}});
+function openAdminTab(name){const valid=["orders","products","create","categories","stock","stop","hours","staff"];const selected=valid.includes(name)?name:"orders";document.querySelectorAll("[data-admin-screen]").forEach(screen=>screen.classList.toggle("hidden",screen.dataset.adminScreen!==selected));document.querySelectorAll("[data-admin-tab]").forEach(tab=>tab.classList.toggle("active",tab.dataset.adminTab===selected));const titles={orders:"Заказы",products:"Товары",create:"Создать товар",categories:"Категории",stock:"Остатки",stop:"Стоп-лист",hours:"Режим работы",staff:"Администраторы"};document.getElementById("adminScreenTitle").textContent=titles[selected];}
+document.querySelectorAll("[data-admin-tab]").forEach(tab=>tab.onclick=()=>{openAdminTab(tab.dataset.adminTab);if(tab.dataset.adminTab==="staff"&&currentAdminAccess?.owner)loadAdminContacts();});
+document.getElementById("closeAdmin").onclick=()=>document.getElementById("adminPanel").classList.add("hidden");
+document.getElementById("toggleAdmin").onclick=()=>{const panel=document.getElementById("adminPanel");panel.classList.toggle("hidden");if(!panel.classList.contains("hidden")){openAdminTab("orders");renderAdmin();renderStopManager();renderStockManager();renderProductManager();renderCategoryManager();}};
+document.getElementById("addCategory").onclick=()=>{const field=document.getElementById("newCategoryName"),name=field.value.trim();if(!name){alert("Введи название категории.");return;}if(productCategories.some(x=>x.toLocaleLowerCase()===name.toLocaleLowerCase())){alert("Такая категория уже существует.");return;}productCategories.push(name);saveCategories();field.value="";renderCats();renderCategoryManager();showToast("Категория создана",name+" доступна для добавления блюд.");};
+document.getElementById("categoryManager").addEventListener("click",event=>{const edit=event.target.closest("[data-edit-category]");if(edit){const oldName=edit.dataset.editCategory,newName=prompt("Новое название категории:",oldName);if(newName===null)return;const trimmed=newName.trim();if(!trimmed){alert("Название категории не может быть пустым.");return;}if(trimmed.toLocaleLowerCase()!==oldName.toLocaleLowerCase()&&productCategories.some(x=>x.toLocaleLowerCase()===trimmed.toLocaleLowerCase())){alert("Категория с таким названием уже существует.");return;}if(trimmed===oldName)return;productCategories=productCategories.map(x=>x===oldName?trimmed:x);products.forEach(p=>{if(p.c===oldName)p.c=trimmed;});if(category===oldName)category=trimmed;saveCategories();saveProducts();renderCats();renderMenu();renderProductManager();renderCategoryManager();showToast("Категория переименована",oldName+" → "+trimmed);return;}const btn=event.target.closest("[data-remove-category]");if(!btn)return;const name=btn.dataset.removeCategory;if(products.some(p=>p.c===name)){alert("Сначала перемести или удали товары из этой категории.");return;}if(!confirm("Удалить категорию «"+name+"»?"))return;productCategories=productCategories.filter(x=>x!==name);if(category===name)category="Все";saveCategories();renderCats();renderCategoryManager();});
+document.getElementById("newProductCategory").onchange=()=>{const select=document.getElementById("newProductCategory"),button=document.getElementById("addProduct");button.disabled=!select.value;button.style.opacity=select.value?"1":".5";};
+document.getElementById("addProduct").onclick=async()=>{const name=document.getElementById("newProductName").value.trim(),cat=document.getElementById("newProductCategory").value,price=Number(document.getElementById("newProductPrice").value),weight=document.getElementById("newProductWeight").value.trim(),weightUnit=document.getElementById("newProductWeightUnit").value,description=document.getElementById("newProductDescription").value.trim(),composition=document.getElementById("newProductComposition").value.trim(),protein=document.getElementById("newProductProtein").value.trim(),fat=document.getElementById("newProductFat").value.trim(),carbs=document.getElementById("newProductCarbs").value.trim(),calories=document.getElementById("newProductCalories").value.trim();if(!cat){alert("Сначала выбери категорию для нового блюда.");return;}if(!name||!Number.isFinite(price)||price<=0){alert("Укажи название и корректную цену.");return;}if(weight!==""&&(!Number.isFinite(Number(weight))||Number(weight)<=0)){alert("Укажи корректное количество товара.");return;}if([protein,fat,carbs,calories].some(v=>v!==""&&(!Number.isFinite(Number(v))||Number(v)<0))){alert("Показатели КБЖУ должны быть неотрицательными числами.");return;}let image="";const file=document.getElementById("newProductImage").files[0];if(file){try{image=await compressProductImage(file);}catch(error){alert(error.message);return;}}const kbju="Б "+(protein||"—")+" г · Ж "+(fat||"—")+" г · У "+(carbs||"—")+" г · "+(calories||"—")+" ккал";const id=products.reduce((max,p)=>Math.max(max,Number(p.id)||0),0)+1;products.push({id,c:cat,n:name,d:description,p:Math.round(price),w:weight,wu:weightUnit,e:"",composition,kbju,image});if(!productCategories.includes(cat)){productCategories.push(cat);saveCategories();}saveProducts();category="Все";renderMenu();renderProductManager();renderStopManager();renderStockManager();renderCategoryManager();["newProductName","newProductPrice","newProductWeight","newProductDescription","newProductComposition","newProductProtein","newProductFat","newProductCarbs","newProductCalories","newProductImage"].forEach(id=>document.getElementById(id).value="");document.getElementById("newProductWeightUnit").value="г";showToast("Блюдо добавлено",name+" появилось в меню.");};
+document.getElementById("productManager").addEventListener("change",event=>{const select=event.target.closest("[data-product-category]");if(!select)return;const product=products.find(p=>String(p.id)===select.dataset.productCategory);if(!product)return;product.c=select.value;saveProducts();renderMenu();renderCategoryManager();showToast("Категория изменена",product.n+" перемещено в «"+product.c+"».");});
+let editingProductId=null;
+function compressProductImage(file){return new Promise((resolve,reject)=>{if(!file.type.startsWith("image/")||file.size>15*1024*1024){reject(new Error("Выбери изображение размером до 15 МБ."));return;}const reader=new FileReader();reader.onerror=()=>reject(new Error("Не удалось прочитать фото."));reader.onload=()=>{const img=new Image();img.onerror=()=>reject(new Error("Не удалось открыть фото."));img.onload=()=>{const scale=Math.min(1,1000/Math.max(img.width,img.height)),canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(img.width*scale));canvas.height=Math.max(1,Math.round(img.height*scale));canvas.getContext("2d").drawImage(img,0,0,canvas.width,canvas.height);resolve(canvas.toDataURL("image/jpeg",.76));};img.src=reader.result;};reader.readAsDataURL(file);});}
+function openProductEditor(id){const p=products.find(x=>String(x.id)===String(id));if(!p)return;editingProductId=String(id);let modal=document.getElementById("editProductModal");if(!modal){modal=document.createElement("div");modal.id="editProductModal";modal.className="product-modal";modal.innerHTML='<div class="product-modal-card"><div class="product-modal-head"><b>Редактирование товара</b><button class="product-modal-close" id="closeEditProduct">Закрыть </button></div><div class="admin-form-grid"><input class="field wide" id="editProductName" placeholder="Название"><select class="field" id="editProductCategory"></select><input class="field" id="editProductPrice" type="number" min="1" placeholder="Цена, ₽"><input class="field" id="editProductWeight" type="number" min="0.1" step="0.1" placeholder="Количество"><select class="field" id="editProductWeightUnit"><option value="г">Граммы (г)</option><option value="кг">Килограммы (кг)</option><option value="мл">Миллилитры (мл)</option><option value="л">Литры (л)</option><option value="шт.">Штуки (шт.)</option></select><input class="field wide" id="editProductDescription" placeholder="Описание"><textarea class="field wide" id="editProductComposition" rows="3" placeholder="Состав"></textarea><input class="field" id="editProductProtein" placeholder="Белки, г"><input class="field" id="editProductFat" placeholder="Жиры, г"><input class="field" id="editProductCarbs" placeholder="Углеводы, г"><input class="field" id="editProductCalories" placeholder="Ккал"><label class="muted wide">Фотография<input class="field" id="editProductImage" type="file" accept="image/*"></label></div><div id="editProductImagePreview" style="margin:10px 0"></div><label class="muted"><input type="checkbox" id="editProductRemoveImage">Удалить фотографию</label><button class="primary" id="saveEditedProduct" style="width:100%;margin-top:14px">Сохранить изменения</button></div>';document.body.appendChild(modal);document.getElementById("closeEditProduct").onclick=()=>modal.classList.add("hidden");document.getElementById("saveEditedProduct").onclick=saveEditedProduct;}const d=productDetails(p),nums=(p.kbju||d.kbju||"").match(/[0-9]+(?:[.,][0-9]+)?/g)||[];document.getElementById("editProductName").value=p.n||"";document.getElementById("editProductCategory").innerHTML=productCategories.map(c=>'<option value="'+safeText(c)+'">'+safeText(c)+'</option>').join("");document.getElementById("editProductCategory").value=p.c||"";document.getElementById("editProductPrice").value=p.p||"";document.getElementById("editProductWeight").value=p.w||"";document.getElementById("editProductWeightUnit").value=p.wu||"г";document.getElementById("editProductDescription").value=p.d||"";document.getElementById("editProductComposition").value=p.composition||d.composition||"";["editProductProtein","editProductFat","editProductCarbs","editProductCalories"].forEach((id,i)=>document.getElementById(id).value=nums[i]||"");document.getElementById("editProductImage").value="";document.getElementById("editProductRemoveImage").checked=false;document.getElementById("editProductImagePreview").innerHTML=p.image?'<img src="'+p.image+'" style="max-width:100%;max-height:180px;border-radius:12px">':'<span class="muted">Фото не загружено</span>';modal.classList.remove("hidden");}
+function saveEditedProduct(){const p=products.find(x=>String(x.id)===editingProductId);if(!p)return;const name=document.getElementById("editProductName").value.trim(),cat=document.getElementById("editProductCategory").value,price=Number(document.getElementById("editProductPrice").value);if(!name||!cat||!Number.isFinite(price)||price<=0){alert("Проверь название, категорию и цену.");return;}const vals=["editProductProtein","editProductFat","editProductCarbs","editProductCalories"].map(id=>document.getElementById(id).value.trim());if(vals.some(v=>v!==""&&(!Number.isFinite(Number(v))||Number(v)<0))){alert("Показатели КБЖУ должны быть неотрицательными.");return;}const finish=image=>{p.n=name;p.c=cat;p.p=Math.round(price);p.w=document.getElementById("editProductWeight").value.trim();p.wu=document.getElementById("editProductWeightUnit").value;p.d=document.getElementById("editProductDescription").value.trim();p.composition=document.getElementById("editProductComposition").value.trim();p.kbju="Б "+(vals[0]||"—")+" г · Ж "+(vals[1]||"—")+" г · У "+(vals[2]||"—")+" г · "+(vals[3]||"—")+" ккал";p.image=document.getElementById("editProductRemoveImage").checked?"":image;saveProducts();renderMenu();renderProductManager();renderStopManager();renderStockManager();renderCategoryManager();document.getElementById("editProductModal").classList.add("hidden");showToast("Товар обновлён",name+" сохранён в общем меню.");};const file=document.getElementById("editProductImage").files[0];if(file)compressProductImage(file).then(finish).catch(e=>alert(e.message));else finish(p.image||"");}
+document.getElementById("productManager").addEventListener("click",event=>{const edit=event.target.closest("[data-edit-product]");if(edit){openProductEditor(edit.dataset.editProduct);return;}const btn=event.target.closest("[data-remove-product]");if(!btn)return;const id=String(btn.dataset.removeProduct),product=products.find(p=>String(p.id)===id);if(!product)return;if(!confirm("Удалить «"+product.n+"» из меню?"))return;const index=products.findIndex(p=>String(p.id)===id);if(index<0)return;products.splice(index,1);delete stoppedProducts[id];delete productStocks[id];delete cart[id];saveProducts();saveStopList();saveStocks();updateCart();renderMenu();renderProductManager();renderStopManager();renderStockManager();renderCategoryManager();showToast("Позиция удалена",product.n+" больше не отображается в меню.");});
+document.getElementById("enableAlarm").onclick=enableOrderAlarm;
+document.getElementById("stockManager").addEventListener("click",event=>{const button=event.target.closest("[data-save-stock]");if(!button)return;const id=button.dataset.saveStock,input=document.querySelector('[data-stock-value="'+id+'"]'),raw=input?.value.trim(),product=products.find(p=>String(p.id)===id);if(!product)return;if(raw===""){delete productStocks[id];}else{const value=Number(raw);if(!Number.isInteger(value)||value<0){alert("Укажи целое неотрицательное количество.");return;}productStocks[id]=value;if((cart[id]||0)>value){cart[id]=value;if(!cart[id])delete cart[id];updateCart();}}saveStocks();renderStockManager();renderMenu();showToast("Остаток обновлён",product.n+": "+(raw===""?"без ограничения":raw+" шт."));});
+document.getElementById("stopManager").addEventListener("click",async event=>{const apply=event.target.closest("[data-stop-product]");if(!apply)return;const id=String(apply.dataset.stopProduct),select=document.querySelector('[data-stop-duration="'+id+'"]'),duration=select?.value;if(!duration)return;const product=products.find(x=>String(x.id)===id);if(!product){alert("Не удалось найти товар. Обнови приложение и попробуй снова.");return;}apply.disabled=true;const original=apply.textContent;apply.textContent="Сохраняем…";try{const result=await adminApi("/api/admin/stoplist",{action:duration==="remove"?"remove":"set",productId:id,durationMs:duration==="remove"?0:Number(duration)});stoppedProducts=result.stoppedProducts||{};saveStopList();renderStopManager();renderMenu();showToast(duration==="remove"?"Позиция снова доступна":"Позиция добавлена в стоп-лист",product.n+(result.notificationSent?" · уведомление отправлено в Telegram":result.notificationSent===false?" · Telegram не подтвердил уведомление":""));}catch(error){apply.disabled=false;apply.textContent=original;alert("Не удалось изменить стоп-лист: "+(error.message||"ошибка сервера"));}});
+document.getElementById("adminOrders").addEventListener("click",async event=>{
+ const button=event.target.closest("[data-order-status],[data-cancel-order]");
+ if(!button)return;
+ const orderId=button.dataset.orderStatus||button.dataset.cancelOrder;
+ const nextStatus=button.dataset.nextStatus||(button.dataset.cancelOrder?"cancelled":"");
+ if(!nextStatus)return;
+ if(nextStatus==="cancelled"&&!confirm("Отменить заказ "+orderId+"?"))return;
+ const originalText=button.textContent;
+ button.disabled=true;button.textContent="Сохраняем…";
+ try{
+  const result=await adminApi("/api/admin/status",{orderId,status:nextStatus});
+  if(!result.ok)throw new Error(result.error||"Сервер не сохранил статус.");
+  await syncServerOrderStatuses();
+  showToast("Статус обновлён",orderId+" · "+orderStatusLabel(result.order.status));
+ }catch(error){button.disabled=false;button.textContent=originalText;alert(error.message||"Не удалось изменить статус заказа.");}
+});
+
+(()=>{renderMenu();renderProductManager();renderCategoryManager();updateCart();updateAdminBadge();updateWorkStatus();renderStockManager();openLinkedServerOrder();syncServerOrderStatuses();const menuTask=loadSharedMenu().then(()=>{renderMenu();renderProductManager();renderCategoryManager();updateCart();updateWorkStatus();renderStockManager();});const adminTask=initAdminAccess();Promise.allSettled([menuTask,adminTask]).then(()=>{if(currentAdminAccess?.allowed)persistSharedMenu();});})();setInterval(()=>{refreshExpiredStops();syncServerOrderStatuses();},15000);setInterval(()=>{syncSharedStopList();updateWorkStatus();},60000);document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshExpiredStops();syncSharedStopList();updateWorkStatus();syncServerOrderStatuses();}});
