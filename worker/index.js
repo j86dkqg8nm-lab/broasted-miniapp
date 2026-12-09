@@ -834,51 +834,103 @@ async function ensureSharedMenuSchema(env) {
   await env.HISTORY_DB.prepare(
     "CREATE TABLE IF NOT EXISTS menu_metadata (menu_id TEXT PRIMARY KEY, categories_json TEXT NOT NULL, product_stocks_json TEXT NOT NULL, updated_at TEXT NOT NULL)"
   ).run();
+  await env.HISTORY_DB.prepare(
+    "CREATE TABLE IF NOT EXISTS menu_product_images (product_id TEXT PRIMARY KEY, image_data TEXT NOT NULL, content_type TEXT NOT NULL, updated_at TEXT NOT NULL)"
+  ).run();
 }
 
 async function saveSharedMenu(env, menu) {
-  if (!env.HISTORY_DB) {
-    await env.PHONE_BOOK.put("shared:menu", JSON.stringify(menu));
-    return menu;
-  }
-  const products = Array.isArray(menu?.products) ? menu.products : [];
+  const incoming = Array.isArray(menu?.products) ? menu.products : [];
   const categories = Array.isArray(menu?.categories) ? menu.categories : [];
   const productStocks = menu?.productStocks && typeof menu.productStocks === "object" ? menu.productStocks : {};
-  const updatedAt = String(menu?.updatedAt || new Date().toISOString());
+  const updatedAt = new Date().toISOString();
+
+  if (!env.HISTORY_DB) {
+    const previous = await env.PHONE_BOOK.get("shared:menu", "json");
+    const previousById = new Map((previous?.products || []).map(p => [String(p.id), p.image || ""]));
+    const products = incoming.map(p => {
+      const image = typeof p.image === "string" && p.image.startsWith("data:image/") ? p.image :
+        (typeof p.image === "string" && p.image.includes("/api/menu-image/") ? previousById.get(String(p.id)) || "" : "");
+      return { ...p, image };
+    });
+    const value = { products, categories, productStocks, updatedAt };
+    await env.PHONE_BOOK.put("shared:menu", JSON.stringify(value));
+    return value;
+  }
+
   await ensureSharedMenuSchema(env);
-  const statements = [env.HISTORY_DB.prepare("DELETE FROM menu_products")];
-  for (let i = 0; i < products.length; i++) {
-    const product = products[i];
-    const productJson = JSON.stringify(product);
-    if (new TextEncoder().encode(productJson).length > 1900000) {
-      throw new Error("Фото или данные одного товара превышают допустимый размер D1.");
+  const existingImages = await env.HISTORY_DB.prepare(
+    "SELECT product_id, image_data, content_type FROM menu_product_images"
+  ).all();
+  const existingById = new Map((existingImages.results || []).map(row => [String(row.product_id), row]));
+  const statements = [
+    env.HISTORY_DB.prepare("DELETE FROM menu_products"),
+    env.HISTORY_DB.prepare("DELETE FROM menu_product_images")
+  ];
+  const cleanProducts = [];
+  for (let i = 0; i < incoming.length; i++) {
+    const source = incoming[i] || {};
+    const id = String(source.id);
+    let imageData = "";
+    if (typeof source.image === "string" && source.image.startsWith("data:image/")) {
+      imageData = source.image;
+    } else if (typeof source.image === "string" && source.image.includes("/api/menu-image/")) {
+      imageData = existingById.get(id)?.image_data || "";
     }
+    const clean = { ...source };
+    delete clean.image;
+    const productJson = JSON.stringify(clean);
+    if (new TextEncoder().encode(productJson).length > 1900000) {
+      throw new Error("Данные одного товара превышают допустимый размер D1.");
+    }
+    cleanProducts.push(clean);
     statements.push(env.HISTORY_DB.prepare(
       "INSERT INTO menu_products (product_id, sort_order, product_json) VALUES (?, ?, ?)"
-    ).bind(String(product.id), i, productJson));
+    ).bind(id, i, productJson));
+    if (imageData) {
+      const contentType = /^data:(image\/[a-zA-Z0-9.+-]+);base64,/.exec(imageData)?.[1] || "image/jpeg";
+      statements.push(env.HISTORY_DB.prepare(
+        "INSERT INTO menu_product_images (product_id, image_data, content_type, updated_at) VALUES (?, ?, ?, ?)"
+      ).bind(id, imageData, contentType, updatedAt));
+    }
   }
   statements.push(env.HISTORY_DB.prepare(
     "INSERT INTO menu_metadata (menu_id, categories_json, product_stocks_json, updated_at) VALUES ('shared', ?, ?, ?) " +
     "ON CONFLICT(menu_id) DO UPDATE SET categories_json=excluded.categories_json, product_stocks_json=excluded.product_stocks_json, updated_at=excluded.updated_at"
   ).bind(JSON.stringify(categories), JSON.stringify(productStocks), updatedAt));
   await env.HISTORY_DB.batch(statements);
-  return { products, categories, productStocks, updatedAt };
+  return { products: cleanProducts, categories, productStocks, updatedAt };
 }
 
 async function getSharedMenu(env) {
   if (!env.HISTORY_DB) return await env.PHONE_BOOK.get("shared:menu", "json");
   await ensureSharedMenuSchema(env);
-  const [meta, rows] = await Promise.all([
+  const [meta, rows, images] = await Promise.all([
     env.HISTORY_DB.prepare(
       "SELECT categories_json, product_stocks_json, updated_at FROM menu_metadata WHERE menu_id = 'shared'"
     ).first(),
     env.HISTORY_DB.prepare(
       "SELECT product_json FROM menu_products ORDER BY sort_order ASC"
+    ).all(),
+    env.HISTORY_DB.prepare(
+      "SELECT product_id FROM menu_product_images"
     ).all()
   ]);
   if (meta) {
+    let products = (rows.results || []).map(row => JSON.parse(row.product_json));
+    // One-time migration: move legacy Base64 photos out of product_json.
+    if (products.some(product => typeof product.image === "string" && product.image.startsWith("data:image/"))) {
+      await saveSharedMenu(env, {
+        products,
+        categories: JSON.parse(meta.categories_json || "[]"),
+        productStocks: JSON.parse(meta.product_stocks_json || "{}")
+      });
+      return getSharedMenu(env);
+    }
+    const imageIds = new Set((images.results || []).map(row => String(row.product_id)));
+    products = products.map(product => ({ ...product, image: imageIds.has(String(product.id)) }));
     return {
-      products: (rows.results || []).map(row => JSON.parse(row.product_json)),
+      products,
       categories: JSON.parse(meta.categories_json || "[]"),
       productStocks: JSON.parse(meta.product_stocks_json || "{}"),
       updatedAt: meta.updated_at || null
@@ -889,7 +941,7 @@ async function getSharedMenu(env) {
   const legacyMenu = await env.PHONE_BOOK.get("shared:menu", "json");
   if (!legacyMenu) return null;
   await saveSharedMenu(env, legacyMenu);
-  return legacyMenu;
+  return getSharedMenu(env);
 }
 
 async function handleAdminApi(request, env, pathname) {
@@ -978,7 +1030,7 @@ async function handleAdminApi(request, env, pathname) {
       kbju: String(p.kbju || "").slice(0, 300),
       w: String(p.w ?? "").slice(0, 20),
       wu: String(p.wu || "г").slice(0, 8),
-      image: typeof p.image === "string" && p.image.startsWith("data:image/") ? p.image : ""
+      image: typeof p.image === "string" && (p.image.startsWith("data:image/") || p.image.includes("/api/menu-image/")) ? p.image : ""
     }));
     if (cleanProducts.some(p => !p.n || !p.c || !p.p)) return { status: 400, data: { ok: false, error: "У каждого товара должны быть название, категория и цена." } };
     const rawStocks = body.productStocks && typeof body.productStocks === "object" && !Array.isArray(body.productStocks) ? body.productStocks : {};
@@ -1425,6 +1477,39 @@ export default {
       return json({ ok: true, service: "BROASTED API", phoneVerification: Boolean(env.PHONE_BOOK) }, 200, allowedOrigin);
     }
 
+    const menuImageMatch = url.pathname.match(/^\/api\/menu-image\/([A-Za-z0-9_-]+)$/);
+    if (menuImageMatch && request.method === "GET") {
+      const imageCacheKey = new Request(url.toString(), { method: "GET" });
+      const cachedImage = await caches.default.match(imageCacheKey);
+      if (cachedImage) return new Response(cachedImage.body, { status: cachedImage.status, headers: cachedImage.headers });
+      const productId = menuImageMatch[1];
+      let imageData = "";
+      let contentType = "image/jpeg";
+      if (env.HISTORY_DB) {
+        await ensureSharedMenuSchema(env);
+        const row = await env.HISTORY_DB.prepare(
+          "SELECT image_data, content_type FROM menu_product_images WHERE product_id = ?"
+        ).bind(productId).first();
+        if (row) { imageData = row.image_data || ""; contentType = row.content_type || contentType; }
+      } else {
+        const legacyMenu = await env.PHONE_BOOK.get("shared:menu", "json");
+        const product = legacyMenu?.products?.find(item => String(item.id) === productId);
+        imageData = typeof product?.image === "string" ? product.image : "";
+        contentType = /^data:(image\/[a-zA-Z0-9.+-]+);base64,/.exec(imageData)?.[1] || contentType;
+      }
+      const encoded = /^data:image\/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=]+)$/.exec(imageData);
+      if (!encoded) return json({ ok: false, error: "Фото не найдено" }, 404, allowedOrigin);
+      const binary = atob(encoded[1]);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const imageResponse = new Response(bytes, {
+        status: 200,
+        headers: { ...corsHeaders(allowedOrigin), "Content-Type": contentType, "Cache-Control": "public, max-age=86400, s-maxage=86400, immutable" }
+      });
+      ctx.waitUntil(caches.default.put(imageCacheKey, imageResponse.clone()));
+      return imageResponse;
+    }
+
     if (url.pathname === "/api/menu" && request.method === "GET") {
       const cache = caches.default;
       const cacheKey = new Request(url.origin + "/api/menu?edge-cache=v1", { method: "GET" });
@@ -1433,7 +1518,12 @@ export default {
       const menu = await getSharedMenu(env);
       const stoppedProducts = await env.PHONE_BOOK.get("shared:stoplist", "json") || {};
       const workMode = await env.PHONE_BOOK.get("shared:work-mode", "json") || { mode: "auto" };
-      const payload = { ok: true, products: menu?.products || null, categories: menu?.categories || null, productStocks: menu?.productStocks || {}, stoppedProducts, workMode: workMode.mode || "auto", workModeUpdatedAt: workMode.updatedAt || null, updatedAt: menu?.updatedAt || null };
+      const imageVersion = encodeURIComponent(menu?.updatedAt || "1");
+      const products = Array.isArray(menu?.products) ? menu.products.map(product => ({
+        ...product,
+        image: product.image ? `/api/menu-image/${encodeURIComponent(String(product.id))}?v=${imageVersion}` : ""
+      })) : null;
+      const payload = { ok: true, products, categories: menu?.categories || null, productStocks: menu?.productStocks || {}, stoppedProducts, workMode: workMode.mode || "auto", workModeUpdatedAt: workMode.updatedAt || null, updatedAt: menu?.updatedAt || null };
       const response = new Response(JSON.stringify(payload), {
         status: 200,
         headers: { ...corsHeaders(allowedOrigin), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=30, s-maxage=300" }
