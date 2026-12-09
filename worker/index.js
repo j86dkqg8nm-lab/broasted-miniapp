@@ -1366,16 +1366,9 @@ export default {
     if (!verifiedPhone || verifiedPhoneDigits.length < 10 || verifiedPhoneDigits.length > 15) {
       return json({ ok: false, error: "Сначала подтвердите свой номер через Telegram" }, 403, allowedOrigin);
     }
-    const submittedPhone = String(body.phone || "").trim().slice(0, 40);
-    const submittedPhoneDigits = submittedPhone.replace(/\D/g, "");
-    if (submittedPhoneDigits.length < 10 || submittedPhoneDigits.length > 15) {
-      return json({ ok: false, error: "Введите корректный номер телефона с кодом страны." }, 400, allowedOrigin);
-    }
-    if (submittedPhoneDigits !== verifiedPhoneDigits) {
-      return json({ ok: false, error: "Номер телефона не совпадает с подтверждённым Telegram-контактом" }, 403, allowedOrigin);
-    }
+    // The checkout phone is locked: orders always use the Telegram-verified contact.
     const customer = String(body.customer || "").trim().slice(0, 80);
-    const phone = submittedPhone;
+    const phone = verifiedPhone;
     const address = String(body.address || "").trim().slice(0, 240);
     const comment = String(body.comment || "").trim().slice(0, 500);
     if (body.mode !== "pickup") {
