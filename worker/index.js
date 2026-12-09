@@ -580,7 +580,7 @@ async function handleAdminApi(request, env, pathname) {
           break;
         }
       }
-      body._adminNotification = { sent: notified, pending: !matchedTelegramId };
+      body._adminNotification = { sent: notified, pending: !notified };
     } else if (body.action === "remove") {
       const digits = normalizeAdminPhone(body.phone);
       if (!digits) return { status: 400, data: { ok: false, error: "Некорректный номер телефона." } };
