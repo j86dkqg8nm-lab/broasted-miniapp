@@ -198,8 +198,8 @@ async function saveOrder(env, order) {
   const serialized = JSON.stringify(savedOrder);
   if (env.HISTORY_DB) {
     await env.HISTORY_DB.prepare(
-      "INSERT INTO orders (order_id, telegram_id, created_at, status, total, order_json, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?) " +
-      "ON CONFLICT(order_id) DO UPDATE SET telegram_id=excluded.telegram_id, created_at=excluded.created_at, status=excluded.status, total=excluded.total, order_json=excluded.order_json, expires_at=excluded.expires_at"
+      "INSERT INTO orders (order_id, telegram_id, created_at, status, total, order_json, expires_at, pii_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
+      "ON CONFLICT(order_id) DO UPDATE SET telegram_id=excluded.telegram_id, created_at=excluded.created_at, status=excluded.status, total=excluded.total, order_json=excluded.order_json, expires_at=excluded.expires_at, pii_expires_at=excluded.pii_expires_at"
     ).bind(
       String(savedOrder.orderId),
       String(savedOrder.telegramId || ""),
@@ -207,7 +207,8 @@ async function saveOrder(env, order) {
       String(savedOrder.status || "pending"),
       Number(savedOrder.total) || 0,
       serialized,
-      savedOrder.expiresAt ? String(savedOrder.expiresAt) : null
+      savedOrder.expiresAt ? String(savedOrder.expiresAt) : null,
+      savedOrder.piiExpiresAt ? String(savedOrder.piiExpiresAt) : null
     ).run();
   }
   try { await env.PHONE_BOOK.put("order:" + savedOrder.orderId, serialized); }
@@ -386,6 +387,52 @@ async function cleanupExpiredCustomerPhones(env) {
     "phone_expires_at = NULL, updated_at = ? " +
     "WHERE phone_expires_at IS NOT NULL AND phone_expires_at <= ? AND deleted_at IS NULL"
   ).bind(now, now).run();
+}
+
+async function migrateOrderPiiRetention(env) {
+  if (!env.HISTORY_DB || !env.PHONE_BOOK) return;
+  if (await env.PHONE_BOOK.get("orders:pii-retention:v1:done")) return;
+  const rows = await env.HISTORY_DB.prepare(
+    "SELECT order_id, created_at, status, order_json FROM orders " +
+    "WHERE pii_expires_at IS NULL AND status IN ('completed', 'cancelled') LIMIT 100"
+  ).all();
+  for (const row of rows.results || []) {
+    let order = {};
+    try { order = JSON.parse(row.order_json || "{}"); } catch {}
+    const terminalAt = Date.parse(order.completedAt || order.cancelledAt || row.created_at || new Date().toISOString());
+    const expiresAt = new Date((Number.isFinite(terminalAt) ? terminalAt : Date.now()) + 24 * 60 * 60 * 1000).toISOString();
+    order.piiExpiresAt = expiresAt;
+    await env.HISTORY_DB.prepare(
+      "UPDATE orders SET pii_expires_at = ?, order_json = ? WHERE order_id = ? AND pii_expires_at IS NULL"
+    ).bind(expiresAt, JSON.stringify(order), String(row.order_id)).run();
+  }
+  const remaining = await env.HISTORY_DB.prepare(
+    "SELECT COUNT(*) AS remaining FROM orders WHERE pii_expires_at IS NULL AND status IN ('completed', 'cancelled')"
+  ).first();
+  if (Number(remaining?.remaining || 0) === 0) {
+    await env.PHONE_BOOK.put("orders:pii-retention:v1:done", "1");
+  }
+}
+
+async function cleanupExpiredOrderPii(env, now) {
+  if (!env.HISTORY_DB || !env.PHONE_BOOK) return;
+  const rows = await env.HISTORY_DB.prepare(
+    "SELECT order_id, order_json FROM orders WHERE pii_expires_at IS NOT NULL AND pii_expires_at <= ? LIMIT 100"
+  ).bind(new Date(now).toISOString()).all();
+  for (const row of rows.results || []) {
+    let order;
+    try { order = JSON.parse(row.order_json || "{}"); } catch { order = {}; }
+    for (const field of ["customer", "phone", "address", "comment", "message", "adminChatIds"]) {
+      delete order[field];
+    }
+    order.piiRedactedAt = new Date(now).toISOString();
+    delete order.piiExpiresAt;
+    const serialized = JSON.stringify(order);
+    await env.HISTORY_DB.prepare(
+      "UPDATE orders SET order_json = ?, pii_expires_at = NULL WHERE order_id = ?"
+    ).bind(serialized, String(row.order_id)).run();
+    try { await env.PHONE_BOOK.put("order:" + String(row.order_id), serialized); } catch {}
+  }
 }
 
 async function cleanupExpiredTestOrders(env, now) {
@@ -632,6 +679,9 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
   const now = new Date().toISOString();
   order.status = nextStatus;
   order.statusUpdatedAt = now;
+  if (["completed", "cancelled"].includes(nextStatus) && !order.piiExpiresAt) {
+    order.piiExpiresAt = new Date(Date.parse(now) + 24 * 60 * 60 * 1000).toISOString();
+  }
   if (!Array.isArray(order.statusHistory)) order.statusHistory = [];
   order.statusHistory.push({ status: nextStatus, at: now });
   const timestampFields = {
@@ -1636,6 +1686,8 @@ export default {
     await migrateCustomerPhoneRetention(env).catch(() => {});
     await cleanupExpiredCustomerPhones(env).catch(() => {});
     await cleanupExpiredTestOrders(env, now).catch(() => {});
+    await migrateOrderPiiRetention(env).catch(() => {});
+    await cleanupExpiredOrderPii(env, now).catch(() => {});
     await cleanupUnusedArchiveCopies(env);
     await monitorOrderHistory(env, now).catch(error => console.error('BROASTED history monitor failed', String(error?.message || error).slice(0, 200)));
     let orderIds = await env.PHONE_BOOK.get("orders:index", "json");
