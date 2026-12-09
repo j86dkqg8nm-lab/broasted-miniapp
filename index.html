@@ -33,12 +33,6 @@
 <body>
 <header><button id="openAccount" class="account-open" aria-label="Личный кабинет"></button><div class="brand">BROASTED<span style="color:var(--accent)">.</span></div><div class="sub">Хрустящая курица · Санкт-Петербург, Крыленко, 1АБ</div><div class="work-status" id="workStatus">Проверяем режим работы…</div></header>
 <div id="deliveryMapOverlay" aria-label="Выбор адреса на карте"><div id="deliveryMap"></div><div class="delivery-map-pin" aria-hidden="true"></div><div class="delivery-map-top"><button class="delivery-map-pill" id="closeDeliveryMap" type="button">← Назад</button><div class="delivery-map-pill">Укажите место доставки</div></div><button class="delivery-map-location" id="locateDeliveryMap" type="button" aria-label="Моё местоположение">◎</button><div class="delivery-map-bottom"><div style="font-weight:800">Переместите карту под метку</div><div class="muted" id="deliveryMapHint" style="margin-top:5px">Поставьте метку на нужный дом или подъезд</div><button class="primary" id="confirmDeliveryMap" type="button">Подтвердить адрес</button></div></div><div class="toast" id="appToast" role="status" aria-live="polite"></div>
-<div class="server-order-overlay hidden" id="serverOrderOverlay">
- <section class="server-order-card">
-  <div class="server-order-head"><b>Заказ BROASTED</b><button class="server-order-close" id="serverOrderClose">Закрыть</button></div>
-  <div id="serverOrderContent" class="muted" style="padding-top:14px">Загружаем заказ…</div>
- </section>
-</div>
 <section class="registration-gate" id="registrationGate"><div class="registration-card"><div class="brand">BROASTED<span style="color:var(--accent)">.</span></div><div class="section">Регистрация</div><p>Чтобы открыть меню и оформлять заказы, сначала зарегистрируйтесь.</p><form id="registrationForm"><label for="registrationName">Ваше имя</label><input id="registrationName" autocomplete="given-name" maxlength="60" placeholder="Как к вам обращаться" required><div id="registrationPhoneWrap"><label for="registrationPhone">Номер телефона</label><input id="registrationPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+7 999 123-45-67" required></div><p id="phoneVerificationStatus" class="registration-note" aria-live="polite"></p><button class="primary" id="registrationSubmit" type="submit">Зарегистрироваться</button></form></div></section>
 <div class="wrap"><button class="admin-toggle hidden" id="toggleAdmin">Админ-панель <span class="admin-count" id="newOrderCount">0</span></button></div>
 <main class="wrap">
@@ -258,58 +252,38 @@ async function syncServerOrderStatuses(){
   const response=await fetch(REGISTRATION_API+"/api/admin/orders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:webApp.initData})});
   const result=await response.json().catch(()=>({}));
   if(!response.ok||!result.ok||!Array.isArray(result.orders))return;
-  serverOrders=result.orders.filter(order=>order&&order.mode==="pickup").sort((a,b)=>String(b.createdAt||"").localeCompare(String(a.createdAt||"")));
+  serverOrders=result.orders.filter(order=>order).sort((a,b)=>String(b.createdAt||"").localeCompare(String(a.createdAt||"")));
   updateAdminBadge();renderAdmin();syncOrderAlarm();
  }catch(error){/* Retry on the next refresh. */}
 }
 
-const linkedOrderOverlay=document.getElementById("serverOrderOverlay");
-const linkedOrderContent=document.getElementById("serverOrderContent");
-document.getElementById("serverOrderClose").onclick=()=>linkedOrderOverlay.classList.add("hidden");
-function renderLinkedServerOrder(order){
- const items=(order.items||[]).map(item=>'<div class="row"><span>'+safeText(item.name)+' × '+Number(item.qty||0)+'</span><b>'+money(Number(item.price||0)*Number(item.qty||0))+'</b></div>').join("");
- const accepted=order.status==="accepted";
- linkedOrderContent.innerHTML=
-  '<h2 style="margin:8px 0">'+safeText(order.orderId)+'</h2>'+
-  '<div class="server-order-state">'+(accepted?'Заказ уже принят':'Заказ ожидает принятия')+'</div>'+
-  '<div class="muted">'+(order.mode==="pickup"?"Самовывоз":"Доставка")+' · '+safeText(new Date(order.createdAt).toLocaleString("ru-RU"))+'</div>'+
-  '<div style="margin-top:14px">'+items+'</div>'+
-  '<div class="row"><b>Итого</b><b>'+money(order.total)+'</b></div>'+
-  '<p><b>Клиент:</b> '+safeText(order.customer)+'</p>'+
-  '<p><b>Телефон:</b> '+safeText(order.phone)+'</p>'+
-  (order.mode==="delivery"?'<p><b>Адрес:</b> '+safeText(order.address)+'</p>':'<p><b>Самовывоз:</b> ул. Крыленко, 1АБ</p>')+
-  (order.comment?'<p><b>Комментарий:</b> '+safeText(order.comment)+'</p>':'')+
-  (accepted?'<p class="muted">Повторные напоминания остановлены.</p>':'<button class="server-order-action" id="linkedAcceptOrder">Принять заказ</button>');
- if(!accepted){
-  document.getElementById("linkedAcceptOrder").onclick=async()=>{
-   const button=document.getElementById("linkedAcceptOrder");button.disabled=true;button.textContent="Принимаем…";
-   try{
-    const response=await fetch(REGISTRATION_API+"/api/admin/accept",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:window.Telegram?.WebApp?.initData,orderId:order.orderId})});
-    const result=await response.json().catch(()=>({}));
-    if(!response.ok||!result.ok)throw new Error(result.error||"Не удалось принять заказ.");
-    renderLinkedServerOrder(result.order);
-   }catch(error){alert(error.message||"Не удалось принять заказ.");button.disabled=false;button.textContent="Принять заказ";}
-  };
- }
-}
 async function openLinkedServerOrder(){
  const webApp=window.Telegram?.WebApp;
  const startParam=webApp?.initDataUnsafe?.start_param||new URLSearchParams(location.search).get("startapp")||"";
  if(!startParam.startsWith("order_"))return;
- // Telegram keeps start_param in initDataUnsafe even after a page refresh.
- // Only auto-open the linked order on the original launch, not on reload.
  const navigation=performance.getEntriesByType?.("navigation")?.[0];
  if(navigation?.type==="reload")return;
  const orderId=startParam.slice(6);
- linkedOrderOverlay.classList.remove("hidden");
- linkedOrderContent.textContent="Загружаем заказ…";
  try{
   if(!webApp?.initData)throw new Error("Откройте заказ через Telegram.");
+  if(!currentAdminAccess?.allowed)throw new Error("У этого аккаунта нет доступа к административной панели.");
   const response=await fetch(REGISTRATION_API+"/api/admin/order",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:webApp.initData,orderId})});
   const result=await response.json().catch(()=>({}));
   if(!response.ok||!result.ok)throw new Error(result.error||"Не удалось загрузить заказ.");
-  renderLinkedServerOrder(result.order);
- }catch(error){linkedOrderContent.textContent=error.message||"Не удалось загрузить заказ.";}
+  const panel=document.getElementById("adminPanel");
+  panel.classList.remove("hidden");
+  openAdminTab("orders");
+  serverOrders=serverOrders.filter(order=>String(order.orderId)!==String(orderId));
+  serverOrders.unshift(result.order);
+  renderAdmin();
+  updateAdminBadge();
+  setTimeout(()=>{
+   const card=document.getElementById("order-card-"+orderId);
+   if(card){card.scrollIntoView({behavior:"smooth",block:"center"});card.classList.add("order-highlight");setTimeout(()=>card.classList.remove("order-highlight"),2600);}
+  },180);
+ }catch(error){
+  showToast("Не удалось открыть заказ",error.message||"Проверь доступ к админ-панели.");
+ }
 }
 
 const registrationForm=document.getElementById("registrationForm"),
@@ -652,7 +626,7 @@ function renderAdmin(){
   const action=orderNextAction(order.status);
   const controls=action?'<button data-order-status="'+safeText(order.orderId)+'" data-next-status="'+action[0]+'">'+action[1]+'</button>':"";
   const cancelButton=!["completed","cancelled"].includes(order.status)?'<button data-cancel-order="'+safeText(order.orderId)+'">Отменить</button>':"";
-  return '<article class="admin-order" id="order-card-'+safeText(order.orderId)+'"><h3>'+safeText(order.orderId)+' · <span class="status">'+orderStatusLabel(order.status)+'</span></h3><div class="muted">'+safeText(new Date(order.createdAt).toLocaleString("ru-RU"))+' · Самовывоз</div>'+lines+'<div class="row"><b>Итого</b><b>'+money(order.total)+'</b></div><div class="muted">Клиент: '+safeText(order.customer)+' · '+safeText(order.phone)+'</div>'+(order.comment?'<div class="muted">Комментарий: '+safeText(order.comment)+'</div>':'')+'<div class="admin-actions">'+controls+cancelButton+'</div></article>';
+  return '<article class="admin-order" id="order-card-'+safeText(order.orderId)+'"><h3>'+safeText(order.orderId)+' · <span class="status">'+orderStatusLabel(order.status)+'</span></h3><div class="muted">'+safeText(new Date(order.createdAt).toLocaleString("ru-RU"))+' · '+(order.mode==="delivery"?"Доставка":"Самовывоз")+'</div>'+lines+'<div class="row"><b>Итого</b><b>'+money(order.total)+'</b></div><div class="muted">Клиент: '+safeText(order.customer)+' · '+safeText(order.phone)+'</div>'+(order.mode==="delivery"&&order.address?'<div class="muted">Адрес: '+safeText(order.address)+'</div>':'')+(order.comment?'<div class="muted">Комментарий: '+safeText(order.comment)+'</div>':'')+'<div class="admin-actions">'+controls+cancelButton+'</div></article>';
  }).join("");
 }
 document.querySelectorAll("[data-work-mode]").forEach(button=>button.onclick=async()=>{const previous=workMode,next=button.dataset.workMode;workMode=next;updateWorkStatus();renderMenu();button.disabled=true;try{const result=await adminApi("/api/admin/work-mode",{mode:next});try{localStorage.setItem(WORK_MODE_KEY,next);}catch{}showToast("Режим работы изменён",next==="auto"?"Работаем по расписанию 11:30–22:30":next==="open"?"Приём заказов открыт вручную":"Приём заказов закрыт вручную");}catch(error){workMode=previous;updateWorkStatus();renderMenu();alert("Не удалось изменить режим для всех посетителей. "+(error.message||"Проверь подключение."));}finally{button.disabled=false;}});
