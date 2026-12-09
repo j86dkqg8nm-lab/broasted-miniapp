@@ -957,7 +957,10 @@ async function handleAdminApi(request, env, pathname) {
     const mode = String(body.mode || "");
     if (!["auto", "open", "closed"].includes(mode)) return { status: 400, data: { ok: false, error: "Некорректный режим работы." } };
     const value = { mode, updatedAt: new Date().toISOString(), updatedBy: String(user.id) };
-    await env.PHONE_BOOK.put("shared:work-mode", JSON.stringify(value));
+    if (!env.HISTORY_DB) throw new Error("HISTORY_DB binding is unavailable");
+    await env.HISTORY_DB.prepare(
+      "INSERT INTO app_settings (setting_key, value_json, updated_at) VALUES ('work_mode', ?, ?) ON CONFLICT(setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"
+    ).bind(JSON.stringify(value), value.updatedAt).run();
     return { status: 200, data: { ok: true, workMode: mode, updatedAt: value.updatedAt } };
   }
   if (pathname === "/api/admin/contacts") {
@@ -1517,7 +1520,15 @@ export default {
       if (cached) return new Response(cached.body, { status: cached.status, headers: cached.headers });
       const menu = await getSharedMenu(env);
       const stoppedProducts = await env.PHONE_BOOK.get("shared:stoplist", "json") || {};
-      const workMode = await env.PHONE_BOOK.get("shared:work-mode", "json") || { mode: "auto" };
+      const workModeRow = env.HISTORY_DB
+        ? await env.HISTORY_DB.prepare("SELECT value_json FROM app_settings WHERE setting_key = 'work_mode'").first()
+        : null;
+      let workMode = null;
+      try { workMode = workModeRow?.value_json ? JSON.parse(workModeRow.value_json) : null; } catch {}
+      if (!workMode) {
+        try { workMode = await env.PHONE_BOOK.get("shared:work-mode", "json"); } catch {}
+      }
+      workMode = workMode || { mode: "auto" };
       const imageVersion = encodeURIComponent(menu?.updatedAt || "1");
       const products = Array.isArray(menu?.products) ? menu.products.map(product => ({
         ...product,
