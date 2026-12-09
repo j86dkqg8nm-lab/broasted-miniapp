@@ -458,7 +458,7 @@ async function monitorOrderHistory(env, now) {
     batches++;
   }
 
-  // Capacity protection: if the database reaches 85%, archive the oldest
+  // Capacity protection: if the database reaches 85%, remove the oldest
   // completed/cancelled orders (even if younger than 12 months) until below 70%.
   while (sizeBytes >= ORDER_HISTORY_MAX_BYTES * ORDER_HISTORY_CLEANUP_RATIO &&
          batches < ORDER_HISTORY_MAX_CLEANUP_BATCHES) {
@@ -487,7 +487,7 @@ async function monitorOrderHistory(env, now) {
     let message = "";
     if (stage === "warning") {
       message = "⚠️ BROASTED: база истории заказов занята примерно на " + percent +
-        "% от контрольного лимита 500 МБ. Архивирование начнётся автоматически при 85%.";
+        "% от контрольного лимита 500 МБ. Удаление старых завершённых заказов начнётся при 85%.";
     } else if (stage === "critical") {
       message = "🚨 BROASTED: база истории заказов достигла " + percent +
         "% от контрольного лимита 500 МБ. Удалено старых заказов: " + removed + ".";
