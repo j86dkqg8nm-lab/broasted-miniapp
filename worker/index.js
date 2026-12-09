@@ -643,7 +643,7 @@ async function notifyCustomerStatus(env, order) {
     preparing: ["👨‍🍳 Ваш заказ готовится!", "Кухня уже занимается вашим заказом."],
     ready: ["🎉 Ваш заказ готов!", "Можно забирать заказ из BROASTED."],
     completed: ["✅ Заказ завершён", "Спасибо, что выбрали BROASTED!"],
-    cancelled: ["❌ Заказ отменён", "Если у вас есть вопросы, свяжитесь с заведением."]
+    cancelled: ["❌ Заказ отменён", "Если у вас есть вопросы, свяжитесь с BROASTED по телефону: +7 (911) 922-63-36."]
   };
   let changed = false;
   for (const event of order.statusHistory) {
