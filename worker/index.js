@@ -564,7 +564,8 @@ async function runIntegrityAudit(env) {
   const adminScan = await scan("admin-phone:");
   counts.orders = orderScan.keys.length;
   counts.acceptedMarkers = acceptedScan.keys.length;
-  counts.telegramUsers = userScan.keys.length;
+  const telegramUserKeys = userScan.keys.filter(entry => /^telegram:\\d+$/.test(entry.name));
+  counts.telegramUsers = telegramUserKeys.length;
   counts.adminPhones = adminScan.keys.length;
   if (![orderScan, acceptedScan, userScan, adminScan].every(x => x.complete)) {
     issues.push("KV_SCAN_LIMIT_REACHED");
@@ -594,7 +595,7 @@ async function runIntegrityAudit(env) {
     if (!marker || !marker.acceptedAt || !Number.isFinite(Date.parse(marker.acceptedAt))) issues.push("ACCEPTED_MARKER_INVALID");
     if (!orderIds.has(id)) issues.push("ORPHAN_ACCEPTED_MARKER");
   }
-  for (const entry of userScan.keys) {
+  for (const entry of telegramUserKeys) {
     const record = await readJson(entry.name);
     if (!record || !record.telegramId || !record.phone || !record.verifiedAt) issues.push("TELEGRAM_USER_RECORD_INVALID");
   }
