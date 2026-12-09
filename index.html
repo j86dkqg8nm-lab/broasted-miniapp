@@ -120,6 +120,44 @@ header .work-status{margin-top:8px}
  .account-head #closeAccount{padding:7px 9px;font-size:13px}
 }
 
+
+/* Product card and detail modal layout fixes */
+.food{flex:0 0 178px;min-height:178px}
+.info{min-width:0;overflow:hidden}
+.desc{min-width:0;overflow-wrap:anywhere}
+.qty-stepper{grid-template-columns:36px minmax(0,1fr) 36px;flex:0 0 auto}
+.qty-stepper button,.product-modal-qty button.chip{
+ display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;
+ width:36px;min-width:36px;height:42px;padding:0;font-family:Arial,sans-serif;
+ font-size:22px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums
+}
+.qty-stepper .qty-count{min-width:0;line-height:1}
+.product-modal-card{box-sizing:border-box;overflow-x:hidden}
+.product-modal-head{
+ position:sticky;top:-20px;z-index:3;min-height:48px;margin:-20px -20px 14px;
+ padding:14px 20px 12px;background:#202020;border-bottom:1px solid #383838;
+ border-radius:20px 20px 0 0
+}
+.product-modal-close{flex:0 0 auto;white-space:nowrap}
+.product-modal-photo{
+ display:flex;align-items:center;justify-content:center;width:100%;min-width:0;
+ margin:14px 0 18px;overflow:hidden;border-radius:14px;background:#111
+}
+.product-modal-photo img{
+ display:block;width:100%;max-width:100%;height:auto;max-height:240px!important;object-fit:contain!important
+}
+#productModalContent{min-width:0;overflow-wrap:anywhere}
+.product-modal-title{margin-top:4px}
+.product-description-preview{margin-top:8px}
+@media(max-width:380px){
+ .food{flex-basis:150px;min-height:150px}
+ .qty-stepper{grid-template-columns:34px minmax(0,1fr) 34px}
+ .qty-stepper button,.product-modal-qty button.chip{width:34px;min-width:34px}
+ .product-modal-card{padding:16px}
+ .product-modal-head{top:-16px;margin:-16px -16px 12px;padding:12px 16px}
+ .product-modal-photo img{max-height:210px!important}
+}
+
 </style><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous" defer></script><script src="https://telegram.org/js/telegram-web-app.js" defer></script><script src="./app.js?v=20261209-mtproto1" defer></script>
 </head>
 <body>
