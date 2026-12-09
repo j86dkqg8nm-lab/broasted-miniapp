@@ -100,11 +100,37 @@ async function getVerifiedPhoneRecord(env, userId) {
 
 async function saveOrder(env, order) {
   if (!order?.orderId) return false;
-  // Customer and admin order records are permanent; phone verification has its own TTL.
+  // D1 is the durable source of truth; KV remains synchronized for active workflows and fallback.
   const savedOrder = { ...order };
   delete savedOrder.retentionMs;
-  await env.PHONE_BOOK.put("order:" + savedOrder.orderId, JSON.stringify(savedOrder));
+  const serialized = JSON.stringify(savedOrder);
+  if (env.HISTORY_DB) {
+    await env.HISTORY_DB.prepare(
+      "INSERT INTO orders (order_id, telegram_id, created_at, status, total, order_json) VALUES (?, ?, ?, ?, ?, ?) " +
+      "ON CONFLICT(order_id) DO UPDATE SET telegram_id=excluded.telegram_id, created_at=excluded.created_at, status=excluded.status, total=excluded.total, order_json=excluded.order_json"
+    ).bind(
+      String(savedOrder.orderId),
+      String(savedOrder.telegramId || ""),
+      String(savedOrder.createdAt || new Date().toISOString()),
+      String(savedOrder.status || "pending"),
+      Number(savedOrder.total) || 0,
+      serialized
+    ).run();
+  }
+  await env.PHONE_BOOK.put("order:" + savedOrder.orderId, serialized);
   return true;
+}
+
+async function getOrder(env, orderId) {
+  if (env.HISTORY_DB) {
+    const row = await env.HISTORY_DB.prepare(
+      "SELECT order_json FROM orders WHERE order_id = ?"
+    ).bind(String(orderId)).first();
+    if (row?.order_json) {
+      try { return JSON.parse(row.order_json); } catch {}
+    }
+  }
+  return await env.PHONE_BOOK.get("order:" + String(orderId), "json");
 }
 
 async function cleanupLegacyCustomerPhoneRecords(env) {
@@ -250,7 +276,7 @@ async function markOrderAccepted(env, orderId, chatId, messageId) {
       reply_markup: { inline_keyboard: [[{ text: "📲 Открыть заказ", url: order.orderUrl }]] }
     }).catch(() => {});
   }
-  const savedOrder = await env.PHONE_BOOK.get("order:" + orderId, "json") || order;
+  const savedOrder = await getOrder(env, orderId) || order;
   return { ok: true, order: savedOrder };
 }
 
@@ -258,7 +284,7 @@ async function updateOrderStatus(env, orderId, nextStatus) {
   const allowedStatuses = ["pending", "accepted", "preparing", "ready", "completed", "cancelled"];
   if (!allowedStatuses.includes(nextStatus)) return { ok: false, error: "Неизвестный статус заказа." };
   const key = "order:" + orderId;
-  const order = await env.PHONE_BOOK.get(key, "json");
+  const order = await getOrder(env, orderId);
   if (!order) return { ok: false, notFound: true, error: "Заказ не найден." };
   const current = order.status || "pending";
   const transitions = {
@@ -408,23 +434,31 @@ async function handleAdminApi(request, env, pathname) {
     return { status: 200, data: { ok: true, updatedAt: new Date().toISOString() } };
   }
   if (pathname === "/api/admin/orders") {
-    let orderIds = await env.PHONE_BOOK.get("orders:index", "json");
-    if (!Array.isArray(orderIds)) orderIds = [];
-    const orders = [];
-    for (const id of orderIds.slice(-1000).reverse()) {
-      const order = await env.PHONE_BOOK.get("order:" + String(id), "json");
-      if (order) orders.push(order);
+    let orders = [];
+    if (env.HISTORY_DB) {
+      const result = await env.HISTORY_DB.prepare(
+        "SELECT order_json FROM orders ORDER BY created_at DESC LIMIT 1000"
+      ).all();
+      orders = (result.results || []).map(row => {
+        try { return JSON.parse(row.order_json); } catch { return null; }
+      }).filter(Boolean);
     }
-    // Backward-compatible fallback for older orders created before the index existed.
+    // KV fallback keeps the admin panel available during a database outage or migration.
     if (!orders.length) {
-      try {
-        const listed = await env.PHONE_BOOK.list({ prefix: "order:", limit: 1000 });
-        for (const entry of listed.keys || []) {
-          const order = await env.PHONE_BOOK.get(entry.name, "json");
-          if (order) orders.push(order);
-        }
-      } catch {
-        // Keep the admin panel usable even when the daily KV list quota is exhausted.
+      let orderIds = await env.PHONE_BOOK.get("orders:index", "json");
+      if (!Array.isArray(orderIds)) orderIds = [];
+      for (const id of orderIds.slice(-1000).reverse()) {
+        const order = await env.PHONE_BOOK.get("order:" + String(id), "json");
+        if (order) orders.push(order);
+      }
+      if (!orders.length) {
+        try {
+          const listed = await env.PHONE_BOOK.list({ prefix: "order:", limit: 1000 });
+          for (const entry of listed.keys || []) {
+            const order = await env.PHONE_BOOK.get(entry.name, "json");
+            if (order) orders.push(order);
+          }
+        } catch {}
       }
     }
     orders.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
@@ -435,7 +469,7 @@ async function handleAdminApi(request, env, pathname) {
     return { status: 400, data: { ok: false, error: "Некорректный номер заказа" } };
   }
   if (pathname === "/api/admin/order") {
-    const order = await env.PHONE_BOOK.get("order:" + orderId, "json");
+    const order = await getOrder(env, orderId);
     if (!order) return { status: 404, data: { ok: false, error: "Заказ не найден" } };
     return { status: 200, data: { ok: true, order } };
   }
@@ -849,26 +883,50 @@ export default {
       try { body = await request.json(); } catch { return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin); }
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
-      let ids = await env.PHONE_BOOK.get("customer:orders:" + String(user.id), "json");
-      if (!Array.isArray(ids)) {
-        const legacyIds = await env.PHONE_BOOK.get("orders:index", "json");
-        ids = (Array.isArray(legacyIds) ? legacyIds : []).filter(Boolean);
-      }
       const orders = [];
-      for (const id of ids.slice(-1000).reverse()) {
-        const order = await env.PHONE_BOOK.get("order:" + String(id), "json");
-        if (!order || String(order.telegramId || "") !== String(user.id)) continue;
-        orders.push({
-          orderId: order.orderId,
-          status: order.status || "pending",
-          statusUpdatedAt: order.statusUpdatedAt || order.createdAt,
-          statusHistory: Array.isArray(order.statusHistory) ? order.statusHistory : [],
-          createdAt: order.createdAt,
-          mode: order.mode,
-          items: order.items,
-          total: order.total,
-          comment: order.comment
-        });
+      if (env.HISTORY_DB) {
+        const result = await env.HISTORY_DB.prepare(
+          "SELECT order_json FROM orders WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 1000"
+        ).bind(String(user.id)).all();
+        for (const row of result.results || []) {
+          try {
+            const order = JSON.parse(row.order_json);
+            orders.push({
+              orderId: order.orderId,
+              status: order.status || "pending",
+              statusUpdatedAt: order.statusUpdatedAt || order.createdAt,
+              statusHistory: Array.isArray(order.statusHistory) ? order.statusHistory : [],
+              createdAt: order.createdAt,
+              mode: order.mode,
+              items: order.items,
+              total: order.total,
+              comment: order.comment
+            });
+          } catch {}
+        }
+      }
+      // KV fallback for orders not yet present in D1.
+      if (!orders.length) {
+        let ids = await env.PHONE_BOOK.get("customer:orders:" + String(user.id), "json");
+        if (!Array.isArray(ids)) {
+          const legacyIds = await env.PHONE_BOOK.get("orders:index", "json");
+          ids = (Array.isArray(legacyIds) ? legacyIds : []).filter(Boolean);
+        }
+        for (const id of ids.slice(-1000).reverse()) {
+          const order = await env.PHONE_BOOK.get("order:" + String(id), "json");
+          if (!order || String(order.telegramId || "") !== String(user.id)) continue;
+          orders.push({
+            orderId: order.orderId,
+            status: order.status || "pending",
+            statusUpdatedAt: order.statusUpdatedAt || order.createdAt,
+            statusHistory: Array.isArray(order.statusHistory) ? order.statusHistory : [],
+            createdAt: order.createdAt,
+            mode: order.mode,
+            items: order.items,
+            total: order.total,
+            comment: order.comment
+          });
+        }
       }
       return json({ ok: true, orders }, 200, allowedOrigin);
     }
