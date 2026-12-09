@@ -241,7 +241,13 @@ document.getElementById("addAdminPhone").onclick=async()=>{
 document.getElementById("adminContactsList").addEventListener("click",async event=>{
  const button=event.target.closest("[data-remove-admin-phone]");if(!button)return;
  const phone=button.dataset.removeAdminPhone;if(!confirm("Убрать доступ для номера "+phone+"?"))return;
- try{await adminApi("/api/admin/contacts",{action:"remove",phone});await loadAdminContacts();showToast("Доступ удалён",phone);}
+ try{
+  await adminApi("/api/admin/contacts",{action:"remove",phone});
+  button.closest(".row")?.remove();
+  const list=document.getElementById("adminContactsList");
+  if(!list.querySelector("[data-remove-admin-phone]"))list.innerHTML='<p class="muted">Пока никого не добавили.</p>';
+  showToast("Доступ удалён",phone);
+ }
  catch(error){alert(error.message||"Не удалось удалить доступ.");}
 });
 async function syncServerOrderStatuses(){
