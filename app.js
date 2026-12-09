@@ -427,7 +427,7 @@ function renderCategorySelect(){const select=document.getElementById("newProduct
 function parseKbju(value){
  const raw=String(value||"");
  const number="[0-9]+(?:[.,][0-9]+)?";
- const find=re=>{const m=raw.match(re);return m?(m[1]||""):"";};
+ const find=re=>{const m=raw.match(re);return m?(m[1]||m[2]||""):"";};
  const calories=find(new RegExp("(?:К\\s*[:：]?\\s*("+number+")\\s*ккал|("+number+")\\s*ккал)","i"));
  const protein=find(new RegExp("(?:^|[·|,;\\s])(?:Б|Белки)\\s*[:：]?\\s*("+number+"|—)","i"));
  const fat=find(new RegExp("(?:^|[·|,;\\s])(?:Ж|Г|Жиры)\\s*[:：]?\\s*("+number+"|—)","i"));
