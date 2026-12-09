@@ -725,7 +725,19 @@ async function handleTelegramWebhook(request, env) {
     verifiedAt: new Date().toISOString(),
     permanent: Boolean(isAdminPhone)
   };
-  // Customer profile is stored separately; customer phone verification remains valid for 24 hours.
+  // Keep the verified phone in a permanent customer record; the short-lived verification marker remains separate.
+  if (!isAdminPhone) {
+    const profileKey = "customer:profile:" + String(sender.id);
+    const existingProfile = await env.PHONE_BOOK.get(profileKey, "json");
+    await env.PHONE_BOOK.put(profileKey, JSON.stringify({
+      telegramId: String(sender.id),
+      name: existingProfile?.name || "",
+      phone,
+      phoneVerified: true,
+      createdAt: existingProfile?.createdAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    }));
+  }
   await env.PHONE_BOOK.put(
     "telegram:" + sender.id,
     JSON.stringify(contactRecord),
@@ -1030,22 +1042,20 @@ export default {
       const profileKey = "customer:profile:" + String(user.id);
       let profile = await env.PHONE_BOOK.get(profileKey, "json");
       const verifiedContact = await getVerifiedPhoneRecord(env, user.id);
-      if (body.name !== undefined || body.phone !== undefined) {
+      const savedPhone = profile?.phone || verifiedContact?.phone || "";
+      if (body.name !== undefined) {
         const name = String(body.name || "").trim().slice(0, 80);
-        const phone = String(body.phone || "").trim().slice(0, 40);
+        const phone = savedPhone;
         const digits = phone.replace(/\D/g, "");
         if (name.length < 2) return json({ ok: false, error: "Укажите имя не короче двух символов" }, 400, allowedOrigin);
-        if (digits.length < 10 || digits.length > 15) return json({ ok: false, error: "Укажите корректный номер телефона" }, 400, allowedOrigin);
-        if (!verifiedContact?.verified && !verifiedContact?.phone) {
+        if (digits.length < 10 || digits.length > 15 || (!verifiedContact?.verified && !profile?.phoneVerified)) {
           return json({ ok: false, error: "Сначала подтвердите номер телефона через Telegram" }, 403, allowedOrigin);
-        }
-        if (verifiedContact.phone && digits !== String(verifiedContact.phone).replace(/\D/g, "")) {
-          return json({ ok: false, error: "Номер не совпадает с подтверждённым Telegram-контактом" }, 403, allowedOrigin);
         }
         profile = {
           telegramId: String(user.id),
           name,
           phone,
+          phoneVerified: true,
           createdAt: profile?.createdAt || new Date().toISOString(),
           updatedAt: new Date().toISOString()
         };
@@ -1054,9 +1064,9 @@ export default {
       }
       return json({
         ok: true,
-        profile: profile ? { name: profile.name || "", phone: profile.phone || "" } : null,
-        verified: Boolean(verifiedContact?.verified || verifiedContact?.phone),
-        phone: verifiedContact?.phone || profile?.phone || null
+        profile: (profile || savedPhone) ? { name: profile?.name || "", phone: savedPhone } : null,
+        verified: Boolean(verifiedContact?.verified || profile?.phoneVerified || profile?.phone),
+        phone: savedPhone || null
       }, 200, allowedOrigin);
     }
 
