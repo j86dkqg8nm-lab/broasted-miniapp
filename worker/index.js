@@ -1264,7 +1264,7 @@ export default {
       if (!match) return json({ ok: false, error: "Выберите корректное время приготовления." }, 400, allowedOrigin);
       const hour = Number(match[1]), minute = Number(match[2]);
       const requestedMinutes = hour * 60 + minute;
-      if (hour > 23 || minute > 59 || minute % 5 !== 0 || requestedMinutes > 1350) {
+      if (hour > 23 || minute > 59 || requestedMinutes > 1350) {
         return json({ ok: false, error: "Время приготовления не может быть позже 22:30." }, 400, allowedOrigin);
       }
       const clockParts = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
