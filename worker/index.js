@@ -655,13 +655,17 @@ async function handleTelegramWebhook(request, env) {
   if (callback) {
     const callbackChatId = String(callback.message?.chat?.id || "");
     const callbackUserId = String(callback.from?.id || "");
-    const match = /^status:(BR-[A-Za-z0-9-]{4,24}):(accepted|preparing|ready|completed)$/.exec(String(callback.data || ""));
+    const callbackData = String(callback.data || "");
+    const statusMatch = /^status:(BR-[A-Za-z0-9-]{4,24}):(accepted|preparing|ready|completed)$/.exec(callbackData);
+    const legacyAcceptMatch = /^accept:(BR-[A-Za-z0-9-]{4,24})$/.exec(callbackData);
+    const orderId = statusMatch?.[1] || legacyAcceptMatch?.[1];
+    const nextStatus = statusMatch?.[2] || (legacyAcceptMatch ? "accepted" : null);
     const access = await getAdminAccess({ id: callbackUserId }, env);
     // The configured admin chat is trusted (it may be a private chat or a staff group).
     // Other private chats require the clicking Telegram user to have verified admin access.
     const isConfiguredAdminChat = callbackChatId && callbackChatId === String(env.ADMIN_CHAT_ID || "");
     const isVerifiedAdminPrivateChat = callbackChatId && callbackChatId === callbackUserId && access.allowed;
-    if (!match || (!isConfiguredAdminChat && !isVerifiedAdminPrivateChat)) {
+    if (!orderId || !nextStatus || (!isConfiguredAdminChat && !isVerifiedAdminPrivateChat)) {
       await telegramCall(env, "answerCallbackQuery", {
         callback_query_id: callback.id,
         text: "Нет доступа к изменению статуса заказа.",
@@ -669,7 +673,7 @@ async function handleTelegramWebhook(request, env) {
       }).catch(() => {});
       return new Response("OK");
     }
-    const result = await updateOrderStatus(env, match[1], match[2]);
+    const result = await updateOrderStatus(env, orderId, nextStatus);
     const statusMessages = {
       accepted: "Заказ принят.",
       preparing: "Заказ переведён в приготовление.",
@@ -678,7 +682,7 @@ async function handleTelegramWebhook(request, env) {
     };
     await telegramCall(env, "answerCallbackQuery", {
       callback_query_id: callback.id,
-      text: result.ok ? statusMessages[match[2]] : (result.error || "Не удалось изменить статус.")
+      text: result.ok ? statusMessages[nextStatus] : (result.error || "Не удалось изменить статус.")
     }).catch(() => {});
     return new Response("OK");
   }
