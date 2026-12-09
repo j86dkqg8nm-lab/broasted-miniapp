@@ -608,3 +608,25 @@ document.getElementById("adminOrders").addEventListener("click",async event=>{
 });
 
 (()=>{renderMenu();renderProductManager();renderCategoryManager();updateCart();updateAdminBadge();updateWorkStatus();renderStockManager();openLinkedServerOrder();syncServerOrderStatuses();const menuTask=loadSharedMenu().then(()=>{renderMenu();renderProductManager();renderCategoryManager();updateCart();updateWorkStatus();renderStockManager();});const adminTask=initAdminAccess();Promise.allSettled([menuTask,adminTask]).then(()=>{if(currentAdminAccess?.allowed)persistSharedMenu();});})();setInterval(()=>{refreshExpiredStops();syncServerOrderStatuses();},15000);setInterval(()=>{syncSharedStopList();updateWorkStatus();},60000);document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshExpiredStops();syncSharedStopList();updateWorkStatus();syncServerOrderStatuses();}});
+// Deliberate, slower scroll from the home hero to the complete menu category row.
+document.addEventListener("click",event=>{
+ const link=event.target.closest('a.hero-cta[href="#categories"]');
+ if(!link)return;
+ const target=document.getElementById("categories");
+ if(!target)return;
+ event.preventDefault();
+ const header=document.querySelector("header");
+ const offset=(header?.getBoundingClientRect().height||0)+18;
+ const destination=Math.max(0,window.scrollY+target.getBoundingClientRect().top-offset);
+ const start=window.scrollY,distance=destination-start,duration=1250;
+ if(Math.abs(distance)<2)return;
+ const started=performance.now();
+ const step=now=>{
+  const progress=Math.min(1,(now-started)/duration);
+  const eased=progress<.5?4*progress*progress*progress:1-Math.pow(-2*progress+2,3)/2;
+  window.scrollTo(0,start+distance*eased);
+  if(progress<1)requestAnimationFrame(step);
+  else history.replaceState(null,"", "#categories");
+ };
+ requestAnimationFrame(step);
+});
