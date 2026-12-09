@@ -998,14 +998,15 @@ export default {
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const saved = await getVerifiedPhoneRecord(env, user.id);
-      if (saved?.verified || saved?.phone) {
+      const savedProfile = await env.PHONE_BOOK.get("customer:profile:" + String(user.id), "json");
+      if (saved?.verified || saved?.phone || savedProfile?.phoneVerified) {
         // Clear any old contact-request keyboard for users who have already verified.
         await telegramCall(env, "sendMessage", {
           chat_id: user.id,
           text: "✅ Ваш номер уже подтверждён. Повторная регистрация не требуется.",
           reply_markup: { remove_keyboard: true, selective: false }
         }).catch(() => {});
-        return json({ ok: true, verified: true, phone: saved.phone || null }, 200, allowedOrigin);
+        return json({ ok: true, verified: true, phone: saved?.phone || savedProfile?.phone || null }, 200, allowedOrigin);
       }
       try {
         await telegramCall(env, "sendMessage", {
@@ -1030,7 +1031,9 @@ export default {
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const saved = await getVerifiedPhoneRecord(env, user.id);
-      return json({ ok: true, verified: Boolean(saved?.verified || saved?.phone), phone: saved?.phone || null }, 200, allowedOrigin);
+      const profile = await env.PHONE_BOOK.get("customer:profile:" + String(user.id), "json");
+      const phone = saved?.phone || profile?.phone || null;
+      return json({ ok: true, verified: Boolean(saved?.verified || profile?.phoneVerified || phone), phone }, 200, allowedOrigin);
     }
 
     if (url.pathname === "/api/customer/profile" && request.method === "POST") {
