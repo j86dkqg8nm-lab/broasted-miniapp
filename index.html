@@ -123,6 +123,28 @@ const PROFILE_KEY="broasted_customer_profile_v1"+identitySuffix();
 function loadCustomerProfile(){try{const p=JSON.parse(localStorage.getItem(PROFILE_KEY)||"null");return p&&typeof p.name==="string"&&typeof p.phone==="string"&&p.phoneVerified===true?p:null;}catch{return null;}}
 function applyCustomerProfile(profile){document.getElementById("customer").value=profile.name;document.getElementById("phone").value=profile.phone;}
 function showRegistrationIfNeeded(){const profile=loadCustomerProfile();const gate=document.getElementById("registrationGate");if(profile){gate.classList.add("hidden");applyCustomerProfile(profile);}else{gate.classList.remove("hidden");}}
+async function restoreCustomerProfileFromServer(){
+ const initData=window.Telegram?.WebApp?.initData;
+ if(!initData)return;
+ try{
+  const response=await fetch(REGISTRATION_API+"/api/customer/profile",{
+   method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})
+  });
+  const result=await response.json().catch(()=>({}));
+  if(!response.ok||!result.ok||!result.profile)return;
+  const profile={name:String(result.profile.name||""),phone:String(result.profile.phone||""),phoneVerified:Boolean(result.verified)};
+  if(profile.name.length<2||!profile.phone)return;
+  if(profile.phoneVerified){
+   localStorage.setItem(PROFILE_KEY,JSON.stringify(profile));
+   showRegistrationIfNeeded();
+  }else{
+   localStorage.removeItem(PROFILE_KEY);
+   document.getElementById("registrationName").value=profile.name;
+   registrationPhoneInput.value=profile.phone;
+   showRegistrationIfNeeded();
+  }
+ }catch(error){console.warn("BROASTED profile restore failed:",error);}
+}
 const REGISTRATION_API="https://broasted-orders-api.j86dkqg8nm.workers.dev";
 /* Checkout handler is registered early so later UI initialization cannot leave the button inert. */
 const placeOrderButton=document.getElementById("placeOrder");
@@ -338,6 +360,13 @@ registrationForm.addEventListener("submit",async event=>{
    setPhoneVerificationStatus("✅ Telegram уже подтвердил ваш аккаунт. Введите номер телефона для связи по заказу.");
    throw new Error("Укажите номер телефона с кодом страны.");
   }
+  const initData=window.Telegram?.WebApp?.initData;
+  const profileResponse=await fetch(REGISTRATION_API+"/api/customer/profile",{
+   method:"POST",headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({initData,name,phone})
+  });
+  const profileResult=await profileResponse.json().catch(()=>({}));
+  if(!profileResponse.ok||!profileResult.ok)throw new Error(profileResult.error||"Не удалось сохранить профиль на сервере.");
   const profile={name,phone,phoneVerified:true};
   try{localStorage.setItem(PROFILE_KEY,JSON.stringify(profile));}
   catch{throw new Error("Не удалось сохранить профиль на этом устройстве.");}
@@ -361,6 +390,7 @@ function updateRegistrationPhoneMode(){
 }
 updateRegistrationPhoneMode();
 showRegistrationIfNeeded();
+restoreCustomerProfileFromServer();
 
 // Keep the Mini App in sync while the customer switches to the bot to share their contact.
 // This lets the registration finish as soon as Telegram delivers the verified contact.
