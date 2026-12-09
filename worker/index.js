@@ -79,20 +79,57 @@ const TEMPORARY_DATA_RETENTION_SECONDS = 3 * 24 * 60 * 60;
 const ORDER_CLEANUP_BATCH_SIZE = 100;
 const CUSTOMER_ORDER_INDEX_LIMIT = 100000;
 
+async function getCustomerData(env, userId) {
+  const id = String(userId);
+  let contact = null;
+  let profile = null;
+  if (env.HISTORY_DB) {
+    const row = await env.HISTORY_DB.prepare(
+      "SELECT contact_json, profile_json FROM customer_profiles WHERE telegram_id = ?"
+    ).bind(id).first();
+    try { contact = row?.contact_json ? JSON.parse(row.contact_json) : null; } catch {}
+    try { profile = row?.profile_json ? JSON.parse(row.profile_json) : null; } catch {}
+  }
+  if (!contact) { try { contact = await env.PHONE_BOOK.get("telegram:" + id, "json"); } catch {} }
+  if (!profile) { try { profile = await env.PHONE_BOOK.get("customer:profile:" + id, "json"); } catch {} }
+  return { contact, profile };
+}
+
+async function saveCustomerData(env, userId, contact, profile) {
+  const id = String(userId);
+  const now = new Date().toISOString();
+  if (env.HISTORY_DB) {
+    await env.HISTORY_DB.prepare(
+      "INSERT INTO customer_profiles (telegram_id, phone, name, phone_verified, contact_json, profile_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
+      "ON CONFLICT(telegram_id) DO UPDATE SET phone=excluded.phone, name=excluded.name, phone_verified=excluded.phone_verified, contact_json=excluded.contact_json, profile_json=excluded.profile_json, updated_at=excluded.updated_at"
+    ).bind(id, String(contact?.phone || profile?.phone || ""), String(profile?.name || ""),
+      contact?.verified || profile?.phoneVerified ? 1 : 0,
+      contact ? JSON.stringify(contact) : null, profile ? JSON.stringify(profile) : null,
+      String(profile?.createdAt || contact?.verifiedAt || now), now).run();
+    return true;
+  }
+  if (contact) await env.PHONE_BOOK.put("telegram:" + id, JSON.stringify(contact));
+  if (profile) await env.PHONE_BOOK.put("customer:profile:" + id, JSON.stringify(profile));
+  return true;
+}
+
+async function getCustomerProfile(env, userId) {
+  return (await getCustomerData(env, userId)).profile;
+}
+
 async function getVerifiedPhoneRecord(env, userId) {
-  const key = "telegram:" + userId;
-  const record = await env.PHONE_BOOK.get(key, "json");
+  const data = await getCustomerData(env, userId);
+  const record = data.contact;
   if (!record) return null;
   if (record.phone) {
     const digits = normalizeAdminPhone(record.phone);
     const privileged = String(userId) === String(env.ADMIN_CHAT_ID) ||
       Boolean(digits && await env.PHONE_BOOK.get("admin-phone:" + digits));
-    // Customer phone records expire after 24 hours; never refresh their TTL on reads.
     if (!privileged) return record;
     if (record.permanent !== true || record.verified !== true) {
       record.permanent = true;
       record.verified = true;
-      await env.PHONE_BOOK.put(key, JSON.stringify(record));
+      await saveCustomerData(env, userId, record, data.profile);
     }
   }
   return record;
@@ -117,7 +154,8 @@ async function saveOrder(env, order) {
       serialized
     ).run();
   }
-  await env.PHONE_BOOK.put("order:" + savedOrder.orderId, serialized);
+  try { await env.PHONE_BOOK.put("order:" + savedOrder.orderId, serialized); }
+  catch (error) { console.warn("BROASTED order KV cache skipped:", String(error?.message || error).slice(0, 180)); }
   return true;
 }
 
@@ -802,25 +840,16 @@ async function handleTelegramWebhook(request, env) {
     verifiedAt: new Date().toISOString(),
     permanent: Boolean(isAdminPhone)
   };
-  // Write the verification marker first so the Mini App can detect confirmation immediately.
-  await env.PHONE_BOOK.put(
-    "telegram:" + sender.id,
-    JSON.stringify(contactRecord),
-    isAdminPhone ? undefined : { expirationTtl: 24 * 60 * 60 }
-  );
-  // Keep the verified phone in a permanent customer profile as well.
-  if (!isAdminPhone) {
-    const profileKey = "customer:profile:" + String(sender.id);
-    const existingProfile = await env.PHONE_BOOK.get(profileKey, "json");
-    await env.PHONE_BOOK.put(profileKey, JSON.stringify({
-      telegramId: String(sender.id),
-      name: existingProfile?.name || "",
-      phone,
-      phoneVerified: true,
-      createdAt: existingProfile?.createdAt || new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    }));
-  }
+  const existingProfile = await getCustomerProfile(env, sender.id);
+  const customerProfile = isAdminPhone ? existingProfile : {
+    telegramId: String(sender.id),
+    name: existingProfile?.name || "",
+    phone,
+    phoneVerified: true,
+    createdAt: existingProfile?.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
+  await saveCustomerData(env, sender.id, contactRecord, customerProfile);
   const miniAppUrl = String(env.MINI_APP_URL || "https://j86dkqg8nm-lab.github.io/broasted-miniapp/").trim();
   await telegramCall(env, "sendMessage", {
     chat_id: sender.id,
@@ -1089,7 +1118,7 @@ export default {
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const saved = await getVerifiedPhoneRecord(env, user.id);
-      const savedProfile = await env.PHONE_BOOK.get("customer:profile:" + String(user.id), "json");
+      const savedProfile = await getCustomerProfile(env, user.id);
       const savedPhone = saved?.phone || savedProfile?.phone || "";
       const savedPhoneDigits = normalizeAdminPhone(savedPhone);
       const hasVerifiedPhone = Boolean(savedPhone && savedPhoneDigits.length >= 10 && savedPhoneDigits.length <= 15);
@@ -1121,7 +1150,7 @@ export default {
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const saved = await getVerifiedPhoneRecord(env, user.id);
-      const profile = await env.PHONE_BOOK.get("customer:profile:" + String(user.id), "json");
+      const profile = await getCustomerProfile(env, user.id);
       const phone = saved?.phone || profile?.phone || null;
       const digits = normalizeAdminPhone(phone);
       const verified = Boolean(phone && digits.length >= 10 && digits.length <= 15 &&
@@ -1173,8 +1202,9 @@ export default {
         await env.PHONE_BOOK.put("orders:index", JSON.stringify(globalIndex.filter(id => !orderIds.has(String(id)))));
       }
       await env.PHONE_BOOK.delete("customer:orders:" + userId);
-      await env.PHONE_BOOK.delete("customer:profile:" + userId);
-      await env.PHONE_BOOK.delete("telegram:" + userId);
+      await env.HISTORY_DB?.prepare("DELETE FROM customer_profiles WHERE telegram_id = ?").bind(userId).run();
+      await env.PHONE_BOOK.delete("customer:profile:" + userId).catch(() => {});
+      await env.PHONE_BOOK.delete("telegram:" + userId).catch(() => {});
 
       // Notify the customer only after all server-side profile and order data has been deleted.
       let notificationSent = false;
@@ -1201,8 +1231,7 @@ export default {
       try { body = await request.json(); } catch { return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin); }
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
-      const profileKey = "customer:profile:" + String(user.id);
-      let profile = await env.PHONE_BOOK.get(profileKey, "json");
+      let profile = await getCustomerProfile(env, user.id);
       const verifiedContact = await getVerifiedPhoneRecord(env, user.id);
       const savedPhone = profile?.phone || verifiedContact?.phone || "";
       const savedPhoneDigits = normalizeAdminPhone(savedPhone);
@@ -1224,8 +1253,7 @@ export default {
           createdAt: profile?.createdAt || new Date().toISOString(),
           updatedAt: new Date().toISOString()
         };
-        // Customer profile has no TTL; only the separate phone-verification record expires.
-        await env.PHONE_BOOK.put(profileKey, JSON.stringify(profile));
+        await saveCustomerData(env, user.id, verifiedContact, profile);
       }
       return json({
         ok: true,
@@ -1307,7 +1335,7 @@ export default {
       return json({ ok: false, error: "Откройте приложение через Telegram и попробуйте снова" }, 401, allowedOrigin);
     }
     const verifiedContact = await getVerifiedPhoneRecord(env, user.id);
-    const customerProfile = await env.PHONE_BOOK.get("customer:profile:" + String(user.id), "json");
+    const customerProfile = await getCustomerProfile(env, user.id);
     const verifiedPhone = verifiedContact?.phone || (customerProfile?.phoneVerified ? customerProfile.phone : "");
     const verifiedPhoneDigits = normalizeAdminPhone(verifiedPhone);
     if (!verifiedPhone || verifiedPhoneDigits.length < 10 || verifiedPhoneDigits.length > 15) {
@@ -1428,23 +1456,25 @@ export default {
       lastReminderAt: Date.now(), reminderCount: 0
     };
     await saveOrder(env, orderRecord);
-    const orderIndex = await env.PHONE_BOOK.get("orders:index", "json");
-    const nextOrderIndex = Array.isArray(orderIndex) ? orderIndex : [];
-    if (!nextOrderIndex.includes(orderId)) nextOrderIndex.push(orderId);
-    await env.PHONE_BOOK.put("orders:index", JSON.stringify(nextOrderIndex.slice(-5000)));
-    const customerIndexKey = "customer:orders:" + String(user.id);
-    let customerIndex = await env.PHONE_BOOK.get(customerIndexKey, "json");
-    if (!Array.isArray(customerIndex)) {
-      customerIndex = [];
-      // Preserve this customer's older orders when their dedicated index is first created.
-      for (const legacyId of nextOrderIndex) {
-        const legacyOrder = await env.PHONE_BOOK.get("order:" + String(legacyId), "json");
-        if (legacyOrder && String(legacyOrder.telegramId || "") === String(user.id)) customerIndex.push(String(legacyId));
+    try {
+      const orderIndex = await env.PHONE_BOOK.get("orders:index", "json");
+      const nextOrderIndex = Array.isArray(orderIndex) ? orderIndex : [];
+      if (!nextOrderIndex.includes(orderId)) nextOrderIndex.push(orderId);
+      await env.PHONE_BOOK.put("orders:index", JSON.stringify(nextOrderIndex.slice(-5000)));
+      const customerIndexKey = "customer:orders:" + String(user.id);
+      let customerIndex = await env.PHONE_BOOK.get(customerIndexKey, "json");
+      if (!Array.isArray(customerIndex)) {
+        customerIndex = [];
+        for (const legacyId of nextOrderIndex) {
+          const legacyOrder = await env.PHONE_BOOK.get("order:" + String(legacyId), "json");
+          if (legacyOrder && String(legacyOrder.telegramId || "") === String(user.id)) customerIndex.push(String(legacyId));
+        }
       }
+      if (!customerIndex.includes(orderId)) customerIndex.push(orderId);
+      await env.PHONE_BOOK.put(customerIndexKey, JSON.stringify(customerIndex.slice(-CUSTOMER_ORDER_INDEX_LIMIT)));
+    } catch (error) {
+      console.warn("BROASTED order KV indexes skipped:", String(error?.message || error).slice(0, 180));
     }
-    const nextCustomerIndex = customerIndex;
-    if (!nextCustomerIndex.includes(orderId)) nextCustomerIndex.push(orderId);
-    await env.PHONE_BOOK.put(customerIndexKey, JSON.stringify(nextCustomerIndex.slice(-CUSTOMER_ORDER_INDEX_LIMIT)));
     return json({ ok: true, orderId, total, ephemeral: false }, 200, allowedOrigin);
   },
 
