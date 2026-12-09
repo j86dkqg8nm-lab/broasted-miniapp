@@ -1152,7 +1152,10 @@ export default {
       return json({ ok: false, error: "Откройте приложение через Telegram и попробуйте снова" }, 401, allowedOrigin);
     }
     const verifiedContact = await getVerifiedPhoneRecord(env, user.id);
-    if (!verifiedContact?.verified && !verifiedContact?.phone) {
+    const customerProfile = await env.PHONE_BOOK.get("customer:profile:" + String(user.id), "json");
+    const verifiedPhone = verifiedContact?.phone || (customerProfile?.phoneVerified ? customerProfile.phone : "");
+    const verifiedPhoneDigits = normalizeAdminPhone(verifiedPhone);
+    if (!verifiedPhone || verifiedPhoneDigits.length < 10 || verifiedPhoneDigits.length > 15) {
       return json({ ok: false, error: "Сначала подтвердите свой номер через Telegram" }, 403, allowedOrigin);
     }
     const submittedPhone = String(body.phone || "").trim().slice(0, 40);
@@ -1160,11 +1163,8 @@ export default {
     if (submittedPhoneDigits.length < 10 || submittedPhoneDigits.length > 15) {
       return json({ ok: false, error: "Введите корректный номер телефона с кодом страны." }, 400, allowedOrigin);
     }
-    if (verifiedContact.phone) {
-      const verifiedPhoneDigits = String(verifiedContact.phone).replace(/\D/g, "");
-      if (submittedPhoneDigits !== verifiedPhoneDigits) {
-        return json({ ok: false, error: "Номер телефона не совпадает с подтверждённым Telegram-контактом" }, 403, allowedOrigin);
-      }
+    if (submittedPhoneDigits !== verifiedPhoneDigits) {
+      return json({ ok: false, error: "Номер телефона не совпадает с подтверждённым Telegram-контактом" }, 403, allowedOrigin);
     }
     const customer = String(body.customer || "").trim().slice(0, 80);
     const phone = submittedPhone;
