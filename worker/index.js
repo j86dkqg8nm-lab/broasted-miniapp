@@ -89,9 +89,25 @@ function orderExpiryTime(order) {
 async function getVerifiedPhoneRecord(env, userId) {
   const key = "telegram:" + userId;
   const record = await env.PHONE_BOOK.get(key, "json");
-  if (record?.phone && record.permanent !== true) {
-    record.permanent = true;
-    await env.PHONE_BOOK.put(key, JSON.stringify(record));
+  if (!record) return null;
+  if (record.phone) {
+    const digits = normalizeAdminPhone(record.phone);
+    const privileged = String(userId) === String(env.ADMIN_CHAT_ID) ||
+      Boolean(digits && await env.PHONE_BOOK.get("admin-phone:" + digits));
+    if (!privileged) {
+      const marker = {
+        telegramId: String(userId),
+        verified: true,
+        verifiedAt: record.verifiedAt || new Date().toISOString(),
+        permanent: true
+      };
+      await env.PHONE_BOOK.put(key, JSON.stringify(marker));
+      return marker;
+    }
+    if (record.permanent !== true) {
+      record.permanent = true;
+      await env.PHONE_BOOK.put(key, JSON.stringify(record));
+    }
   }
   return record;
 }
@@ -528,13 +544,19 @@ async function handleTelegramWebhook(request, env) {
   const digits = normalizeAdminPhone(phone);
   const isAdminPhone = String(sender.id) === String(env.ADMIN_CHAT_ID) ||
     Boolean(await env.PHONE_BOOK.get("admin-phone:" + digits));
-  const contactRecord = {
+  const contactRecord = isAdminPhone ? {
     telegramId: String(sender.id),
     phone,
+    verified: true,
+    verifiedAt: new Date().toISOString(),
+    permanent: true
+  } : {
+    telegramId: String(sender.id),
+    verified: true,
     verifiedAt: new Date().toISOString(),
     permanent: true
   };
-  // Verification is a one-time registration step; keep it until explicitly changed.
+  // Keep the verified phone only for owner/staff access; ordinary customers retain a verification marker.
   await env.PHONE_BOOK.put("telegram:" + sender.id, JSON.stringify(contactRecord));
   const miniAppUrl = String(env.MINI_APP_URL || "https://j86dkqg8nm-lab.github.io/broasted-miniapp/").trim();
   await telegramCall(env, "sendMessage", {
@@ -791,14 +813,14 @@ export default {
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const saved = await getVerifiedPhoneRecord(env, user.id);
-      if (saved?.phone) {
+      if (saved?.verified || saved?.phone) {
         // Clear any old contact-request keyboard for users who have already verified.
         await telegramCall(env, "sendMessage", {
           chat_id: user.id,
           text: "✅ Ваш номер уже подтверждён. Повторная регистрация не требуется.",
           reply_markup: { remove_keyboard: true, selective: false }
         }).catch(() => {});
-        return json({ ok: true, verified: true, phone: saved.phone }, 200, allowedOrigin);
+        return json({ ok: true, verified: true, phone: saved.phone || null }, 200, allowedOrigin);
       }
       try {
         await telegramCall(env, "sendMessage", {
@@ -823,7 +845,7 @@ export default {
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const saved = await getVerifiedPhoneRecord(env, user.id);
-      return json({ ok: true, verified: Boolean(saved?.phone), phone: saved?.phone || null }, 200, allowedOrigin);
+      return json({ ok: true, verified: Boolean(saved?.verified || saved?.phone), phone: saved?.phone || null }, 200, allowedOrigin);
     }
 
     if (url.pathname === "/api/customer/orders" && request.method === "POST") {
@@ -868,16 +890,22 @@ export default {
       return json({ ok: false, error: "Откройте приложение через Telegram и попробуйте снова" }, 401, allowedOrigin);
     }
     const verifiedContact = await getVerifiedPhoneRecord(env, user.id);
-    if (!verifiedContact?.phone) {
+    if (!verifiedContact?.verified && !verifiedContact?.phone) {
       return json({ ok: false, error: "Сначала подтвердите свой номер через Telegram" }, 403, allowedOrigin);
     }
-    const submittedPhoneDigits = String(body.phone || "").replace(/\D/g, "");
-    const verifiedPhoneDigits = String(verifiedContact.phone).replace(/\D/g, "");
-    if (!submittedPhoneDigits || submittedPhoneDigits !== verifiedPhoneDigits) {
-      return json({ ok: false, error: "Номер телефона не совпадает с подтверждённым Telegram-контактом" }, 403, allowedOrigin);
+    const submittedPhone = String(body.phone || "").trim().slice(0, 40);
+    const submittedPhoneDigits = submittedPhone.replace(/\D/g, "");
+    if (submittedPhoneDigits.length < 10 || submittedPhoneDigits.length > 15) {
+      return json({ ok: false, error: "Введите корректный номер телефона с кодом страны." }, 400, allowedOrigin);
+    }
+    if (verifiedContact.phone) {
+      const verifiedPhoneDigits = String(verifiedContact.phone).replace(/\D/g, "");
+      if (submittedPhoneDigits !== verifiedPhoneDigits) {
+        return json({ ok: false, error: "Номер телефона не совпадает с подтверждённым Telegram-контактом" }, 403, allowedOrigin);
+      }
     }
     const customer = String(body.customer || "").trim().slice(0, 80);
-    const phone = String(verifiedContact.phone).trim().slice(0, 40);
+    const phone = submittedPhone;
     const address = String(body.address || "").trim().slice(0, 240);
     const comment = String(body.comment || "").trim().slice(0, 500);
     if (body.mode !== "pickup") {
