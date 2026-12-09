@@ -490,7 +490,7 @@ async function handleTelegramWebhook(request, env) {
       await telegramCall(env, "sendMessage", {
         chat_id: sender.id,
         text: "🍗 BROASTED — заказ еды из нашего заведения.\\n\\nВы уже подтвердили номер телефона.",
-        reply_markup: { remove_keyboard: true }
+        reply_markup: { remove_keyboard: true, selective: false }
       });
       await telegramCall(env, "sendMessage", {
         chat_id: sender.id,
@@ -791,7 +791,15 @@ export default {
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const saved = await getVerifiedPhoneRecord(env, user.id);
-      if (saved?.phone) return json({ ok: true, verified: true, phone: saved.phone }, 200, allowedOrigin);
+      if (saved?.phone) {
+        // Clear any old contact-request keyboard for users who have already verified.
+        await telegramCall(env, "sendMessage", {
+          chat_id: user.id,
+          text: "✅ Ваш номер уже подтверждён. Повторная регистрация не требуется.",
+          reply_markup: { remove_keyboard: true, selective: false }
+        }).catch(() => {});
+        return json({ ok: true, verified: true, phone: saved.phone }, 200, allowedOrigin);
+      }
       try {
         await telegramCall(env, "sendMessage", {
           chat_id: user.id,
