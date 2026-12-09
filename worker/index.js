@@ -489,7 +489,12 @@ async function handleTelegramWebhook(request, env) {
     if (saved?.phone) {
       await telegramCall(env, "sendMessage", {
         chat_id: sender.id,
-        text: "🍗 BROASTED — заказ еды из нашего заведения.\n\nВы уже подтвердили номер телефона. Нажмите кнопку ниже, чтобы открыть меню, посмотреть блюда и оформить заказ.",
+        text: "🍗 BROASTED — заказ еды из нашего заведения.\\n\\nВы уже подтвердили номер телефона.",
+        reply_markup: { remove_keyboard: true }
+      });
+      await telegramCall(env, "sendMessage", {
+        chat_id: sender.id,
+        text: "Нажмите кнопку ниже, чтобы открыть меню, посмотреть блюда и оформить заказ.",
         reply_markup: {
           inline_keyboard: [[{ text: "🍗 Открыть BROASTED", web_app: { url: "https://j86dkqg8nm-lab.github.io/broasted-miniapp/" } }]]
         }
@@ -536,7 +541,12 @@ async function handleTelegramWebhook(request, env) {
     chat_id: sender.id,
     text: `✅ Номер телефона подтверждён!
 
-Регистрация в BROASTED завершена. Нажмите кнопку ниже, чтобы открыть меню и оформить заказ.`,
+Регистрация в BROASTED завершена.`,
+    reply_markup: { remove_keyboard: true }
+  });
+  await telegramCall(env, "sendMessage", {
+    chat_id: sender.id,
+    text: "Нажмите кнопку ниже, чтобы открыть меню и оформить заказ.",
     reply_markup: {
       inline_keyboard: [[{ text: "🍗 Открыть BROASTED", web_app: { url: miniAppUrl } }]]
     }
