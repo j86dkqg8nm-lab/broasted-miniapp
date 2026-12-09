@@ -137,6 +137,7 @@ async function restoreCustomerProfileFromServer(){
    registrationPhoneInput.value=profile.phone;
    registrationPhoneWrap.classList.add("hidden");
    registrationPhoneInput.required=false;
+   registrationVerifyPhone.classList.add("hidden");
    setPhoneVerificationStatus("✅ Номер уже подтверждён через Telegram. Осталось указать только имя.");
    showRegistrationIfNeeded();
   }
