@@ -1268,7 +1268,7 @@ async function runIntegrityAudit(env) {
   }
 
   try {
-    const menu = await env.PHONE_BOOK.get("shared:menu", "json");
+    const menu = await getSharedMenu(env);
     if (menu) {
       if (!Array.isArray(menu.products) || !Array.isArray(menu.categories)) issues.push("MENU_STRUCTURE_INVALID");
       else {
@@ -1319,7 +1319,7 @@ export default {
         return json({ ok: false, error: "Order service is not configured" }, 503, allowedOrigin);
       }
       try {
-        const menu = await env.PHONE_BOOK.get("shared:menu", "json");
+        const menu = await getSharedMenu(env);
         if (!menu || !Array.isArray(menu.products) || menu.products.length < 1 ||
             !Array.isArray(menu.categories) || menu.categories.length < 1) {
           return json({ ok: false, dependency: "catalog", error: "Каталог заказов недоступен или пуст" }, 503, allowedOrigin);
@@ -1426,7 +1426,7 @@ export default {
     }
 
     if (url.pathname === "/api/menu" && request.method === "GET") {
-      const menu = await env.PHONE_BOOK.get("shared:menu", "json");
+      const menu = await getSharedMenu(env);
       const stoppedProducts = await env.PHONE_BOOK.get("shared:stoplist", "json") || {};
       const workMode = await env.PHONE_BOOK.get("shared:work-mode", "json") || { mode: "auto" };
       return json({ ok: true, products: menu?.products || null, categories: menu?.categories || null, productStocks: menu?.productStocks || {}, stoppedProducts, workMode: workMode.mode || "auto", workModeUpdatedAt: workMode.updatedAt || null, updatedAt: menu?.updatedAt || null }, 200, allowedOrigin);
