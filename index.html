@@ -307,7 +307,7 @@ async function requestVerifiedPhone(){
  if(!response.ok||!data.ok)throw new Error(data.error||"Не удалось отправить запрос боту.");
  if(data.verified)return data.phone||"";
  setPhoneVerificationStatus("Запрос отправлен боту. Открой чат с @BroastedZakaz_bot и нажми «Поделиться моим номером».");
- for(let attempt=0;attempt<40;attempt++){
+ for(let attempt=0;attempt<30;attempt++){
   await new Promise(resolve=>setTimeout(resolve,6000));
   const check=await fetch(REGISTRATION_API+"/api/phone-status",{
    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})
