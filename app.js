@@ -427,13 +427,19 @@ function renderCategorySelect(){const select=document.getElementById("newProduct
 function parseKbju(value){
  const raw=String(value||"");
  const number="[0-9]+(?:[.,][0-9]+)?";
- const find=re=>{const m=raw.match(re);return m?(m[1]||m[2]||""):"";};
- const calories=find(new RegExp("(?:К\\s*("+number+")\\s*ккал|("+number+")\\s*ккал)","i"));
+ const find=re=>{const m=raw.match(re);return m?(m[1]||""):"";};
+ const calories=find(new RegExp("(?:К\\s*[:：]?\\s*("+number+")\\s*ккал|("+number+")\\s*ккал)","i"));
  const protein=find(new RegExp("(?:^|[·|,;\\s])(?:Б|Белки)\\s*[:：]?\\s*("+number+"|—)","i"));
  const fat=find(new RegExp("(?:^|[·|,;\\s])(?:Ж|Г|Жиры)\\s*[:：]?\\s*("+number+"|—)","i"));
  const carbs=find(new RegExp("(?:^|[·|,;\\s])(?:У|Углеводы)\\s*[:：]?\\s*("+number+"|—)","i"));
  const nums=raw.match(/[0-9]+(?:[.,][0-9]+)?/g)||[];
- return {calories:calories||nums[3]||"",protein:protein||nums[0]||"",fat:fat||nums[1]||"",carbs:carbs||nums[2]||""};
+ const hasLabels=/(?:К|ккал|Б|Белки|Ж|Г|Жиры|У|Углеводы)\\s*[:：]?\\s*[0-9]/i.test(raw);
+ return {
+  calories:calories||(!hasLabels?nums[3]:"")||"",
+  protein:protein||(!hasLabels?nums[0]:"")||"",
+  fat:fat||(!hasLabels?nums[1]:"")||"",
+  carbs:carbs||(!hasLabels?nums[2]:"")||""
+ };
 }
 function formatKbju(value){
  if(!value)return "К — ккал · Б — г · Ж — г · У — г";
