@@ -7,7 +7,11 @@ function identitySuffix(){return "_"+appIdentity();}
 const PROFILE_KEY="broasted_customer_profile_v1"+identitySuffix();
 function loadCustomerProfile(){try{const p=JSON.parse(localStorage.getItem(PROFILE_KEY)||"null");return p&&typeof p.name==="string"&&typeof p.phone==="string"&&p.phoneVerified===true?p:null;}catch{return null;}}
 function applyCustomerProfile(profile){document.getElementById("customer").value=profile.name;const phoneInput=document.getElementById("phone");phoneInput.value=profile.phone;phoneInput.readOnly=true;}
-function showRegistrationIfNeeded(){const profile=loadCustomerProfile();const gate=document.getElementById("registrationGate");if(profile){gate.classList.add("hidden");applyCustomerProfile(profile);}else{gate.classList.remove("hidden");}}
+function showRegistrationIfNeeded(){const profile=loadCustomerProfile();const gate=document.getElementById("registrationGate");if(profile){gate.classList.add("hidden");applyCustomerProfile(profile);showNotificationReminder();}else{gate.classList.remove("hidden");}}
+function showNotificationReminder(){const banner=document.getElementById("notificationReminder");if(banner)banner.classList.remove("hidden");}
+function hideNotificationReminder(){document.getElementById("notificationReminder")?.classList.add("hidden");}
+document.getElementById("closeNotificationReminder")?.addEventListener("click",hideNotificationReminder);
+
 async function restoreCustomerProfileFromServer(){
  const initData=window.Telegram?.WebApp?.initData;
  if(!initData)return;
@@ -98,6 +102,7 @@ placeOrderButton.addEventListener("click",async()=>{
  }finally{placeOrderButton.disabled=false;}
  const order={id:serverOrderId,createdAt:new Date().toLocaleString("ru-RU"),status:"Новый",mode:"pickup",customer:customer.value.trim(),phone:phone.value.trim(),address:"",comment:comment.value.trim(),items,total};
  addOrderToAccountHistory(order);recordOrderedItems(items);for(const item of items){const stock=getStock(item.id);if(stock!==null)productStocks[String(item.id)]=Math.max(0,stock-item.qty);}saveStocks();cart={};updateCart();renderMenu();renderStockManager();document.getElementById("checkout").classList.add("hidden");
+ showNotificationReminder();
  if(window.__broastedOrderNotificationPending){showToast("Заказ сохранён","Telegram пока не подтвердил доставку уведомления заведению. Не оформляйте его повторно — бот повторит отправку автоматически.");window.__broastedOrderNotificationPending=false;}else{showToast("Заказ отправлен","Ваш заказ поступил в BROASTED. Ожидайте подтверждения.");}await syncServerOrderStatuses();
 
  } catch(error) {
@@ -300,6 +305,7 @@ registrationForm.addEventListener("submit",async event=>{
   catch{throw new Error("Не удалось сохранить профиль на этом устройстве.");}
   registrationPhoneInput.value=phone;
   showRegistrationIfNeeded();
+  showNotificationReminder();
   showToast("Телефон подтверждён","Регистрация завершена. Добро пожаловать в BROASTED!");
  }catch(error){
   setPhoneVerificationStatus(error.message||"Не удалось подтвердить номер.",true);
