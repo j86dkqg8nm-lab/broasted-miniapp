@@ -205,19 +205,29 @@ header .work-status{margin-top:8px}
 @media(max-width:380px){.kbju-grid{gap:5px}.kbju-item{padding:9px 2px}.kbju-item>span{font-size:12px}}
 
 
-/* Refined garland glow: visible gentle shimmer without overpowering the header. */
+/* Alternating Christmas bulbs: ivory fully fades out before red lights up, then vice versa. */
 .ny-garland i{
-  box-shadow:0 0 3px 1px #e21b3555,0 0 7px 2px #e21b3535;
-  animation:ny-twinkle-soft 2.8s ease-in-out infinite;
+  opacity:.06;
+  animation:ny-red-cycle 4.8s ease-in-out infinite;
+  will-change:opacity,filter,box-shadow;
+}
+.ny-garland i:not(.ivory){
+  box-shadow:0 0 0 0 #e21b3500;
 }
 .ny-garland i.ivory{
-  box-shadow:0 0 3px 1px #fff8,0 0 7px 2px #fff4;
+  box-shadow:0 0 0 0 #fff0;
+  animation-name:ny-ivory-cycle;
 }
-.ny-garland i:nth-child(3n){animation-delay:-.9s}
-.ny-garland i:nth-child(4n){animation-delay:-1.4s}
-@keyframes ny-twinkle-soft{
-  0%,100%{filter:brightness(1) saturate(1);opacity:.9}
-  50%{filter:brightness(1.22) saturate(1.16);opacity:1}
+@keyframes ny-ivory-cycle{
+  0%,4%{opacity:1;filter:brightness(1.18);box-shadow:0 0 4px 2px #fff9,0 0 11px 4px #fff7,0 0 18px 5px #fff3}
+  14%,40%{opacity:1;filter:brightness(1.18);box-shadow:0 0 4px 2px #fff9,0 0 11px 4px #fff7,0 0 18px 5px #fff3}
+  49%,94%{opacity:.04;filter:brightness(.5);box-shadow:0 0 0 0 #fff0}
+  100%{opacity:1;filter:brightness(1.18);box-shadow:0 0 4px 2px #fff9,0 0 11px 4px #fff7,0 0 18px 5px #fff3}
+}
+@keyframes ny-red-cycle{
+  0%,44%{opacity:.04;filter:brightness(.5);box-shadow:0 0 0 0 #e21b3500}
+  54%,90%{opacity:1;filter:brightness(1.25);box-shadow:0 0 4px 2px #e21b35b8,0 0 11px 4px #e21b3580,0 0 18px 5px #e21b3548}
+  100%{opacity:.04;filter:brightness(.5);box-shadow:0 0 0 0 #e21b3500}
 }
 
 
