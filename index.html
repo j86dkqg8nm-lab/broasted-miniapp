@@ -205,31 +205,31 @@ header .work-status{margin-top:8px}
 @media(max-width:380px){.kbju-grid{gap:5px}.kbju-item{padding:9px 2px}.kbju-item>span{font-size:12px}}
 
 
-/* Smooth alternating Christmas bulbs: long, gradual fades with no sudden color snaps. */
+/* Smooth alternating Christmas bulbs: dim bulbs remain visible while the opposite color glows. */
 .ny-garland i{
-  opacity:0;
+  opacity:.38;
   animation:ny-red-cycle 8s linear infinite;
   animation-delay:0s;
   will-change:opacity,filter,box-shadow;
 }
 .ny-garland i:nth-child(n){animation-delay:0s}
 .ny-garland i:not(.ivory){
-  box-shadow:0 0 0 0 #e21b3500;
+  box-shadow:0 0 2px 1px #e21b3540,0 0 5px 2px #e21b3520;
 }
 .ny-garland i.ivory{
-  box-shadow:0 0 0 0 #fff0;
+  box-shadow:0 0 2px 1px #fff5,0 0 5px 2px #fff2;
   animation-name:ny-ivory-cycle;
 }
 @keyframes ny-ivory-cycle{
   0%,30%{opacity:1;filter:brightness(1.18);box-shadow:0 0 4px 2px #fff9,0 0 11px 4px #fff7,0 0 18px 5px #fff3}
-  48%{opacity:0;filter:brightness(.5);box-shadow:0 0 0 0 #fff0}
-  82%{opacity:0;filter:brightness(.5);box-shadow:0 0 0 0 #fff0}
+  48%{opacity:.38;filter:brightness(.72);box-shadow:0 0 2px 1px #fff5,0 0 5px 2px #fff2}
+  82%{opacity:.38;filter:brightness(.72);box-shadow:0 0 2px 1px #fff5,0 0 5px 2px #fff2}
   100%{opacity:1;filter:brightness(1.18);box-shadow:0 0 4px 2px #fff9,0 0 11px 4px #fff7,0 0 18px 5px #fff3}
 }
 @keyframes ny-red-cycle{
-  0%,32%{opacity:0;filter:brightness(.5);box-shadow:0 0 0 0 #e21b3500}
+  0%,32%{opacity:.38;filter:brightness(.72);box-shadow:0 0 2px 1px #e21b3540,0 0 5px 2px #e21b3520}
   50%,78%{opacity:1;filter:brightness(1.25);box-shadow:0 0 4px 2px #e21b35b8,0 0 11px 4px #e21b3580,0 0 18px 5px #e21b3548}
-  96%,100%{opacity:0;filter:brightness(.5);box-shadow:0 0 0 0 #e21b3500}
+  96%,100%{opacity:.38;filter:brightness(.72);box-shadow:0 0 2px 1px #e21b3540,0 0 5px 2px #e21b3520}
 }
 
 
