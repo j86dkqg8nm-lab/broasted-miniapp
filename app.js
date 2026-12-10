@@ -406,7 +406,7 @@ async function persistSharedMenu(){
   const id=String(product.id);
   if(typeof product.image==="string"&&product.image.startsWith("data:image/")){
    const data=product.image;
-   if(!/^data:image\\/(webp|jpeg);base64,/.test(data)){
+   if(!/^data:image\/(webp|jpeg);base64,/.test(data)){
     if(!await saveLocalMenuImage(id,data))imageBackupFailures.push(product.n||("Товар №"+id));
     menuImageData[id]=data;
     product.image="";
@@ -465,7 +465,7 @@ async function compressMenuImageData(data){
   ctx.drawImage(img,0,0,canvas.width,canvas.height);
   let result=canvas.toDataURL("image/webp",.80);
   if(!result.startsWith("data:image/webp;"))result=canvas.toDataURL("image/jpeg",.78);
-  if(!/^data:image\\/(webp|jpeg);base64,/.test(result))throw new Error("браузер не смог подготовить JPEG/WebP");
+  if(!/^data:image\/(webp|jpeg);base64,/.test(result))throw new Error("браузер не смог подготовить JPEG/WebP");
   if(result.length>700000){
    result=canvas.toDataURL(result.startsWith("data:image/webp;")?"image/webp":"image/jpeg",.62);
   }
