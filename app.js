@@ -499,8 +499,8 @@ if(cartChicken&&cartTracks){
   const walkingSpeed=Math.max(1,(buttonWidth-62)/28.5);
   const escapeDuration=Math.max(1.5,((startLeft-targetLeft)/(walkingSpeed*1.22))/0.92);
   cartChicken.style.setProperty("--escape-start-left",startLeft+"px");
-  cartChicken.style.animationDuration=escapeDuration+"s";
-  cartTracks.style.animationDuration=escapeDuration+"s";
+  cartChicken.style.setProperty("--escape-duration",escapeDuration+"s");
+  cartTracks.style.setProperty("--escape-duration",escapeDuration+"s");
   cartChicken.classList.remove("run-away");cartTracks.classList.remove("fade-after-scared");
   void cartChicken.offsetWidth;
   cartChicken.classList.add("run-away");cartTracks.classList.add("fade-after-scared");
@@ -510,8 +510,8 @@ if(cartChicken&&cartTracks){
    void cartChicken.offsetWidth;
    cartChicken.style.animation="";cartTracks.style.animation="";
    cartChicken.style.removeProperty("--escape-start-left");
-   cartChicken.style.removeProperty("animation-duration");
-   cartTracks.style.removeProperty("animation-duration");
+   cartChicken.style.removeProperty("--escape-duration");
+   cartTracks.style.removeProperty("--escape-duration");
    chickenEscapeLock=false;
   },escapeDuration*1000+180);
  };
