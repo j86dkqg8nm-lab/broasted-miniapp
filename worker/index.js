@@ -2240,17 +2240,49 @@ export default {
       return json({ ok: false, error: "Сейчас доступен только самовывоз" }, 400, allowedOrigin);
     }
     const mode = "pickup";
+
+    // Enforce the restaurant schedule on the server, not only in the customer's
+    // already-open Mini App. The admin's shared work mode is stored in D1.
+    let sharedWorkMode = null;
+    if (env.HISTORY_DB) {
+      try {
+        const workModeRow = await env.HISTORY_DB.prepare(
+          "SELECT value_json FROM app_settings WHERE setting_key = 'work_mode'"
+        ).first();
+        sharedWorkMode = workModeRow?.value_json ? JSON.parse(workModeRow.value_json) : null;
+      } catch (error) {
+        console.error("BROASTED order work-mode lookup failed:", String(error?.message || error).slice(0, 180));
+        return json({ ok: false, error: "Не удалось проверить режим работы ресторана. Попробуйте ещё раз." }, 503, allowedOrigin);
+      }
+    } else {
+      try { sharedWorkMode = await env.PHONE_BOOK.get("shared:work-mode", "json"); } catch {}
+    }
+    const workMode = ["auto", "open", "closed"].includes(sharedWorkMode?.mode)
+      ? sharedWorkMode.mode
+      : "auto";
+    const clockParts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/Moscow",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23"
+    }).formatToParts(new Date());
+    const currentMinutes = Number(clockParts.find(part => part.type === "hour").value) * 60
+      + Number(clockParts.find(part => part.type === "minute").value);
+    const restaurantOpen = workMode === "open"
+      || (workMode === "auto" && currentMinutes >= 690 && currentMinutes < 1350);
+    if (!restaurantOpen) {
+      return json({ ok: false, error: "Ресторан уже закрыт. Приём заказов возобновится в 11:30 по московскому времени." }, 409, allowedOrigin);
+    }
+
     const pickupTime = String(body.pickupTime || "ASAP").trim();
     if (pickupTime !== "ASAP") {
-      const match = pickupTime.match(/^(\d{2}):(\d{2})$/);
+      const match = pickupTime.match(/^(\\d{2}):(\\d{2})$/);
       if (!match) return json({ ok: false, error: "Выберите корректное время приготовления." }, 400, allowedOrigin);
       const hour = Number(match[1]), minute = Number(match[2]);
       const requestedMinutes = hour * 60 + minute;
       if (hour > 23 || minute > 59 || requestedMinutes > 1350) {
         return json({ ok: false, error: "Время приготовления не может быть позже 22:30." }, 400, allowedOrigin);
       }
-      const clockParts = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
-      const currentMinutes = Number(clockParts.find(part => part.type === "hour").value) * 60 + Number(clockParts.find(part => part.type === "minute").value);
       if (requestedMinutes < currentMinutes + 10) {
         return json({ ok: false, error: "Выберите время минимум через 10 минут от текущего момента." }, 400, allowedOrigin);
       }
