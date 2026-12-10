@@ -507,7 +507,7 @@ async function compressMenuImageData(data){
    blob=jpeg;
   }
   if(blob.size>520000)return fail("сжатое фото больше 520 КБ");
-  return await new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>{const value=typeof reader.result==="string"&&/^data:image\\/(?:webp|jpeg);base64,/.test(reader.result)?reader.result:"";if(!value)lastMenuImageCompressionError="не удалось прочитать готовое фото";resolve(value);};reader.onerror=()=>{lastMenuImageCompressionError="ошибка чтения готового фото";resolve("");};reader.readAsDataURL(blob);});
+  return await new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>{const value=typeof reader.result==="string"&&/^data:image\/(?:webp|jpeg);base64,/.test(reader.result)?reader.result:"";if(!value)lastMenuImageCompressionError="не удалось прочитать готовое фото";resolve(value);};reader.onerror=()=>{lastMenuImageCompressionError="ошибка чтения готового фото";resolve("");};reader.readAsDataURL(blob);});
  }catch(error){console.warn("BROASTED WebP conversion failed:",error);return fail("ошибка "+String(error?.name||"браузера")+": "+String(error?.message||"без подробностей").slice(0,100));}
 }
 let menuImageOptimizationPromise=null;
