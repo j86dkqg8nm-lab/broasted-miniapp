@@ -141,7 +141,7 @@ async function loadAdminContacts(){
  const list=document.getElementById("adminContactsList");
  try{
   const result=await adminApi("/api/admin/contacts");
-  list.innerHTML=result.contacts.length?result.contacts.map(item=>'<div class="row" style="align-items:center"><span>'+safeText(item.telegramId)+'</span><button class="chip" type="button" data-remove-admin-id="'+safeText(item.telegramId)+'" style="color:#ff6675;border-color:#a83242">Удалить</button></div>').join(""):'<p class="muted">Пока никого не добавили.</p>';
+  list.innerHTML=result.contacts.length?result.contacts.map(item=>'<div class="row" style="align-items:center;gap:8px;flex-wrap:wrap;padding:9px 0;border-bottom:1px solid var(--line)"><div style="min-width:100px;flex:1"><b>'+safeText(item.label||"Без подписи")+'</b><div class="muted" style="font-size:12px">ID: '+safeText(item.telegramId)+'</div></div><input class="field" maxlength="40" aria-label="Подпись администратора" placeholder="Своя подпись" value="'+safeText(item.label||"")+'" data-admin-label-input="'+safeText(item.telegramId)+'" style="flex:1;min-width:130px"><button class="chip" type="button" data-save-admin-label="'+safeText(item.telegramId)+'">Сохранить</button><button class="chip" type="button" data-remove-admin-id="'+safeText(item.telegramId)+'" style="color:#ff6675;border-color:#a83242">Удалить</button></div>').join(""):'<p class="muted">Пока никого не добавили.</p>';
  }catch(error){list.innerHTML='<p class="muted">'+safeText(error.message)+'</p>';}
 }
 async function initAdminAccess(){
@@ -158,12 +158,19 @@ async function initAdminAccess(){
  }catch(error){currentAdminAccess=null;}
 }
 document.getElementById("addAdminTelegramId").onclick=async()=>{
- const input=document.getElementById("adminTelegramIdInput"),telegramId=input.value.trim();
+ const input=document.getElementById("adminTelegramIdInput"),labelInput=document.getElementById("adminTelegramLabelInput"),telegramId=input.value.trim(),label=labelInput.value.trim();
  if(!telegramId){alert("Введи Telegram ID.");return;}
- try{await adminApi("/api/admin/contacts",{action:"add",telegramId});input.value="";await loadAdminContacts();showToast("Доступ добавлен","Администратор сможет открыть панель через своего Telegram-бота. Уведомление ему не отправлялось.");}
+ try{await adminApi("/api/admin/contacts",{action:"add",telegramId,label});input.value="";labelInput.value="";await loadAdminContacts();showToast("Доступ добавлен","Администратор сможет открыть панель через своего Telegram-бота. Уведомление ему не отправлялось.");}
  catch(error){alert(error.message||"Не удалось добавить администратора.");}
 };
 document.getElementById("adminContactsList").addEventListener("click",async event=>{
+ const saveButton=event.target.closest("[data-save-admin-label]");
+ if(saveButton){
+  const telegramId=saveButton.dataset.saveAdminLabel,input=document.querySelector('[data-admin-label-input="'+CSS.escape(telegramId)+'"]'),label=input?.value.trim()||"";
+  try{await adminApi("/api/admin/contacts",{action:"label",telegramId,label});await loadAdminContacts();showToast("Подпись сохранена",label||"Подпись очищена");}
+  catch(error){alert(error.message||"Не удалось сохранить подпись.");}
+  return;
+ }
  const button=event.target.closest("[data-remove-admin-id]");if(!button)return;
  const telegramId=button.dataset.removeAdminId;if(!confirm("Убрать доступ для Telegram ID "+telegramId+"?"))return;
  try{
