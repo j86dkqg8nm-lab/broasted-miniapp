@@ -910,9 +910,12 @@ async function updateTelegramOrderMessages(env, order) {
   const targets = Array.isArray(order.messageTargets) && order.messageTargets.length
     ? order.messageTargets
     : order.chatId && order.messageId ? [{ chatId: order.chatId, messageId: order.messageId }] : [];
-  if (!targets.length) return false;
+  const activeTargets = await filterMutedAdminIds(env, targets.map(target => String(target.chatId)));
+  const activeTargetSet = new Set(activeTargets);
+  const targetsToUpdate = targets.filter(target => activeTargetSet.has(String(target.chatId)));
+  if (!targetsToUpdate.length) return true;
   let allDelivered = true;
-  for (const target of targets) {
+  for (const target of targetsToUpdate) {
     try {
       await telegramCall(env, "editMessageText", {
         chat_id: target.chatId,
