@@ -134,7 +134,7 @@ async function loadAdminContacts(){
  const list=document.getElementById("adminContactsList");
  try{
   const result=await adminApi("/api/admin/contacts");
-  list.innerHTML=result.contacts.length?result.contacts.map(item=>'<div class="row" style="align-items:center"><span>'+safeText(item.phone)+'</span><button class="chip" type="button" data-remove-admin-phone="'+safeText(item.phone)+'" style="color:#ff6675;border-color:#a83242">Удалить</button></div>').join(""):'<p class="muted">Пока никого не добавили.</p>';
+  list.innerHTML=result.contacts.length?result.contacts.map(item=>'<div class="row" style="align-items:center"><span>'+safeText(item.telegramId)+'</span><button class="chip" type="button" data-remove-admin-id="'+safeText(item.telegramId)+'" style="color:#ff6675;border-color:#a83242">Удалить</button></div>').join(""):'<p class="muted">Пока никого не добавили.</p>';
  }catch(error){list.innerHTML='<p class="muted">'+safeText(error.message)+'</p>';}
 }
 async function initAdminAccess(){
@@ -150,21 +150,21 @@ async function initAdminAccess(){
   document.getElementById("staffNoOwnerNote").classList.add("hidden");
  }catch(error){currentAdminAccess=null;}
 }
-document.getElementById("addAdminPhone").onclick=async()=>{
- const input=document.getElementById("adminPhoneInput"),phone=input.value.trim();
- if(!phone){alert("Введи номер телефона.");return;}
- try{const result=await adminApi("/api/admin/contacts",{action:"add",phone});input.value="";await loadAdminContacts();showToast("Доступ добавлен",result.notificationSent?"Бот уже отправил человеку сообщение о доступе к панели администратора.":result.notificationPending?"Сообщение придёт после того, как человек запустит бота и подтвердит свой номер.":"Не удалось отправить сообщение сейчас. Бот попробует уведомить человека при следующем запуске.");}
- catch(error){alert(error.message||"Не удалось добавить номер.");}
+document.getElementById("addAdminTelegramId").onclick=async()=>{
+ const input=document.getElementById("adminTelegramIdInput"),telegramId=input.value.trim();
+ if(!telegramId){alert("Введи Telegram ID.");return;}
+ try{await adminApi("/api/admin/contacts",{action:"add",telegramId});input.value="";await loadAdminContacts();showToast("Доступ добавлен","Администратор сможет открыть панель через своего Telegram-бота. Уведомление ему не отправлялось.");}
+ catch(error){alert(error.message||"Не удалось добавить администратора.");}
 };
 document.getElementById("adminContactsList").addEventListener("click",async event=>{
- const button=event.target.closest("[data-remove-admin-phone]");if(!button)return;
- const phone=button.dataset.removeAdminPhone;if(!confirm("Убрать доступ для номера "+phone+"?"))return;
+ const button=event.target.closest("[data-remove-admin-id]");if(!button)return;
+ const telegramId=button.dataset.removeAdminId;if(!confirm("Убрать доступ для Telegram ID "+telegramId+"?"))return;
  try{
-  await adminApi("/api/admin/contacts",{action:"remove",phone});
+  await adminApi("/api/admin/contacts",{action:"remove",telegramId});
   button.closest(".row")?.remove();
   const list=document.getElementById("adminContactsList");
-  if(!list.querySelector("[data-remove-admin-phone]"))list.innerHTML='<p class="muted">Пока никого не добавили.</p>';
-  showToast("Доступ удалён",phone);
+  if(!list.querySelector("[data-remove-admin-id]"))list.innerHTML='<p class="muted">Пока никого не добавили.</p>';
+  showToast("Доступ удалён",telegramId);
  }
  catch(error){alert(error.message||"Не удалось удалить доступ.");}
 });
