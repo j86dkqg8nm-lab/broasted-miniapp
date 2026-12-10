@@ -450,7 +450,56 @@ async function fetchMenuLiveData(){const response=await fetch(REGISTRATION_API+"
 async function loadMenuImageBundle(version){try{const response=await fetch(REGISTRATION_API+"/api/menu-images?v="+encodeURIComponent(version||"1"),{cache:"force-cache"});const result=await response.json();return response.ok&&result.ok&&result.images&&typeof result.images==="object"?result.images:{};}catch(error){console.warn("BROASTED image bundle failed:",String(error?.name||"Error"));return {};}}
 async function refreshSharedMenuFromServer(){if(menuRefreshPromise)return menuRefreshPromise;menuRefreshPromise=(async()=>{const result=await fetchSharedMenuData();const previousImageVersion=menuImageVersion;if(applySharedMenuData(result)){if(previousImageVersion!==menuImageVersion||!menuImageBundleLoaded){menuImageData=await loadMenuImageBundle(menuImageVersion);}await restoreLocalMenuImages();menuImageBundleLoaded=true;sharedMenuLoaded=true;renderMenu();renderProductManager();renderCategoryManager();updateCart();updateWorkStatus();renderStockManager();}})().catch(error=>{console.warn("BROASTED menu refresh failed:",String(error?.message||error));}).finally(()=>{menuRefreshPromise=null;});return menuRefreshPromise;}
 async function loadSharedMenu(force=false){try{if(sharedMenuExists){menuImageData=await loadMenuImageBundle(menuImageVersion);await restoreLocalMenuImages();menuImageBundleLoaded=true;renderMenu();}if(force||!menuFetchedAt||Date.now()-menuFetchedAt>=MENU_REFRESH_INTERVAL||!sharedMenuExists)await refreshSharedMenuFromServer();}catch(error){console.warn("BROASTED menu load failed:",String(error?.message||error));}sharedMenuLoaded=true;}
-function compressMenuImageData(data){return new Promise(resolve=>{let settled=false;const finish=value=>{if(settled)return;settled=true;clearTimeout(timer);resolve(value);};const timer=setTimeout(()=>finish(""),15000);const img=new Image();img.onerror=()=>finish("");img.onload=()=>{try{const width=img.naturalWidth||img.width,height=img.naturalHeight||img.height;if(!width||!height){finish("");return;}const scale=Math.min(1,720/Math.max(width,height)),canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));const ctx=canvas.getContext("2d");if(!ctx){finish("");return;}ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);let result="";try{result=canvas.toDataURL("image/webp",.82);}catch{}if(result.startsWith("data:image/webp;base64,")&&result.length>40){finish(result);return;}finish("");}catch{finish("");}};try{img.src=data;}catch{finish("");}});}
+async function compressMenuImageData(data){
+ try{
+  if(typeof data!=="string"||!data.startsWith("data:image/"))return "";
+  const response=await fetch(data);
+  const sourceBlob=await response.blob();
+  if(!sourceBlob.size)return "";
+  let bitmap=null;
+  try{if("createImageBitmap" in window)bitmap=await createImageBitmap(sourceBlob);}catch{}
+  let img=null,width=0,height=0,drawSource=null;
+  if(bitmap){width=bitmap.width;height=bitmap.height;drawSource=bitmap;}
+  else{
+   img=new Image();
+   const loaded=await new Promise(resolve=>{let done=false;const finish=value=>{if(done)return;done=true;resolve(value);};img.onload=()=>finish(true);img.onerror=()=>finish(false);img.src=URL.createObjectURL(sourceBlob);setTimeout(()=>finish(false),20000);});
+   if(!loaded)return "";
+   width=img.naturalWidth||img.width;height=img.naturalHeight||img.height;drawSource=img;
+  }
+  if(!width||!height)return "";
+  const scale=Math.min(1,720/Math.max(width,height));
+  const canvas=document.createElement("canvas");
+  canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
+  const ctx=canvas.getContext("2d");
+  if(!ctx)return "";
+  ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(drawSource,0,0,canvas.width,canvas.height);
+  if(bitmap)bitmap.close();
+  const encode=quality=>new Promise(resolve=>{
+   if(canvas.toBlob){
+    canvas.toBlob(blob=>resolve(blob&&blob.type==="image/webp"?blob:null),"image/webp",quality);
+   }else resolve(null);
+  });
+  let blob=await encode(.78);
+  if(!blob){
+   let url="";
+   try{url=canvas.toDataURL("image/webp",.78);}catch{}
+   if(!url.startsWith("data:image/webp;base64,"))return "";
+   const b64=url.slice(url.indexOf(",")+1),binary=atob(b64),bytes=new Uint8Array(binary.length);
+   for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+   blob=new Blob([bytes],{type:"image/webp"});
+  }
+  if(blob.size>500000){
+   const smaller=document.createElement("canvas"),ratio=Math.min(1,512/Math.max(canvas.width,canvas.height));
+   smaller.width=Math.max(1,Math.round(canvas.width*ratio));smaller.height=Math.max(1,Math.round(canvas.height*ratio));
+   const smallCtx=smaller.getContext("2d");if(!smallCtx)return "";
+   smallCtx.fillStyle="#fff";smallCtx.fillRect(0,0,smaller.width,smaller.height);smallCtx.drawImage(canvas,0,0,smaller.width,smaller.height);
+   const smallerBlob=await new Promise(resolve=>smaller.toBlob(b=>resolve(b&&b.type==="image/webp"?b:null),"image/webp",.65));
+   if(smallerBlob)blob=smallerBlob;
+  }
+  if(!blob||blob.type!=="image/webp"||blob.size>520000)return "";
+  return await new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>resolve(typeof reader.result==="string"&&reader.result.startsWith("data:image/webp;base64,")?reader.result:"");reader.onerror=()=>resolve("");reader.readAsDataURL(blob);});
+ }catch(error){console.warn("BROASTED WebP conversion failed:",String(error?.name||"Error"),String(error?.message||""));return "";}
+}
 let menuImageOptimizationPromise=null;
 async function optimizeExistingMenuImages(){
  if(menuImageOptimizationPromise)return menuImageOptimizationPromise;
