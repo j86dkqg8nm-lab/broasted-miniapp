@@ -489,25 +489,26 @@ async function compressMenuImageData(data){
   canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
   const ctx=canvas.getContext("2d");
   if(!ctx){if(bitmap)bitmap.close();if(objectUrl)URL.revokeObjectURL(objectUrl);return fail("браузер не выделил canvas");}
-  ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(drawSource,0,0,canvas.width,canvas.height);
+  // WebP кодируется libwebp через WebAssembly на устройстве, без нагрузки на Worker.
+  ctx.drawImage(drawSource,0,0,canvas.width,canvas.height);
   if(bitmap)bitmap.close();if(objectUrl)URL.revokeObjectURL(objectUrl);
-  let blob=null;
-  if(canvas.toBlob)blob=await new Promise(resolve=>{try{canvas.toBlob(value=>resolve(value),"image/webp",.78);}catch{resolve(null);}});
-  if(!blob||blob.type!=="image/webp"){
-   // Если Telegram WebView не умеет кодировать WebP, используем совместимый JPEG.
-   let jpeg=null;
-   if(canvas.toBlob)jpeg=await new Promise(resolve=>{try{canvas.toBlob(value=>resolve(value), "image/jpeg", .82);}catch{resolve(null);}});
-   if(!jpeg||jpeg.type!=="image/jpeg"){
-    let url="";try{url=canvas.toDataURL("image/jpeg",.82);}catch(error){console.warn("toDataURL JPEG:",error);}
-    if(!url.startsWith("data:image/jpeg;base64,"))return fail("браузер не смог создать ни WebP, ни JPEG");
-    const binary=atob(url.slice(url.indexOf(",")+1)),bytes=new Uint8Array(binary.length);
-    for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
-    jpeg=new Blob([bytes],{type:"image/jpeg"});
-   }
-   blob=jpeg;
+  const pixels=ctx.getImageData(0,0,canvas.width,canvas.height);
+  if(!window.__broastedWebpModulePromise){
+   window.__broastedWebpModulePromise=import("https://raw.githubusercontent.com/nieyuyao/webp-wasm/65e1ba32146adc2e14360c557a113c141d8058c9/src/webp-wasm.js")
+    .then(mod=>mod.default())
+    .catch(error=>{window.__broastedWebpModulePromise=null;throw error;});
   }
-  if(blob.size>520000)return fail("сжатое фото больше 520 КБ");
-  return await new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>{const value=typeof reader.result==="string"&&/^data:image\/(?:webp|jpeg);base64,/.test(reader.result)?reader.result:"";if(!value)lastMenuImageCompressionError="не удалось прочитать готовое фото";resolve(value);};reader.onerror=()=>{lastMenuImageCompressionError="ошибка чтения готового фото";resolve("");};reader.readAsDataURL(blob);});
+  const encoder=await window.__broastedWebpModulePromise;
+  let encoded=await encoder.encodeRGBA(new Uint8Array(pixels.data),canvas.width,canvas.height,78);
+  if(!encoded||!encoded.length)return fail("WebAssembly-кодировщик не вернул WebP");
+  let blob=new Blob([encoded],{type:"image/webp"});
+  if(blob.size>520000){
+   encoded=await encoder.encodeRGBA(new Uint8Array(pixels.data),canvas.width,canvas.height,62);
+   if(!encoded||!encoded.length)return fail("не удалось повторно сжать WebP");
+   blob=new Blob([encoded],{type:"image/webp"});
+  }
+  if(blob.size>520000)return fail("WebP после сжатия больше 520 КБ");
+  return await new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>{const value=typeof reader.result==="string"&&/^data:image\\/webp;base64,/.test(reader.result)?reader.result:"";if(!value)lastMenuImageCompressionError="не удалось прочитать готовый WebP";resolve(value);};reader.onerror=()=>{lastMenuImageCompressionError="ошибка чтения готового WebP";resolve("");};reader.readAsDataURL(blob);});
  }catch(error){console.warn("BROASTED WebP conversion failed:",error);return fail("ошибка "+String(error?.name||"браузера")+": "+String(error?.message||"без подробностей").slice(0,100));}
 }
 let menuImageOptimizationPromise=null;
