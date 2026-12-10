@@ -450,7 +450,7 @@ async function fetchMenuLiveData(){const response=await fetch(REGISTRATION_API+"
 async function loadMenuImageBundle(version){try{const response=await fetch(REGISTRATION_API+"/api/menu-images?v="+encodeURIComponent(version||"1"),{cache:"force-cache"});const result=await response.json();return response.ok&&result.ok&&result.images&&typeof result.images==="object"?result.images:{};}catch(error){console.warn("BROASTED image bundle failed:",String(error?.name||"Error"));return {};}}
 async function refreshSharedMenuFromServer(){if(menuRefreshPromise)return menuRefreshPromise;menuRefreshPromise=(async()=>{const result=await fetchSharedMenuData();const previousImageVersion=menuImageVersion;if(applySharedMenuData(result)){if(previousImageVersion!==menuImageVersion||!menuImageBundleLoaded){menuImageData=await loadMenuImageBundle(menuImageVersion);}await restoreLocalMenuImages();menuImageBundleLoaded=true;sharedMenuLoaded=true;renderMenu();renderProductManager();renderCategoryManager();updateCart();updateWorkStatus();renderStockManager();}})().catch(error=>{console.warn("BROASTED menu refresh failed:",String(error?.message||error));}).finally(()=>{menuRefreshPromise=null;});return menuRefreshPromise;}
 async function loadSharedMenu(force=false){try{if(sharedMenuExists){menuImageData=await loadMenuImageBundle(menuImageVersion);await restoreLocalMenuImages();menuImageBundleLoaded=true;renderMenu();}if(force||!menuFetchedAt||Date.now()-menuFetchedAt>=MENU_REFRESH_INTERVAL||!sharedMenuExists)await refreshSharedMenuFromServer();}catch(error){console.warn("BROASTED menu load failed:",String(error?.message||error));}sharedMenuLoaded=true;}
-function compressMenuImageData(data){return new Promise(resolve=>{const img=new Image();img.onerror=()=>resolve("");img.onload=()=>{try{const scale=Math.min(1,720/Math.max(img.naturalWidth||img.width,img.naturalHeight||img.height)),canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round((img.naturalWidth||img.width)*scale));canvas.height=Math.max(1,Math.round((img.naturalHeight||img.height)*scale));const ctx=canvas.getContext("2d");if(!ctx){resolve("");return;}ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);const fromDataUrl=()=>{try{const result=canvas.toDataURL("image/webp",.82);return result.startsWith("data:image/webp;")?result:"";}catch{return "";}};const finish=blob=>{if(!blob||blob.type!=="image/webp"){resolve(fromDataUrl());return;}const reader=new FileReader();reader.onload=()=>resolve(typeof reader.result==="string"&&reader.result.startsWith("data:image/webp;")?reader.result:fromDataUrl());reader.onerror=()=>resolve(fromDataUrl());reader.readAsDataURL(blob);};if(typeof canvas.toBlob==="function"){try{canvas.toBlob(finish,"image/webp",.82);}catch{resolve(fromDataUrl());}}else resolve(fromDataUrl());}catch{resolve("");}};img.src=data;});}
+function compressMenuImageData(data){return new Promise(resolve=>{let settled=false;const finish=value=>{if(settled)return;settled=true;clearTimeout(timer);resolve(value);};const timer=setTimeout(()=>finish(""),15000);const img=new Image();img.onerror=()=>finish("");img.onload=()=>{try{const width=img.naturalWidth||img.width,height=img.naturalHeight||img.height;if(!width||!height){finish("");return;}const scale=Math.min(1,720/Math.max(width,height)),canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));const ctx=canvas.getContext("2d");if(!ctx){finish("");return;}ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);let result="";try{result=canvas.toDataURL("image/webp",.82);}catch{}if(result.startsWith("data:image/webp;base64,")&&result.length>40){finish(result);return;}finish("");}catch{finish("");}};try{img.src=data;}catch{finish("");}});}
 let menuImageOptimizationPromise=null;
 async function optimizeExistingMenuImages(){
  if(menuImageOptimizationPromise)return menuImageOptimizationPromise;
@@ -468,7 +468,7 @@ async function optimizeExistingMenuImages(){
    let uploadedWebp=false;
    try{
     const compressed=await compressMenuImageData(data);
-    if(!compressed){failed.push(name);menuImageData[id]=data;cleanupIds.push(id);continue;}
+    if(!compressed){failed.push(name);menuImageData[id]=data;continue;}
     const result=await adminApi("/api/admin/optimize-menu-images",{images:{[id]:compressed}});
     if(Number(result.optimized)>0){
      menuImageData[id]=compressed;
@@ -482,12 +482,9 @@ async function optimizeExistingMenuImages(){
     failed.push(name);menuImageData[id]=data;if(product)product.image="";
     console.warn("BROASTED image optimization failed for product",id,String(error?.message||error));
    }
-   if(!uploadedWebp)cleanupIds.push(id);
+   if(!uploadedWebp){menuImageData[id]=data;}
   }
-  if(cleanupIds.length){
-   try{await adminApi("/api/admin/cleanup-menu-images",{ids:cleanupIds});}
-   catch(error){cleanupFailed=true;console.warn("BROASTED legacy image cleanup failed:",String(error?.message||error));}
-  }
+  // Legacy originals are retained until a WebP replacement is confirmed.
   if(cleanupIds.length||optimizedCount){menuFetchedAt=Date.now();menuImageBundleLoaded=false;await persistSharedMenu();renderMenu();renderProductManager();saveMenuSnapshot();}
   if(failed.length)showToast("Часть фото не удалось перевести в WebP",(backupFailed.length?"Не удалось сохранить локальную копию: "+[...new Set(backupFailed)].join(", ")+". Эти фото не удалялись с сервера. ":"Оригиналы сохранены на этом устройстве. ")+(cleanupFailed?"Не удалось удалить старые копии с сервера; очистка повторится при следующей попытке. ":"")+"Подготовь вручную: "+[...new Set(failed)].join(", "));
   else if(optimizedCount)showToast("Фотографии оптимизированы",optimizedCount+" фото сохранено в WebP.");
