@@ -492,10 +492,28 @@ if(cartChicken&&cartTracks){
  const scareChicken=()=>{
   if(chickenEscapeLock||Number.parseFloat(getComputedStyle(cartChicken).opacity)<.15)return;
   chickenEscapeLock=true;
+  const chickenStyle=getComputedStyle(cartChicken);
+  const startLeft=Number.parseFloat(chickenStyle.left)||10;
+  const buttonWidth=cartChicken.parentElement?.clientWidth||300;
+  const targetLeft=-cartChicken.offsetWidth-12;
+  const walkingSpeed=Math.max(1,(buttonWidth-62)/28.5);
+  const escapeDuration=Math.max(1.5,((startLeft-targetLeft)/(walkingSpeed*1.22))/0.92);
+  cartChicken.style.setProperty("--escape-start-left",startLeft+"px");
+  cartChicken.style.animationDuration=escapeDuration+"s";
+  cartTracks.style.animationDuration=escapeDuration+"s";
   cartChicken.classList.remove("run-away");cartTracks.classList.remove("fade-after-scared");
   void cartChicken.offsetWidth;
   cartChicken.classList.add("run-away");cartTracks.classList.add("fade-after-scared");
-  window.setTimeout(()=>{cartChicken.style.animation="none";cartTracks.style.animation="none";cartChicken.classList.remove("run-away");cartTracks.classList.remove("fade-after-scared");void cartChicken.offsetWidth;cartChicken.style.animation="";cartTracks.style.animation="";chickenEscapeLock=false;},4150);
+  window.setTimeout(()=>{
+   cartChicken.style.animation="none";cartTracks.style.animation="none";
+   cartChicken.classList.remove("run-away");cartTracks.classList.remove("fade-after-scared");
+   void cartChicken.offsetWidth;
+   cartChicken.style.animation="";cartTracks.style.animation="";
+   cartChicken.style.removeProperty("--escape-start-left");
+   cartChicken.style.removeProperty("animation-duration");
+   cartTracks.style.removeProperty("animation-duration");
+   chickenEscapeLock=false;
+  },escapeDuration*1000+180);
  };
  cartChicken.style.pointerEvents="auto";
  cartChicken.style.cursor="pointer";
