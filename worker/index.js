@@ -2454,6 +2454,14 @@ export default {
         continue;
       }
       if (!order.adminNotificationSentAt) {
+        const orderStatusLabels = {
+          pending: "⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>",
+          accepted: "✅ <b>ЗАКАЗ ПРИНЯТ</b>",
+          preparing: "👨‍🍳 <b>ЗАКАЗ ГОТОВИТСЯ</b>",
+          ready: "🎉 <b>ЗАКАЗ ГОТОВ</b>",
+          completed: "📦 <b>ЗАКАЗ ВЫДАН</b>",
+          cancelled: "❌ <b>ЗАКАЗ ОТМЕНЁН</b>"
+        };
         const recipients = Array.isArray(order.adminChatIds) && order.adminChatIds.length ? order.adminChatIds : await getAdminChatIds(env);
         let ownerDelivered = (Array.isArray(order.messageTargets) ? order.messageTargets : []).some(target => String(target.chatId) === String(env.ADMIN_CHAT_ID));
         const targets = Array.isArray(order.messageTargets) ? [...order.messageTargets] : [];
@@ -2463,10 +2471,10 @@ export default {
           try {
             const sentMessage = await telegramCall(env, "sendMessage", {
               chat_id: chatId,
-              text: order.message + "\n\n⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>",
+              text: order.message + "\n\n" + (orderStatusLabels[order.status] || orderStatusLabels.pending),
               parse_mode: "HTML",
               disable_web_page_preview: true,
-              reply_markup: orderKeyboard(order.orderId, order.orderUrl)
+              reply_markup: orderKeyboard(order.orderId, order.orderUrl, order.status || "pending")
             });
             targets.push({ chatId: String(chatId), messageId: sentMessage.message_id });
             alreadyDelivered.add(String(chatId));
