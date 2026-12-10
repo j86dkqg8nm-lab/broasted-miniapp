@@ -1115,6 +1115,7 @@ async function ensureAdminTelegramSchema(env) {
   await env.HISTORY_DB.prepare(
     "CREATE TABLE IF NOT EXISTS admin_telegram_labels (telegram_id TEXT PRIMARY KEY, label TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT)"
   ).run();
+  try { await env.HISTORY_DB.prepare("ALTER TABLE admin_telegram_ids ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'").run(); } catch {}
   return true;
 }
 
@@ -1125,9 +1126,9 @@ async function getAdminAccess(user, env) {
   if (!env.HISTORY_DB) return { allowed: false, owner: false, telegramId: null };
   await ensureAdminTelegramSchema(env);
   const row = await env.HISTORY_DB.prepare(
-    "SELECT telegram_id FROM admin_telegram_ids WHERE telegram_id = ?"
+    "SELECT telegram_id, COALESCE(role, 'admin') AS role FROM admin_telegram_ids WHERE telegram_id = ?"
   ).bind(telegramId).first();
-  return { allowed: Boolean(row), owner: false, telegramId: row ? telegramId : null };
+  return { allowed: Boolean(row), owner: false, role: row ? row.role : null, telegramId: row ? telegramId : null };
 }
 
 
@@ -1257,9 +1258,14 @@ async function handleAdminApi(request, env, pathname) {
   try { body = await request.json(); } catch { return { status: 400, data: { ok: false, error: "Некорректный запрос" } }; }
   const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
   const access = await getAdminAccess(user, env);
-  if (!access.allowed) return { status: 403, data: { ok: false, error: "Доступ к админ-панели не предоставлен. Обратитесь к владельцу за добавлением вашего Telegram ID." } };
   if (pathname === "/api/admin/access") {
-    return { status: 200, data: { ok: true, allowed: true, owner: access.owner, phone: access.phone } };
+    if (!access.allowed) return { status: 403, data: { ok: false, error: "Доступ к панели не предоставлен." } };
+    return { status: 200, data: { ok: true, allowed: true, owner: access.owner, role: access.owner ? "owner" : (access.role || "admin"), phone: access.phone } };
+  }
+  if (!access.allowed) return { status: 403, data: { ok: false, error: "Доступ к панели не предоставлен. Обратитесь к владельцу." } };
+  const sellerAllowedPaths = ["/api/admin/orders", "/api/admin/order", "/api/admin/status", "/api/admin/stoplist", "/api/admin/stock"];
+  if (!access.owner && access.role === "seller" && !sellerAllowedPaths.includes(pathname)) {
+    return { status: 403, data: { ok: false, error: "У продавца нет прав для этого действия." } };
   }
   if (pathname === "/api/admin/work-mode") {
     const mode = String(body.mode || "");
@@ -1275,17 +1281,26 @@ async function handleAdminApi(request, env, pathname) {
     if (!access.allowed) return { status: 403, data: { ok: false, error: "Управлять списком администраторов могут только действующие администраторы." } };
     const hasD1 = await ensureAdminTelegramSchema(env);
     if (!hasD1) return { status: 503, data: { ok: false, error: "База списка администраторов недоступна." } };
+    if (!access.owner) return { status: 403, data: { ok: false, error: "Управлять сотрудниками может только владелец." } };
     if (body.action === "add") {
       const telegramId = String(body.telegramId || "").trim();
       if (!/^\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Введите корректный Telegram ID." } };
       if (telegramId === String(env.ADMIN_CHAT_ID || "")) return { status: 400, data: { ok: false, error: "Владелец уже имеет полный доступ." } };
+      const role = body.role === "seller" ? "seller" : "admin";
       await env.HISTORY_DB.prepare(
-        "INSERT INTO admin_telegram_ids (telegram_id, added_at, added_by) VALUES (?, ?, ?) ON CONFLICT(telegram_id) DO NOTHING"
-      ).bind(telegramId, new Date().toISOString(), String(user.id)).run();
+        "INSERT INTO admin_telegram_ids (telegram_id, added_at, added_by, role) VALUES (?, ?, ?, ?) ON CONFLICT(telegram_id) DO UPDATE SET role = excluded.role"
+      ).bind(telegramId, new Date().toISOString(), String(user.id), role).run();
       const label = String(body.label || "").trim().slice(0, 40);
       if (label) await env.HISTORY_DB.prepare(
         "INSERT INTO admin_telegram_labels (telegram_id, label, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT(telegram_id) DO UPDATE SET label = excluded.label, updated_at = excluded.updated_at, updated_by = excluded.updated_by"
       ).bind(telegramId, label, new Date().toISOString(), String(user.id)).run();
+    } else if (body.action === "role") {
+      const telegramId = String(body.telegramId || "").trim();
+      const role = body.role === "seller" ? "seller" : body.role === "admin" ? "admin" : "";
+      if (!/^\d{5,20}$/.test(telegramId) || !role) return { status: 400, data: { ok: false, error: "Некорректная роль или Telegram ID." } };
+      const exists = await env.HISTORY_DB.prepare("SELECT telegram_id FROM admin_telegram_ids WHERE telegram_id = ?").bind(telegramId).first();
+      if (!exists) return { status: 404, data: { ok: false, error: "Сотрудник не найден." } };
+      await env.HISTORY_DB.prepare("UPDATE admin_telegram_ids SET role = ? WHERE telegram_id = ?").bind(role, telegramId).run();
     } else if (body.action === "label") {
       const telegramId = String(body.telegramId || "").trim();
       if (!/^\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Некорректный Telegram ID." } };
@@ -1306,9 +1321,21 @@ async function handleAdminApi(request, env, pathname) {
       await env.HISTORY_DB.prepare("DELETE FROM admin_telegram_ids WHERE telegram_id = ?").bind(telegramId).run();
     }
     const result = await env.HISTORY_DB.prepare(
-      "SELECT a.telegram_id AS telegramId, a.added_at AS addedAt, COALESCE(l.label, '') AS label FROM admin_telegram_ids a LEFT JOIN admin_telegram_labels l ON l.telegram_id = a.telegram_id ORDER BY a.added_at DESC LIMIT 500"
+      "SELECT a.telegram_id AS telegramId, a.added_at AS addedAt, COALESCE(a.role, 'admin') AS role, COALESCE(l.label, '') AS label FROM admin_telegram_ids a LEFT JOIN admin_telegram_labels l ON l.telegram_id = a.telegram_id ORDER BY a.added_at DESC LIMIT 500"
     ).all();
     return { status: 200, data: { ok: true, contacts: result.results || [] } };
+  }
+  if (pathname === "/api/admin/stock") {
+    const productId = String(body.productId || "").slice(0, 40);
+    const menu = await getSharedMenu(env);
+    if (!menu || !(menu.products || []).some(item => String(item.id) === productId)) return { status: 404, data: { ok: false, error: "Товар не найден." } };
+    const raw = body.stock;
+    if (raw !== null && (!Number.isInteger(raw) || raw < 0)) return { status: 400, data: { ok: false, error: "Остаток должен быть целым неотрицательным числом." } };
+    const stocks = { ...(menu.productStocks || {}) };
+    if (raw === null) delete stocks[productId]; else stocks[productId] = raw;
+    await saveSharedMenu(env, { ...menu, productStocks: stocks });
+    try { await caches.default.delete(new Request(new URL(request.url).origin + "/api/menu?edge-cache=v6", { method: "GET" })); } catch {}
+    return { status: 200, data: { ok: true, productStocks: stocks, updatedAt: new Date().toISOString() } };
   }
   if (pathname === "/api/admin/stoplist") {
     const menu = await getSharedMenu(env);
@@ -1506,7 +1533,11 @@ async function handleAdminApi(request, env, pathname) {
     return { status: result.ok ? 200 : 404, data: result };
   }
   if (pathname === "/api/admin/status") {
-    const result = await updateOrderStatus(env, orderId, String(body.status || ""));
+    const requestedStatus = String(body.status || "");
+    if (!access.owner && access.role === "seller" && requestedStatus !== "accepted") {
+      return { status: 403, data: { ok: false, error: "Продавец может только принимать новые заказы." } };
+    }
+    const result = await updateOrderStatus(env, orderId, requestedStatus);
     const statusCode = result.ok ? 200 : (result.notFound ? 404 : 400);
     return { status: statusCode, data: result };
   }
