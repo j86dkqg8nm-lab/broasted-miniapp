@@ -557,7 +557,20 @@ function saveOrderHistory(){try{localStorage.setItem(ORDER_HISTORY_KEY,JSON.stri
 function recordOrderedItems(items){const now=Date.now();for(const item of items){let entry=orderHistory.find(x=>x.id===String(item.id));if(!entry){entry={id:String(item.id),orders:0,units:0,lastOrderedAt:0};orderHistory.push(entry);}entry.orders+=1;entry.units+=Number(item.qty)||0;entry.lastOrderedAt=now;}saveOrderHistory();}
 function orderedProducts(){return orderHistory.slice().sort((a,b)=>b.orders-a.orders||b.lastOrderedAt-a.lastOrderedAt).map(entry=>({entry,product:products.find(p=>String(p.id)===entry.id)})).filter(x=>x.product);}
 function saveFavorites(){try{localStorage.setItem(FAVORITES_KEY,JSON.stringify(favorites));}catch{showToast("Не удалось сохранить избранное","Проверьте память устройства.");}}
-function toggleFavorite(id){id=String(id);favorites=favorites.includes(id)?favorites.filter(x=>x!==id):[...favorites,id];saveFavorites();renderMenu();if(!document.getElementById("productModal").classList.contains("hidden"))openProductModal(id);}
+function toggleFavorite(id){
+ id=String(id);
+ const isFavorite=favorites.includes(id);
+ favorites=isFavorite?favorites.filter(x=>x!==id):[...favorites,id];
+ saveFavorites();
+ // Rebuild the menu only when its contents must change.
+ if(category==="Избранное")renderMenu();
+ // Update the existing controls in place; do not recreate product cards or images.
+ document.querySelectorAll("[data-fav-toggle]").forEach(button=>{
+  if(String(button.dataset.favToggle)!==id)return;
+  button.classList.toggle("active",!isFavorite);
+  if(button.classList.contains("product-modal-favorite"))button.textContent=isFavorite?"Добавить в избранное":"Убрать из избранного";
+ });
+}
 let cart=loadCart(),category="Все",mode="pickup";
 function saveCart(){try{localStorage.setItem(CART_KEY,JSON.stringify(cart));}catch{showToast("Корзина не сохранена","Недостаточно места в памяти устройства.");}}
 const WORK_MODE_KEY="broasted_work_mode_v1";
