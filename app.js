@@ -494,14 +494,20 @@ async function compressMenuImageData(data){
   let blob=null;
   if(canvas.toBlob)blob=await new Promise(resolve=>{try{canvas.toBlob(value=>resolve(value),"image/webp",.78);}catch{resolve(null);}});
   if(!blob||blob.type!=="image/webp"){
-   let url="";try{url=canvas.toDataURL("image/webp",.78);}catch(error){console.warn("toDataURL WebP:",error);}
-   if(!url.startsWith("data:image/webp;base64,"))return fail("этот браузер не поддерживает кодирование WebP");
-   const binary=atob(url.slice(url.indexOf(",")+1)),bytes=new Uint8Array(binary.length);
-   for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
-   blob=new Blob([bytes],{type:"image/webp"});
+   // Если Telegram WebView не умеет кодировать WebP, используем совместимый JPEG.
+   let jpeg=null;
+   if(canvas.toBlob)jpeg=await new Promise(resolve=>{try{canvas.toBlob(value=>resolve(value), "image/jpeg", .82);}catch{resolve(null);}});
+   if(!jpeg||jpeg.type!=="image/jpeg"){
+    let url="";try{url=canvas.toDataURL("image/jpeg",.82);}catch(error){console.warn("toDataURL JPEG:",error);}
+    if(!url.startsWith("data:image/jpeg;base64,"))return fail("браузер не смог создать ни WebP, ни JPEG");
+    const binary=atob(url.slice(url.indexOf(",")+1)),bytes=new Uint8Array(binary.length);
+    for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+    jpeg=new Blob([bytes],{type:"image/jpeg"});
+   }
+   blob=jpeg;
   }
-  if(blob.size>520000)return fail("WebP больше 520 КБ даже после сжатия");
-  return await new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>{const value=typeof reader.result==="string"&&reader.result.startsWith("data:image/webp;base64,")?reader.result:"";if(!value)lastMenuImageCompressionError="не удалось прочитать готовый WebP";resolve(value);};reader.onerror=()=>{lastMenuImageCompressionError="ошибка чтения готового WebP";resolve("");};reader.readAsDataURL(blob);});
+  if(blob.size>520000)return fail("сжатое фото больше 520 КБ");
+  return await new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>{const value=typeof reader.result==="string"&&/^data:image\\/(?:webp|jpeg);base64,/.test(reader.result)?reader.result:"";if(!value)lastMenuImageCompressionError="не удалось прочитать готовое фото";resolve(value);};reader.onerror=()=>{lastMenuImageCompressionError="ошибка чтения готового фото";resolve("");};reader.readAsDataURL(blob);});
  }catch(error){console.warn("BROASTED WebP conversion failed:",error);return fail("ошибка "+String(error?.name||"браузера")+": "+String(error?.message||"без подробностей").slice(0,100));}
 }
 let menuImageOptimizationPromise=null;
