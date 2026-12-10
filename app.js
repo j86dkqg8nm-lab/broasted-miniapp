@@ -713,7 +713,29 @@ document.addEventListener("error",event=>{
   img.src=source;
  },delay);
 },true);
-function renderMenu(){renderCats();let list=category==="Избранное"?products.filter(x=>favorites.includes(String(x.id))):category==="Вы заказывали"?orderedProducts().map(x=>x.product):products.filter(x=>category==="Все"||x.c===category);list=list.filter(x=>!isIndefinitelyStopped(x.id));if(category==="Все"){const groups=productCategories.filter(cat=>!QUICK_MENU_VIEWS.has(cat)).map(cat=>({cat,items:list.filter(x=>x.c===cat)})).filter(group=>group.items.length);menu.innerHTML=groups.map(group=>'<section class="menu-category" data-menu-section="'+safeText(group.cat)+'"><h2 class="menu-category-title">'+safeText(group.cat)+'</h2><div class="grid menu-category-grid">'+group.items.map(renderProductCard).join("")+'</div></section>').join("")||'<div class="muted" style="padding:18px">В меню пока нет доступных блюд.</div>';updateActiveCategory();}else{menu.innerHTML=list.map(renderProductCard).join("")||(category==="Вы заказывали"?'<div class="muted" style="padding:18px">Вы пока ничего не заказывали. Здесь появятся ваши блюда после первого заказа.</div>':category==="Избранное"?'<div class="muted" style="padding:18px">Здесь пока пусто. Добавьте понравившиеся блюда в избранное </div>':'<div class="muted" style="padding:18px">В этой категории пока нет блюд.</div>');}}
+function updateHeroFoodImage(){
+ const image=document.getElementById("heroFoodImage");
+ const visual=document.getElementById("heroFoodVisual");
+ if(!image||!visual)return;
+ const featured=products.find(p=>/кур|брост|крыл|ножк/i.test(String(p.n||"")+" "+String(p.c||""))&&productImageSource(p))
+  ||products.find(p=>productImageSource(p));
+ const source=featured?productImageSource(featured):"";
+ if(!source){
+  visual.classList.remove("has-image");
+  image.removeAttribute("src");
+  delete image.dataset.source;
+  return;
+ }
+ if(image.dataset.source!==source){
+  image.dataset.source=source;
+  image.onload=()=>visual.classList.add("has-image");
+  image.onerror=()=>visual.classList.remove("has-image");
+  image.src=source;
+ }else if(image.complete&&image.naturalWidth){
+  visual.classList.add("has-image");
+ }
+}
+function renderMenu(){updateHeroFoodImage();renderCats();let list=category==="Избранное"?products.filter(x=>favorites.includes(String(x.id))):category==="Вы заказывали"?orderedProducts().map(x=>x.product):products.filter(x=>category==="Все"||x.c===category);list=list.filter(x=>!isIndefinitelyStopped(x.id));if(category==="Все"){const groups=productCategories.filter(cat=>!QUICK_MENU_VIEWS.has(cat)).map(cat=>({cat,items:list.filter(x=>x.c===cat)})).filter(group=>group.items.length);menu.innerHTML=groups.map(group=>'<section class="menu-category" data-menu-section="'+safeText(group.cat)+'"><h2 class="menu-category-title">'+safeText(group.cat)+'</h2><div class="grid menu-category-grid">'+group.items.map(renderProductCard).join("")+'</div></section>').join("")||'<div class="muted" style="padding:18px">В меню пока нет доступных блюд.</div>';updateActiveCategory();}else{menu.innerHTML=list.map(renderProductCard).join("")||(category==="Вы заказывали"?'<div class="muted" style="padding:18px">Вы пока ничего не заказывали. Здесь появятся ваши блюда после первого заказа.</div>':category==="Избранное"?'<div class="muted" style="padding:18px">Здесь пока пусто. Добавьте понравившиеся блюда в избранное </div>':'<div class="muted" style="padding:18px">В этой категории пока нет блюд.</div>');}}
 
 
 function updateCart(){saveCart();let entries=Object.entries(cart).filter(([id,q])=>q>0);let qty=entries.reduce((s,[id,q])=>s+q,0),total=entries.reduce((s,[id,q])=>{const product=products.find(x=>String(x.id)===String(id));return s+(Number(product?.p)||0)*q;},0);count.textContent=qty;sum.textContent=money(total)+" →";document.getElementById("total").textContent=money(total);cartLines.innerHTML=entries.length?entries.map(([id,q])=>{let x=products.find(p=>String(p.id)===String(id)),stock=getStock(id),atLimit=stock!==null&&q>=stock;if(!x)return "";return '<div class="cart-item"><div class="cart-item-info">'+safeText(x.n)+'<br><small class="muted">'+money(x.p)+(stock!==null?' · Остаток: '+stock+' шт.':'')+'</small></div><div class="cart-item-controls"><button class="chip" data-dec="'+id+'" aria-label="Уменьшить количество">−</button><span class="cart-item-qty">'+q+'</span><button class="chip" data-inc="'+id+'" aria-label="Увеличить количество" '+(atLimit?'disabled':'')+'>+</button></div><b class="cart-item-price">'+money(x.p*q)+'</b></div>'}).join(""):'Корзина пока пуста';document.getElementById("clearCart").style.display=entries.length?"block":"none";renderActiveOrderBar();}
