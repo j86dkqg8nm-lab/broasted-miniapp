@@ -1115,7 +1115,6 @@ async function ensureAdminTelegramSchema(env) {
   await env.HISTORY_DB.prepare(
     "CREATE TABLE IF NOT EXISTS admin_telegram_labels (telegram_id TEXT PRIMARY KEY, label TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT)"
   ).run();
-  try { await env.HISTORY_DB.prepare("ALTER TABLE admin_telegram_ids ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'").run(); } catch {}
   return true;
 }
 
