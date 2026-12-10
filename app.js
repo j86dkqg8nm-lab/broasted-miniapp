@@ -562,6 +562,9 @@ function toggleFavorite(id){
  const isFavorite=favorites.includes(id);
  favorites=isFavorite?favorites.filter(x=>x!==id):[...favorites,id];
  saveFavorites();
+ // Keep the favorites counter in the quick link current without rebuilding product cards.
+ const favoritesCount=document.querySelector('#menuQuickLinks [data-cat="Избранное"] .quick-link-count');
+ if(favoritesCount)favoritesCount.textContent=String(favorites.length);
  // Rebuild the menu only when its contents must change.
  if(category==="Избранное")renderMenu();
  // Update the existing controls in place; do not recreate product cards or images.
