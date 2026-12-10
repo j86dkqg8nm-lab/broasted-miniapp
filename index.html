@@ -281,7 +281,7 @@ header .work-status{margin-top:8px}
   <div class="choice" style="margin-top:10px"><button data-work-mode="auto" class="selected">По расписанию</button><button data-work-mode="open">Открыть вручную</button><button data-work-mode="closed">Закрыть вручную</button></div>
  </div>
  <div class="admin-screen hidden" data-admin-screen="staff">
-  <div id="adminAccessManager" class="stop-manager hidden"><div class="section">Доступ к админ-панели</div><p class="muted">Добавляй людей по номеру телефона в международном формате. Человек должен подтвердить этот номер в Telegram, чтобы получить доступ.</p><div style="display:flex;gap:8px;align-items:center"><input class="field" id="adminPhoneInput" type="tel" inputmode="tel" placeholder="+7 999 123-45-67" style="flex:1;min-width:0"><button class="primary" id="addAdminPhone" type="button">Добавить</button></div><div id="adminContactsList"></div></div>
+  <div id="adminAccessManager" class="stop-manager hidden"><div class="section">Доступ к админ-панели</div><p class="muted">Добавляй сотрудников по их Telegram ID. Номер телефона для доступа не нужен. Бот не отправляет уведомление при добавлении.</p><div style="display:flex;gap:8px;align-items:center"><input class="field" id="adminTelegramIdInput" type="text" inputmode="numeric" placeholder="Telegram ID" style="flex:1;min-width:0"><button class="primary" id="addAdminTelegramId" type="button">Добавить</button></div><div id="adminContactsList"></div></div>
   <p class="muted" id="staffNoOwnerNote">Управление списком сотрудников доступно только владельцу.</p>
  </div>
 </section>
