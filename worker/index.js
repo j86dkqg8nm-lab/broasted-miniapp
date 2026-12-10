@@ -1565,10 +1565,11 @@ async function handleTelegramWebhook(request, env) {
     // Other private chats require the clicking Telegram user to have verified admin access.
     const isConfiguredAdminChat = callbackChatId && callbackChatId === String(env.ADMIN_CHAT_ID || "");
     const isVerifiedAdminPrivateChat = callbackChatId && callbackChatId === callbackUserId && access.allowed;
-    if (!orderId || !nextStatus || (!isConfiguredAdminChat && !isVerifiedAdminPrivateChat)) {
+    if (!orderId || !nextStatus || (!isConfiguredAdminChat && !isVerifiedAdminPrivateChat) ||
+        (access.role === "seller" && nextStatus !== "accepted")) {
       await telegramCall(env, "answerCallbackQuery", {
         callback_query_id: callback.id,
-        text: "Нет доступа к изменению статуса заказа.",
+        text: access.role === "seller" ? "Продавец может только принимать новые заказы." : "Нет доступа к изменению статуса заказа.",
         show_alert: true
       }).catch(() => {});
       return new Response("OK");
