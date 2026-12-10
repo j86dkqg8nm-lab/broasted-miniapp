@@ -494,7 +494,7 @@ async function compressMenuImageData(data){
   if(bitmap)bitmap.close();if(objectUrl)URL.revokeObjectURL(objectUrl);
   const pixels=ctx.getImageData(0,0,canvas.width,canvas.height);
   if(!window.__broastedWebpModulePromise){
-   window.__broastedWebpModulePromise=import("https://raw.githubusercontent.com/nieyuyao/webp-wasm/65e1ba32146adc2e14360c557a113c141d8058c9/src/webp-wasm.js")
+   window.__broastedWebpModulePromise=import("https://cdn.jsdelivr.net/gh/nieyuyao/webp-wasm@65e1ba32146adc2e14360c557a113c141d8058c9/src/webp-wasm.js")
     .then(mod=>mod.default())
     .catch(error=>{window.__broastedWebpModulePromise=null;throw error;});
   }
@@ -508,7 +508,7 @@ async function compressMenuImageData(data){
    blob=new Blob([encoded],{type:"image/webp"});
   }
   if(blob.size>520000)return fail("WebP после сжатия больше 520 КБ");
-  return await new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>{const value=typeof reader.result==="string"&&/^data:image\\/webp;base64,/.test(reader.result)?reader.result:"";if(!value)lastMenuImageCompressionError="не удалось прочитать готовый WebP";resolve(value);};reader.onerror=()=>{lastMenuImageCompressionError="ошибка чтения готового WebP";resolve("");};reader.readAsDataURL(blob);});
+  return await new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>{const value=typeof reader.result==="string"&&/^data:image\/webp;base64,/.test(reader.result)?reader.result:"";if(!value)lastMenuImageCompressionError="не удалось прочитать готовый WebP";resolve(value);};reader.onerror=()=>{lastMenuImageCompressionError="ошибка чтения готового WebP";resolve("");};reader.readAsDataURL(blob);});
  }catch(error){console.warn("BROASTED WebP conversion failed:",error);return fail("ошибка "+String(error?.name||"браузера")+": "+String(error?.message||"без подробностей").slice(0,100));}
 }
 let menuImageOptimizationPromise=null;
