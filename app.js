@@ -497,7 +497,7 @@ if(cartChicken&&cartTracks){
   const buttonWidth=cartChicken.parentElement?.clientWidth||300;
   const targetLeft=-cartChicken.offsetWidth-12;
   const walkingSpeed=Math.max(1,(buttonWidth-62)/28.5);
-  const escapeDuration=Math.max(1.5,((startLeft-targetLeft)/(walkingSpeed*3))/0.92);
+  const escapeDuration=Math.max(1.5,((startLeft-targetLeft)/(walkingSpeed*4))/0.92);
   cartChicken.style.setProperty("--escape-start-left",startLeft+"px");
   cartChicken.style.setProperty("--escape-duration",escapeDuration+"s");
   cartTracks.style.setProperty("--escape-duration",escapeDuration+"s");
