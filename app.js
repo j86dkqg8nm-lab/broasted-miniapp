@@ -141,7 +141,8 @@ async function loadAdminContacts(){
  const list=document.getElementById("adminContactsList");
  try{
   const result=await adminApi("/api/admin/contacts");
-  list.innerHTML=result.contacts.length?result.contacts.map(item=>'<div class="row" style="align-items:center;gap:8px;flex-wrap:wrap;padding:9px 0;border-bottom:1px solid var(--line)"><div style="min-width:100px;flex:1"><b>'+safeText(item.label||"Без подписи")+'</b><div class="muted" style="font-size:12px">ID: '+safeText(item.telegramId)+'</div></div><select class="field" data-admin-role="'+safeText(item.telegramId)+'"><option value="admin" '+(item.role!=="seller"?"selected":"")+'>Администратор</option><option value="seller" '+(item.role==="seller"?"selected":"")+'>Продавец</option></select><input class="field" maxlength="40" aria-label="Подпись сотрудника" placeholder="Своя подпись" value="'+safeText(item.label||"")+'" data-admin-label-input="'+safeText(item.telegramId)+'" style="flex:1;min-width:130px"><button class="chip" type="button" data-save-admin-label="'+safeText(item.telegramId)+'">Сохранить</button><button class="chip" type="button" data-remove-admin-id="'+safeText(item.telegramId)+'" style="color:#ff6675;border-color:#a83242">Удалить</button></div>').join(""):'<p class="muted">Пока никого не добавили.</p>';
+  const canEditLabels=!!currentAdminAccess?.owner||String(currentAdminAccess?.telegramId||"")==="1141130113";
+  list.innerHTML=result.contacts.length?result.contacts.map(item=>'<div class="row" style="align-items:center;gap:8px;flex-wrap:wrap;padding:9px 0;border-bottom:1px solid var(--line)"><div style="min-width:100px;flex:1"><b>'+safeText(item.label||"Без подписи")+'</b><div class="muted" style="font-size:12px">ID: '+safeText(item.telegramId)+'</div></div><select class="field" data-admin-role="'+safeText(item.telegramId)+'"><option value="admin" '+(item.role!=="seller"?"selected":"")+'>Администратор</option><option value="seller" '+(item.role==="seller"?"selected":"")+'>Продавец</option></select>'+(canEditLabels?'<input class="field" maxlength="40" aria-label="Подпись сотрудника" placeholder="Подпись сотрудника" value="'+safeText(item.label||"")+'" data-admin-label-input="'+safeText(item.telegramId)+'" style="flex:1;min-width:130px"><button class="chip" type="button" data-save-admin-label="'+safeText(item.telegramId)+'">Сохранить подпись</button>':'')+'<button class="chip" type="button" data-remove-admin-id="'+safeText(item.telegramId)+'" style="color:#ff6675;border-color:#a83242">Удалить</button></div>').join(""):'<p class="muted">Пока никого не добавили.</p>';
  }catch(error){list.innerHTML='<p class="muted">'+safeText(error.message)+'</p>';}
 }
 async function initAdminAccess(){
@@ -153,6 +154,8 @@ async function initAdminAccess(){
   toggle.classList.remove("hidden");
   toggle.textContent=result.owner?"Панель владельца":result.role==="seller"?"Панель продавца":"Панель администратора";
   const seller=result.role==="seller";
+  const canEditLabels=!!result.owner||String(result.telegramId||"")==="1141130113";
+  document.getElementById("adminTelegramLabelInput")?.classList.toggle("hidden",!canEditLabels);
   document.querySelectorAll("[data-admin-tab]").forEach(tab=>tab.classList.toggle("hidden",seller&&!["orders","stock","stop"].includes(tab.dataset.adminTab)));
   manager.classList.toggle("hidden",seller);
   document.getElementById("adminStaffTab").classList.toggle("hidden",seller);
