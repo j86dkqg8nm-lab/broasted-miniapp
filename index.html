@@ -209,8 +209,10 @@ header .work-status{margin-top:8px}
 .ny-garland i{
   opacity:.06;
   animation:ny-red-cycle 4.8s ease-in-out infinite;
+  animation-delay:0s;
   will-change:opacity,filter,box-shadow;
 }
+.ny-garland i:nth-child(n){animation-delay:0s}
 .ny-garland i:not(.ivory){
   box-shadow:0 0 0 0 #e21b3500;
 }
