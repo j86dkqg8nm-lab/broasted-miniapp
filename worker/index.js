@@ -1610,24 +1610,22 @@ async function handleTelegramWebhook(request, env) {
     updatedAt: new Date().toISOString()
   };
   await saveCustomerData(env, sender.id, contactRecord, customerProfile);
-  await telegramCall(env, "sendMessage", {
-    chat_id: sender.id,
-    text: "🔔 <b>Включите уведомления, чтобы не пропустить заказ!</b>\n\nМы будем присылать сюда изменения статуса: заказ принят, готовится и готов к выдаче.\n\nЧтобы получать оповещения со звуком, откройте чат с BROASTED, нажмите на название бота сверху → «Уведомления» и включите их. Также проверьте, что чат не переведён в беззвучный режим.",
-    parse_mode: "HTML", disable_notification: false, disable_web_page_preview: true
-  }).catch(error => console.warn("BROASTED notification prompt failed:", String(error?.message || error).slice(0, 180)));
   const miniAppUrl = String(env.MINI_APP_URL || "https://j86dkqg8nm-lab.github.io/broasted-miniapp/").trim();
   await telegramCall(env, "sendMessage", {
     chat_id: sender.id,
-    text: "✅ Номер телефона подтверждён!\n\n🍗 Добро пожаловать в BROASTED!\n\nВсё готово! Выбирай любимые блюда, собирай заказ и наслаждайся хрустящей курочкой.",
-    reply_markup: { remove_keyboard: true }
-  });
-  await telegramCall(env, "sendMessage", {
-    chat_id: sender.id,
-    text: "Откройте меню BROASTED, чтобы выбрать блюда и оформить заказ.",
+    text: "✅ Номер телефона подтверждён!\\n\\n🍗 Добро пожаловать в BROASTED!\\n\\nВсё готово! Выбирай любимые блюда, собирай заказ и наслаждайся хрустящей курочкой.\\n\\nОткройте меню BROASTED, чтобы выбрать блюда и оформить заказ.",
     reply_markup: {
       inline_keyboard: [[{ text: "🔥 ХОЧУ BROASTED", web_app: { url: miniAppUrl } }]]
     }
   });
+  await telegramCall(env, "sendMessage", {
+    chat_id: sender.id,
+    text: "🔔 <b>Включите уведомления BROASTED!</b>\\n\\nЧтобы не пропустить принятие заказа и сообщение о готовности, откройте этот чат, нажмите на название BROASTED сверху → «Уведомления» и включите звук. Проверьте, что чат не переведён в беззвучный режим.",
+    parse_mode: "HTML",
+    disable_notification: false,
+    disable_web_page_preview: true,
+    reply_markup: { remove_keyboard: true }
+  }).catch(error => console.warn("BROASTED notification prompt failed:", String(error?.message || error).slice(0, 180)));
   if (isAdminPhone && String(sender.id) !== String(env.ADMIN_CHAT_ID)) {
     await notifyAdminAccess(env, sender.id, digits);
   }
