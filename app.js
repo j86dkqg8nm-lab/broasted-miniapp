@@ -489,22 +489,22 @@ async function compressMenuImageData(data){
   canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
   const ctx=canvas.getContext("2d");
   if(!ctx){if(bitmap)bitmap.close();if(objectUrl)URL.revokeObjectURL(objectUrl);return fail("браузер не выделил canvas");}
-  // WebP кодируется libwebp через WebAssembly на устройстве, без нагрузки на Worker.
+  // @jsquash/webp: Emscripten-сборка без eval, совместимая с CSP Telegram WebView.
   ctx.drawImage(drawSource,0,0,canvas.width,canvas.height);
   if(bitmap)bitmap.close();if(objectUrl)URL.revokeObjectURL(objectUrl);
   const pixels=ctx.getImageData(0,0,canvas.width,canvas.height);
-  if(!window.__broastedWebpModulePromise){
-   window.__broastedWebpModulePromise=import("https://cdn.jsdelivr.net/gh/nieyuyao/webp-wasm@65e1ba32146adc2e14360c557a113c141d8058c9/src/webp-wasm.js")
-    .then(mod=>mod.default())
-    .catch(error=>{window.__broastedWebpModulePromise=null;throw error;});
+  if(!window.__broastedWebpEncodePromise){
+   window.__broastedWebpEncodePromise=import("https://cdn.jsdelivr.net/npm/@jsquash/webp@1.5.0/encode.js")
+    .then(mod=>mod.default)
+    .catch(error=>{window.__broastedWebpEncodePromise=null;throw error;});
   }
-  const encoder=await window.__broastedWebpModulePromise;
-  let encoded=await encoder.encodeRGBA(new Uint8Array(pixels.data),canvas.width,canvas.height,78);
-  if(!encoded||!encoded.length)return fail("WebAssembly-кодировщик не вернул WebP");
+  const encodeWebp=await window.__broastedWebpEncodePromise;
+  let encoded=await encodeWebp(pixels,{quality:78,method:4});
+  if(!encoded||!encoded.byteLength)return fail("WebP-кодировщик не вернул изображение");
   let blob=new Blob([encoded],{type:"image/webp"});
   if(blob.size>520000){
-   encoded=await encoder.encodeRGBA(new Uint8Array(pixels.data),canvas.width,canvas.height,62);
-   if(!encoded||!encoded.length)return fail("не удалось повторно сжать WebP");
+   encoded=await encodeWebp(pixels,{quality:62,method:4});
+   if(!encoded||!encoded.byteLength)return fail("не удалось повторно сжать WebP");
    blob=new Blob([encoded],{type:"image/webp"});
   }
   if(blob.size>520000)return fail("WebP после сжатия больше 520 КБ");
