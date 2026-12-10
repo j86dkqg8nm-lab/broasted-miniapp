@@ -19,7 +19,7 @@ html{scroll-behavior:auto;scroll-padding-top:120px}#categories{scroll-margin-top
 @keyframes cart-tracks-cycle{0%{opacity:0;clip-path:inset(0 100% 0 0)}2%{opacity:.85;clip-path:inset(0 100% 0 0)}57%{opacity:.85;clip-path:inset(0 0 0 0)}80%{opacity:0;clip-path:inset(0 0 0 0)}100%{opacity:0;clip-path:inset(0 0 0 0)}}
 .cartbar button .cart-chicken.run-away{animation:cart-chicken-flee var(--escape-duration,20s) linear forwards!important}
 .cartbar button .cart-tracks.fade-after-scared{animation:cart-tracks-fade var(--escape-duration,20s) linear forwards!important}
-@keyframes cart-chicken-flee{0%{left:var(--escape-start-left,10px);transform:scaleX(1) rotate(0);opacity:1}8%{left:var(--escape-start-left,10px);transform:scaleX(-1) rotate(0);opacity:1}100%{left:-60px;transform:scaleX(-1) rotate(-7deg);opacity:0}}
+@keyframes cart-chicken-flee{0%{left:var(--escape-start-left,10px);transform:scaleX(1) rotate(0);opacity:1}2%{left:var(--escape-start-left,10px);transform:scaleX(-1) rotate(0);opacity:1}100%{left:-60px;transform:scaleX(-1) rotate(-7deg);opacity:0}}
 @keyframes cart-tracks-fade{0%{opacity:.85}100%{opacity:0}}
 
 @media(prefers-reduced-motion:reduce){.cart-snowdrift{animation:none;height:20px}.cart-chicken,.cart-tracks{display:none}}
