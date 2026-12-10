@@ -123,7 +123,7 @@ async function adminApi(path,payload={}){
    lastError=error;
   }catch(error){
    lastError=error;
-   if(error instanceof Error&&/Доступ к админ-панели|Откройте приложение|номер телефона/i.test(error.message))throw error;
+   if(error instanceof Error&&/Доступ к админ-панели|Откройте приложение|Telegram ID/i.test(error.message))throw error;
   }
   if(attempt<2)await new Promise(resolve=>setTimeout(resolve,700*(attempt+1)));
  }
