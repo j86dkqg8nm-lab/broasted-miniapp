@@ -401,13 +401,13 @@ function applySharedMenuData(result){if(!result||!Array.isArray(result.products)
 async function persistSharedMenu(){
  if(!sharedMenuLoaded||!currentAdminAccess?.allowed)return;
  const snapshotProducts=JSON.parse(JSON.stringify(products));
- const imageFailures=[];
+ const imageFailures=[],imageBackupFailures=[];
  for(const product of snapshotProducts){
   const id=String(product.id);
   if(typeof product.image==="string"&&product.image.startsWith("data:image/")){
    const data=product.image;
    if(!data.startsWith("data:image/webp;base64,")){
-    await saveLocalMenuImage(id,data);
+    if(!await saveLocalMenuImage(id,data))imageBackupFailures.push(product.n||("Товар №"+id));
     menuImageData[id]=data;
     product.image="";
     const live=products.find(item=>String(item.id)===id);if(live)live.image="";
@@ -424,7 +424,7 @@ async function persistSharedMenu(){
      await removeLocalMenuImage(id);
     }else throw new Error("Сервер не подтвердил сохранение WebP");
    }catch(error){
-    await saveLocalMenuImage(id,data);
+    if(!await saveLocalMenuImage(id,data))imageBackupFailures.push(products.find(item=>String(item.id)===id)?.n||("Товар №"+id));
     menuImageData[id]=data;
     product.image="";
     const live=products.find(item=>String(item.id)===id);if(live)live.image="";
@@ -441,7 +441,7 @@ async function persistSharedMenu(){
   const result=await menuSaveQueue;
   if(result?.updatedAt){menuFetchedAt=Date.now();menuImageBundleLoaded=false;}
   saveMenuSnapshot();
-  if(imageFailures.length)showToast("Меню сохранено, но не все фото загружены","Исходники остались на этом устройстве. Подготовь их вручную в WebP: "+[...new Set(imageFailures)].join(", "));
+  if(imageFailures.length)showToast("Меню сохранено, но не все фото загружены",(imageBackupFailures.length?"Не удалось создать локальную копию для: "+[...new Set(imageBackupFailures)].join(", ")+". Не закрывай эту страницу, пока не сохранишь исходники отдельно. ":"Исходники остались на этом устройстве. " )+"Подготовь их вручную в WebP: "+[...new Set(imageFailures)].join(", "));
  }catch(error){showToast("Не удалось сохранить меню",error.message||"Проверь подключение.");}
 }
 function saveProducts(){try{const cached=products.map(product=>({...product,image:typeof product.image==="string"&&product.image.startsWith("data:image/")?"":product.image}));localStorage.setItem(PRODUCTS_KEY,JSON.stringify(cached));}catch{}persistSharedMenu();}
@@ -458,13 +458,13 @@ async function optimizeExistingMenuImages(){
  menuImageOptimizationPromise=(async()=>{
   const entries=Object.entries(menuImageData).filter(([,data])=>typeof data==="string"&&data.startsWith("data:image/")&&!data.startsWith("data:image/webp;"));
   if(!entries.length)return;
-  const failed=[],cleanupIds=[];
-  let optimizedCount=0;
+  const failed=[],backupFailed=[],cleanupIds=[];
+  let optimizedCount=0,cleanupFailed=false;
   for(const [id,data] of entries){
    const product=products.find(item=>String(item.id)===String(id));
    const name=product?.n||("Товар №"+id);
    const backedUp=await saveLocalMenuImage(id,data);
-   if(!backedUp){failed.push(name);continue;}
+   if(!backedUp){failed.push(name);backupFailed.push(name);continue;}
    let uploadedWebp=false;
    try{
     const compressed=await compressMenuImageData(data);
@@ -486,10 +486,10 @@ async function optimizeExistingMenuImages(){
   }
   if(cleanupIds.length){
    try{await adminApi("/api/admin/cleanup-menu-images",{ids:cleanupIds});}
-   catch(error){console.warn("BROASTED legacy image cleanup failed:",String(error?.message||error));}
+   catch(error){cleanupFailed=true;console.warn("BROASTED legacy image cleanup failed:",String(error?.message||error));}
   }
   if(cleanupIds.length||optimizedCount){menuFetchedAt=Date.now();menuImageBundleLoaded=false;await persistSharedMenu();renderMenu();renderProductManager();saveMenuSnapshot();}
-  if(failed.length)showToast("Часть фото не удалось перевести в WebP","Оригиналы сохранены на этом устройстве. Подготовь вручную: "+[...new Set(failed)].join(", "));
+  if(failed.length)showToast("Часть фото не удалось перевести в WebP",(backupFailed.length?"Не удалось сохранить локальную копию: "+[...new Set(backupFailed)].join(", ")+". Эти фото не удалялись с сервера. ":"Оригиналы сохранены на этом устройстве. ")+(cleanupFailed?"Не удалось удалить старые копии с сервера; очистка повторится при следующей попытке. ":"")+"Подготовь вручную: "+[...new Set(failed)].join(", "));
   else if(optimizedCount)showToast("Фотографии оптимизированы",optimizedCount+" фото сохранено в WebP.");
  })().catch(error=>{console.warn("BROASTED image optimization failed:",String(error?.message||error));showToast("Ошибка оптимизации фотографий","Оригиналы не отправлялись повторно. Попробуй позже.");}).finally(()=>{menuImageOptimizationPromise=null;});
  return menuImageOptimizationPromise;
