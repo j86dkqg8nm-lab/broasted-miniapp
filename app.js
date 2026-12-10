@@ -457,9 +457,20 @@ async function compressMenuImageData(data){
   if(typeof data!=="string"||!data.startsWith("data:image/"))return fail("исходник не является data:image");
   const comma=data.indexOf(",");
   if(comma<0)return fail("повреждённая ссылка на изображение");
-  const response=await fetch(data);
-  if(!response.ok)return fail("не удалось прочитать исходное изображение");
-  const sourceBlob=await response.blob();
+  // Не используем fetch(data:...) — Telegram WebView на некоторых устройствах
+  // отвечает TypeError: Load failed даже для корректного локального data URI.
+  const header=data.slice(0,comma),payload=data.slice(comma+1);
+  let sourceBlob;
+  try{
+   if(/;base64/i.test(header)){
+    const binary=atob(payload.replace(/\\s/g,"")),bytes=new Uint8Array(binary.length);
+    for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+    sourceBlob=new Blob([bytes],{type:(header.match(/^data:([^;]+)/i)||[])[1]||"application/octet-stream"});
+   }else{
+    const decoded=decodeURIComponent(payload);
+    sourceBlob=new Blob([decoded],{type:(header.match(/^data:([^;]+)/i)||[])[1]||"application/octet-stream"});
+   }
+  }catch(error){return fail("не удалось декодировать исходный файл: "+String(error?.message||error).slice(0,80));}
   if(!sourceBlob.size)return fail("исходный файл пустой");
   let bitmap=null;
   try{if("createImageBitmap" in window)bitmap=await createImageBitmap(sourceBlob);}catch(error){console.warn("createImageBitmap:",error);}
