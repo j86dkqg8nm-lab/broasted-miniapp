@@ -136,7 +136,7 @@ async function adminApi(path,payload={}){
  throw lastError||new Error("Не удалось связаться с сервером.");
 }
 async function loadAdminContacts(){
- if(!currentAdminAccess?.owner)return;
+ if(!currentAdminAccess?.allowed)return;
  const list=document.getElementById("adminContactsList");
  try{
   const result=await adminApi("/api/admin/contacts");
@@ -151,8 +151,8 @@ async function initAdminAccess(){
   currentAdminAccess=result;
   toggle.classList.remove("hidden");
   toggle.textContent=result.owner?"Панель владельца":"Панель администратора";
-  manager.classList.toggle("hidden",!result.owner);
-  document.getElementById("adminStaffTab").classList.toggle("hidden",!result.owner);
+  manager.classList.toggle("hidden",!result.allowed);
+  document.getElementById("adminStaffTab").classList.toggle("hidden",!result.allowed);
   document.getElementById("staffNoOwnerNote").classList.add("hidden");
  }catch(error){currentAdminAccess=null;}
 }
@@ -203,8 +203,8 @@ async function openLinkedServerOrder(){
    const toggle=document.getElementById("toggleAdmin");
    const manager=document.getElementById("adminAccessManager");
    if(toggle){toggle.classList.remove("hidden");toggle.textContent=access.owner?"Панель владельца":"Панель администратора";}
-   if(manager)manager.classList.toggle("hidden",!access.owner);
-   document.getElementById("adminStaffTab")?.classList.toggle("hidden",!access.owner);
+   if(manager)manager.classList.toggle("hidden",!access.allowed);
+   document.getElementById("adminStaffTab")?.classList.toggle("hidden",!access.allowed);
    document.getElementById("staffNoOwnerNote")?.classList.add("hidden");
   }
   if(!currentAdminAccess?.allowed)throw new Error("У этого аккаунта нет доступа к административной панели.");
@@ -863,7 +863,7 @@ function renderAdmin(){
 }
 document.querySelectorAll("[data-work-mode]").forEach(button=>button.onclick=async()=>{const previous=workMode,next=button.dataset.workMode;workMode=next;updateWorkStatus();renderMenu();button.disabled=true;try{const result=await adminApi("/api/admin/work-mode",{mode:next});try{localStorage.setItem(WORK_MODE_KEY,next);}catch{}showToast("Режим работы изменён",next==="auto"?"Работаем по расписанию 11:30–22:30":next==="open"?"Приём заказов открыт вручную":"Приём заказов закрыт вручную");}catch(error){workMode=previous;updateWorkStatus();renderMenu();alert("Не удалось изменить режим для всех посетителей. "+(error.message||"Проверь подключение."));}finally{button.disabled=false;}});
 function openAdminTab(name){const valid=["orders","products","create","categories","stock","stop","hours","staff"];const selected=valid.includes(name)?name:"orders";document.querySelectorAll("[data-admin-screen]").forEach(screen=>screen.classList.toggle("hidden",screen.dataset.adminScreen!==selected));document.querySelectorAll("[data-admin-tab]").forEach(tab=>tab.classList.toggle("active",tab.dataset.adminTab===selected));const titles={orders:"Заказы",products:"Товары",create:"Создать товар",categories:"Категории",stock:"Остатки",stop:"Стоп-лист",hours:"Режим работы",staff:"Администраторы"};document.getElementById("adminScreenTitle").textContent=titles[selected];}
-document.querySelectorAll("[data-admin-tab]").forEach(tab=>tab.onclick=()=>{openAdminTab(tab.dataset.adminTab);if(tab.dataset.adminTab==="staff"&&currentAdminAccess?.owner)loadAdminContacts();});
+document.querySelectorAll("[data-admin-tab]").forEach(tab=>tab.onclick=()=>{openAdminTab(tab.dataset.adminTab);if(tab.dataset.adminTab==="staff"&&currentAdminAccess?.allowed)loadAdminContacts();});
 document.getElementById("closeAdmin").onclick=()=>document.getElementById("adminPanel").classList.add("hidden");
 document.getElementById("toggleAdmin").onclick=()=>{const panel=document.getElementById("adminPanel");panel.classList.toggle("hidden");if(!panel.classList.contains("hidden")){openAdminTab("orders");renderAdmin();renderStopManager();renderStockManager();renderProductManager();renderCategoryManager();}};
 document.getElementById("addCategory").onclick=()=>{const field=document.getElementById("newCategoryName"),name=field.value.trim();if(!name){alert("Введи название категории.");return;}if(productCategories.some(x=>x.toLocaleLowerCase()===name.toLocaleLowerCase())){alert("Такая категория уже существует.");return;}productCategories.push(name);saveCategories();field.value="";renderCats();renderCategoryManager();showToast("Категория создана",name+" доступна для добавления блюд.");};
