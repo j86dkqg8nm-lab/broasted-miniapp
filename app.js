@@ -154,8 +154,8 @@ async function initAdminAccess(){
   toggle.textContent=result.owner?"Панель владельца":result.role==="seller"?"Панель продавца":"Панель администратора";
   const seller=result.role==="seller";
   document.querySelectorAll("[data-admin-tab]").forEach(tab=>tab.classList.toggle("hidden",seller&&!["orders","stock","stop"].includes(tab.dataset.adminTab)));
-  manager.classList.toggle("hidden",!result.owner);
-  document.getElementById("adminStaffTab").classList.toggle("hidden",!result.owner);
+  manager.classList.toggle("hidden",seller);
+  document.getElementById("adminStaffTab").classList.toggle("hidden",seller);
   document.getElementById("staffNoOwnerNote").classList.add("hidden");
  }catch(error){currentAdminAccess=null;}
 }
