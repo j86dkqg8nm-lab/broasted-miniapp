@@ -246,7 +246,105 @@ header .work-status{margin-top:8px}
 .notification-reminder-copy strong{font-size:13px;font-weight:900;letter-spacing:.25px}
 .notification-reminder-copy span{font-size:12px;line-height:1.35;color:#fff1f2}
 #closeNotificationReminder{margin:-5px -5px 0 auto;border:0;background:transparent;color:#fff;font-size:26px;line-height:1;padding:2px 5px;flex:0 0 auto}
-.cartbar button.order-tracking-trigger{background:linear-gradient(135deg,#25201b,#171513);color:#fff;border:1px solid #d99a36;align-items:center;min-height:66px;text-align:left}.order-trigger-main{display:flex;flex-direction:column;gap:5px;min-width:0}.order-trigger-main small{font-size:11px;letter-spacing:.06em;color:#e8bd78;overflow:hidden;text-overflow:ellipsis}.order-trigger-main b{font-size:16px;color:#fff}.order-trigger-action{font-size:12px;color:#f2bd66;white-space:nowrap}.order-tracking-head{display:flex;align-items:center;justify-content:space-between}.order-tracking-status{margin:12px 0;padding:15px;border:1px solid #b77c2c;border-radius:12px;background:#241d14;color:#ffd18a;font-size:19px;font-weight:850;text-align:center}.order-tracking-timeline{display:grid;gap:9px;margin:14px 0}.order-tracking-timeline>div{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}.order-tracking-timeline small{color:var(--muted);text-align:right}</style><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous" defer></script><script src="https://telegram.org/js/telegram-web-app.js" defer></script><script src="./app.js?v=20261210-notifications3" defer></script>
+.cartbar button.order-tracking-trigger{background:linear-gradient(135deg,#25201b,#171513);color:#fff;border:1px solid #d99a36;align-items:center;min-height:66px;text-align:left}.order-trigger-main{display:flex;flex-direction:column;gap:5px;min-width:0}.order-trigger-main small{font-size:11px;letter-spacing:.06em;color:#e8bd78;overflow:hidden;text-overflow:ellipsis}.order-trigger-main b{font-size:16px;color:#fff}.order-trigger-action{font-size:12px;color:#f2bd66;white-space:nowrap}.order-tracking-head{display:flex;align-items:center;justify-content:space-between}.order-tracking-status{margin:12px 0;padding:15px;border:1px solid #b77c2c;border-radius:12px;background:#241d14;color:#ffd18a;font-size:19px;font-weight:850;text-align:center}.order-tracking-timeline{display:grid;gap:9px;margin:14px 0}.order-tracking-timeline>div{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}.order-tracking-timeline small{color:var(--muted);text-align:right}
+/* BROASTED visual polish v2 — isolated overrides, safe to revert as one commit. */
+.home-hero{
+ min-height:264px;
+ padding:23px 18px 20px;
+ border-color:#54232d;
+ background:linear-gradient(135deg,#21191b 0%,#151313 58%,#0d0c0c 100%);
+ box-shadow:0 14px 34px #0008, inset 0 1px 0 #ffffff0a;
+}
+.hero-visual{
+ position:absolute;inset:0 0 0 auto;width:61%;height:100%;
+ z-index:0;overflow:hidden;opacity:0;pointer-events:none;
+ transition:opacity .35s ease;
+}
+.hero-visual.has-image{opacity:1}
+.hero-visual img{
+ display:block;width:100%;height:100%;object-fit:cover;object-position:center 45%;
+ filter:saturate(1.08) contrast(1.05);
+}
+.hero-visual:after{
+ content:"";position:absolute;inset:0;
+ background:linear-gradient(90deg,#191416 0%,rgba(25,20,22,.92) 12%,rgba(25,20,22,.58) 43%,rgba(15,12,13,.08) 100%),
+ linear-gradient(0deg,rgba(8,7,7,.38),transparent 52%);
+}
+.home-hero:before{
+ z-index:1;inset:0;width:auto;height:auto;right:auto;top:auto;
+ border:0;border-radius:inherit;box-shadow:none;
+ background:linear-gradient(90deg,rgba(20,16,17,.20),transparent 78%);
+ pointer-events:none;
+}
+.home-hero:after{display:none}
+.home-hero>.ny-cap{z-index:3}
+.home-hero>.hero-kicker,.home-hero>h1,.home-hero>p,.home-hero>.hero-actions{
+ position:relative;z-index:2;
+}
+.home-hero h1{max-width:225px;font-size:clamp(27px,7.2vw,35px);line-height:1.03;letter-spacing:-.9px;text-wrap:balance}
+.home-hero p{max-width:220px;font-size:13px;line-height:1.48;color:#d0c7c8}
+.hero-kicker{font-size:10px;letter-spacing:1.7px}
+.hero-actions{gap:8px;margin-top:16px}
+.hero-actions .hero-cta,.hero-location{min-height:42px;padding:10px 12px;font-size:12px}
+.hero-cta{gap:12px;box-shadow:0 5px 16px #e21b3533}
+.hero-location{background:#171313d9;border-color:#80505a;backdrop-filter:blur(8px)}
+#heading{font-size:21px;letter-spacing:-.25px;margin:12px 0 14px}
+.menu-category-title{font-size:19px;letter-spacing:-.2px;margin:12px 0}
+.grid,.menu-category-grid{gap:13px}
+.item{
+ min-width:0;border-radius:17px;
+ border-color:#383234;
+ background:linear-gradient(180deg,#222020 0%,#181717 100%);
+ box-shadow:0 5px 16px #0005, inset 0 1px 0 #ffffff08;
+}
+.food{height:184px;border-bottom-color:#393234}
+.food img{object-position:center}
+.info{padding:13px 12px 12px}
+.name{font-size:15px;line-height:1.28;letter-spacing:0;min-height:2.56em}
+.desc{font-size:12px;line-height:1.42;color:#c0b9ba;min-height:34px;margin:7px 0 10px}
+.card-meta{font-size:11px;line-height:1.35;color:#a49c9d;min-height:2.5em}
+.buy{padding-top:10px;border-top-color:#383234;row-gap:9px}
+.buy .price{font-size:17px;font-weight:850;font-variant-numeric:tabular-nums}
+.buy .favorite-btn{width:40px;height:42px;min-width:40px;border-radius:12px}
+.buy .add,.qty-stepper{height:42px;border-radius:12px}
+.buy .add{font-size:12px;font-weight:850;letter-spacing:0}
+.chips{padding-top:11px;padding-bottom:15px;gap:8px}
+.chip{min-height:39px;padding:9px 14px}
+.chip.active{box-shadow:0 3px 10px #e21b352c}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{
+ outline:2px solid #ff7b89;outline-offset:3px;
+}
+@media(hover:hover){
+ .item:hover{transform:translateY(-2px);border-color:#65404a;box-shadow:0 9px 22px #0007,0 0 0 1px #e21b3512}
+ .hero-cta:hover{filter:brightness(1.08)}
+ .hero-location:hover{border-color:#c46b78;background:#24191c}
+}
+@media(min-width:600px){
+ .home-hero{min-height:294px;padding:30px 30px}
+ .hero-visual{width:58%}
+ .home-hero h1{max-width:330px;font-size:42px}
+ .home-hero p{max-width:310px;font-size:14px}
+ .hero-actions .hero-cta,.hero-location{font-size:13px;padding:12px 15px}
+ .food{height:210px}
+ .info{padding:14px}
+}
+@media(max-width:380px){
+ .home-hero{min-height:252px;padding:20px 15px 18px}
+ .hero-visual{width:64%}
+ .home-hero h1{max-width:205px;font-size:27px}
+ .home-hero p{max-width:200px;font-size:12px}
+ .hero-actions{gap:7px}
+ .hero-actions .hero-cta,.hero-location{padding:9px 10px;font-size:11px}
+ .food{height:162px}
+ .info{padding:10px}
+ .buy .add{font-size:11px}
+}
+@media(prefers-reduced-motion:reduce){
+ .hero-visual{transition:none}
+ .item{transition:none}
+}
+
+</style><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous" defer></script><script src="https://telegram.org/js/telegram-web-app.js" defer></script><script src="./app.js?v=20261210-notifications3" defer></script>
 </head>
 <body>
 
@@ -256,7 +354,7 @@ header .work-status{margin-top:8px}
 <section class="registration-gate" id="registrationGate"><div class="ny-snow ny-snow--local" aria-hidden="true"><i style="--x:4%;--s:3px;--d:16s;--delay:-1s;--o:0.72;--drift:12px;--blur:0px"></i><i style="--x:11%;--s:5px;--d:19s;--delay:-6s;--o:0.5;--drift:18px;--blur:0.4px"></i><i style="--x:18%;--s:2px;--d:13s;--delay:-3s;--o:0.85;--drift:-8px;--blur:0px"></i><i style="--x:27%;--s:4px;--d:22s;--delay:-11s;--o:0.4;--drift:14px;--blur:0px"></i><i style="--x:36%;--s:6px;--d:18s;--delay:-8s;--o:0.35;--drift:22px;--blur:0.5px"></i><i style="--x:44%;--s:3px;--d:15s;--delay:-2s;--o:0.65;--drift:-12px;--blur:0px"></i><i style="--x:53%;--s:2px;--d:21s;--delay:-14s;--o:0.8;--drift:9px;--blur:0px"></i><i style="--x:61%;--s:5px;--d:17s;--delay:-5s;--o:0.45;--drift:16px;--blur:0.3px"></i><i style="--x:69%;--s:3px;--d:24s;--delay:-9s;--o:0.6;--drift:-14px;--blur:0px"></i><i style="--x:76%;--s:7px;--d:20s;--delay:-4s;--o:0.28;--drift:20px;--blur:0.6px"></i><i style="--x:83%;--s:3px;--d:14s;--delay:-7s;--o:0.75;--drift:8px;--blur:0px"></i><i style="--x:91%;--s:4px;--d:23s;--delay:-12s;--o:0.5;--drift:-10px;--blur:0px"></i><i style="--x:15%;--s:3px;--d:26s;--delay:-16s;--o:0.4;--drift:11px;--blur:0px"></i><i style="--x:48%;--s:2px;--d:12s;--delay:-10s;--o:0.9;--drift:6px;--blur:0px"></i><i style="--x:87%;--s:3px;--d:18s;--delay:-15s;--o:0.55;--drift:15px;--blur:0px"></i><i style="--x:33%;--s:2px;--d:28s;--delay:-13s;--o:0.7;--drift:-6px;--blur:0px"></i></div><div class="registration-card"><div class="ny-garland" aria-hidden="true"><i></i><i class="ivory"></i><i></i><i class="ivory"></i><i></i><i class="ivory"></i><i></i><i class="ivory"></i><i></i><i class="ivory"></i><i></i><i class="ivory"></i></div><img class="brand-logo" src="./assets/broasted-logo.svg" alt="BROASTED"><div class="section">Регистрация</div><p>Чтобы открыть меню и оформлять заказы, сначала зарегистрируйтесь.</p><form id="registrationForm"><label for="registrationName">Ваше имя</label><input id="registrationName" autocomplete="given-name" maxlength="60" placeholder="Как к вам обращаться" required><div id="registrationPhoneWrap"><label for="registrationPhone">Номер телефона</label><input id="registrationPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+7 999 123-45-67" required></div><button class="primary" id="registrationVerifyPhone" type="button" style="width:100%;margin:8px 0 12px">Подтвердить номер через Telegram</button><p id="phoneVerificationStatus" class="registration-note" aria-live="polite"></p><button class="primary" id="registrationSubmit" type="submit">Зарегистрироваться</button></form></div></section>
 <div class="wrap"><button class="admin-toggle hidden" id="toggleAdmin">Админ-панель <span class="admin-count" id="newOrderCount">0</span></button></div>
 <main class="wrap">
-<section class="home-hero" aria-label="BROASTED — главное предложение"><div class="ny-cap" aria-hidden="true"></div><div class="hero-kicker">Новый год · Санкт-Петербург</div><h1>Хрустящая курица. Яркий вкус.</h1><p>Выбирайте любимые блюда и оформляйте заказ на самовывоз прямо здесь.</p><div class="hero-actions"><a class="hero-cta" href="#categories">Открыть меню <span>→</span></a><a class="hero-location" href="https://yandex.ru/maps/org/broasted/42546334922?si=0qyn8n76gtndren1n8bzp2nh7m" target="_blank" rel="noopener noreferrer"><span class="location-pin">⌖</span> Где нас найти</a></div></section><aside class="notification-reminder hidden" id="notificationReminder" role="status" aria-live="polite"><div class="notification-reminder-icon">🔔</div><div class="notification-reminder-copy"><strong>ВАЖНО! Включите уведомления BROASTED</strong><span>Чтобы не пропустить принятие и готовность заказа, откройте чат с ботом → нажмите на название BROASTED → «Уведомления» → включите звук.</span></div><button type="button" id="closeNotificationReminder" aria-label="Закрыть напоминание">×</button></aside><div class="menu-quick-links" id="menuQuickLinks"></div><div class="chips" id="categories"></div><div class="section" id="heading">Меню</div><div class="grid" id="menu"></div>
+<section class="home-hero" aria-label="BROASTED — главное предложение"><div class="hero-visual" id="heroFoodVisual" aria-hidden="true"><img id="heroFoodImage" alt="" loading="eager" decoding="async"></div><div class="ny-cap" aria-hidden="true"></div><div class="hero-kicker">Новый год · Санкт-Петербург</div><h1>Хрустящая курица. Яркий вкус.</h1><p>Выбирайте любимые блюда и оформляйте заказ на самовывоз прямо здесь.</p><div class="hero-actions"><a class="hero-cta" href="#categories">Открыть меню <span>→</span></a><a class="hero-location" href="https://yandex.ru/maps/org/broasted/42546334922?si=0qyn8n76gtndren1n8bzp2nh7m" target="_blank" rel="noopener noreferrer"><span class="location-pin">⌖</span> Где нас найти</a></div></section><aside class="notification-reminder hidden" id="notificationReminder" role="status" aria-live="polite"><div class="notification-reminder-icon">🔔</div><div class="notification-reminder-copy"><strong>ВАЖНО! Включите уведомления BROASTED</strong><span>Чтобы не пропустить принятие и готовность заказа, откройте чат с ботом → нажмите на название BROASTED → «Уведомления» → включите звук.</span></div><button type="button" id="closeNotificationReminder" aria-label="Закрыть напоминание">×</button></aside><div class="menu-quick-links" id="menuQuickLinks"></div><div class="chips" id="categories"></div><div class="section" id="heading">Меню</div><div class="grid" id="menu"></div>
 <div class="cartbar"><button id="openCart"><div class="cart-snowdrift" aria-hidden="true"></div><div class="cart-tracks" aria-hidden="true"></div><span class="cart-chicken" aria-hidden="true"><svg viewBox="0 0 52 42" xmlns="http://www.w3.org/2000/svg"><g class="bird-body"><path d="M12 25c-3-7 1-15 10-17 8-2 17 2 19 10 2 8-4 14-13 15H20c-4 0-7-3-8-8Z" fill="#fffdf5" stroke="#d7dce0" stroke-width="1.2"/><path d="M15 24c-4-1-7-5-7-9 5 1 9 4 11 8" fill="#f1f3f5" stroke="#d7dce0" stroke-width="1"/><path d="M20 8c-1-5 2-7 4-4 2-5 6-3 5 1 4-2 6 1 3 5" fill="#e84b50" stroke="#b92d39" stroke-width="1"/><path d="M38 14c5-2 9 0 10 3-3 3-7 3-11 1" fill="#f3a623" stroke="#d88916" stroke-width="1"/><circle cx="37" cy="12" r="1.5" fill="#242424"/><path d="M23 31c-2 3-2 5-1 7m9-7c1 3 1 5 0 7" fill="none" stroke="#e5a02a" stroke-width="2" stroke-linecap="round"/></g><g fill="none" stroke="#e5a02a" stroke-width="2" stroke-linecap="round"><path class="bird-leg back" d="M22 33v5l-3 2m3-2 3 2"/><path class="bird-leg" d="M31 33v5l-3 2m3-2 3 2"/></g></svg></span><span>Корзина · <b id="count">0</b></span><span id="sum">0 ₽ →</span><span id="orderTrackingLabel" class="order-trigger-main hidden"><small></small><b></b></span><span id="orderTrackingAction" class="order-trigger-action hidden">Подробнее →</span></button></div>
 <section class="panel hidden" id="checkout"><div class="section">Ваш заказ</div><div id="cartLines"></div><button id="clearCart" class="chip" style="margin:10px 0;border-color:#a83242;color:#ff6675;display:none">Очистить корзину</button><div class="row"><b>Итого</b><b id="total">0 ₽</b></div>
 <div class="section" style="margin-top:20px">Способ получения</div><div class="choice"><button class="selected" data-mode="pickup" type="button" disabled>Самовывоз</button></div><div class="section" style="margin-top:18px">Время приготовления</div><div class="choice"><button class="selected" type="button" data-pickup-mode="ASAP">Как можно скорее</button><button type="button" data-pickup-mode="scheduled">К определённому времени</button></div><div id="pickupTimeWrap" class="hidden"><label class="muted" for="pickupTime">Укажите, к которому времени вы придёте</label><input class="field" id="pickupTime" type="time" step="60" max="22:30"><p class="muted" style="margin-top:-6px">Укажите время минимум через 10 минут. До 22:30.</p></div>
