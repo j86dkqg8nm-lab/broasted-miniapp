@@ -8,9 +8,8 @@ const PROFILE_KEY="broasted_customer_profile_v1"+identitySuffix();
 function loadCustomerProfile(){try{const p=JSON.parse(localStorage.getItem(PROFILE_KEY)||"null");return p&&typeof p.name==="string"&&typeof p.phone==="string"&&p.phoneVerified===true?p:null;}catch{return null;}}
 function applyCustomerProfile(profile){document.getElementById("customer").value=profile.name;const phoneInput=document.getElementById("phone");phoneInput.value=profile.phone;phoneInput.readOnly=true;}
 function showRegistrationIfNeeded(){const profile=loadCustomerProfile();const gate=document.getElementById("registrationGate");if(profile){gate.classList.add("hidden");applyCustomerProfile(profile);showNotificationReminder();}else{gate.classList.remove("hidden");}}
-let notificationReminderTimer=null;
-function showNotificationReminder(){const banner=document.getElementById("notificationReminder");if(!banner)return;banner.classList.remove("hidden");if(notificationReminderTimer)clearTimeout(notificationReminderTimer);notificationReminderTimer=setTimeout(()=>{banner.classList.add("hidden");notificationReminderTimer=null;},40000);}
-function hideNotificationReminder(){const banner=document.getElementById("notificationReminder");banner?.classList.add("hidden");if(notificationReminderTimer){clearTimeout(notificationReminderTimer);notificationReminderTimer=null;}}
+function showNotificationReminder(){const banner=document.getElementById("notificationReminder");if(banner)banner.classList.remove("hidden");}
+function hideNotificationReminder(){document.getElementById("notificationReminder")?.classList.add("hidden");}
 document.getElementById("closeNotificationReminder")?.addEventListener("click",hideNotificationReminder);
 
 async function restoreCustomerProfileFromServer(){
