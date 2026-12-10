@@ -1187,7 +1187,16 @@ async function getSharedMenu(env) {
     env.HISTORY_DB.prepare("SELECT categories_json, product_stocks_json, updated_at FROM menu_metadata WHERE menu_id = 'shared'").first(),
     env.HISTORY_DB.prepare("SELECT product_json FROM menu_products ORDER BY sort_order ASC").all(),
     env.HISTORY_DB.prepare("SELECT product_id, updated_at FROM menu_product_images").all(),
-    env.PHONE_BOOK.list({ prefix: "menu-image:", limit: 1000 }),
+    (async () => {
+      try {
+        return await env.PHONE_BOOK.list({ prefix: "menu-image:", limit: 1000 });
+      } catch (error) {
+        // KV.list has a daily free-tier quota. Product photos are indexed in D1,
+        // so an unavailable KV listing must never block menu reads or checkout.
+        console.warn("BROASTED KV menu-image listing unavailable; using D1 image index:", String(error?.message || error).slice(0, 180));
+        return { keys: [] };
+      }
+    })(),
     env.PHONE_BOOK.get("shared:images-updated-at")
   ]);
   if (meta) {
