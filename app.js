@@ -406,7 +406,7 @@ async function persistSharedMenu(){
   const id=String(product.id);
   if(typeof product.image==="string"&&product.image.startsWith("data:image/")){
    const data=product.image;
-   if(!data.startsWith("data:image/webp;base64,")){
+   if(!/^data:image\\/(webp|jpeg);base64,/.test(data)){
     if(!await saveLocalMenuImage(id,data))imageBackupFailures.push(product.n||("Товар №"+id));
     menuImageData[id]=data;
     product.image="";
@@ -422,14 +422,14 @@ async function persistSharedMenu(){
      menuImageData[id]=data;
      menuImageVersion=String(uploaded.updatedAt||menuImageVersion);
      await removeLocalMenuImage(id);
-    }else throw new Error("Сервер не подтвердил сохранение WebP");
+    }else throw new Error("Сервер не подтвердил сохранение фотографии");
    }catch(error){
     if(!await saveLocalMenuImage(id,data))imageBackupFailures.push(products.find(item=>String(item.id)===id)?.n||("Товар №"+id));
     menuImageData[id]=data;
     product.image="";
     const live=products.find(item=>String(item.id)===id);if(live)live.image="";
     imageFailures.push(products.find(item=>String(item.id)===id)?.n||("Товар №"+id));
-    console.warn("BROASTED WebP upload failed:",id,String(error?.message||error));
+    console.warn("BROASTED image upload failed:",id,String(error?.message||error));
    }
   }else if(typeof product.image==="string"&&product.image.includes("/api/menu-image/")){
    product.image="/api/menu-image/"+id;
@@ -452,64 +452,27 @@ async function refreshSharedMenuFromServer(){if(menuRefreshPromise)return menuRe
 async function loadSharedMenu(force=false){try{if(sharedMenuExists){menuImageData=await loadMenuImageBundle(menuImageVersion);await restoreLocalMenuImages();menuImageBundleLoaded=true;renderMenu();}if(force||!menuFetchedAt||Date.now()-menuFetchedAt>=MENU_REFRESH_INTERVAL||!sharedMenuExists)await refreshSharedMenuFromServer();}catch(error){console.warn("BROASTED menu load failed:",String(error?.message||error));}sharedMenuLoaded=true;}
 let lastMenuImageCompressionError="";
 async function compressMenuImageData(data){
- const fail=reason=>{lastMenuImageCompressionError=reason;return "";};
  try{
-  if(typeof data!=="string"||!data.startsWith("data:image/"))return fail("исходник не является data:image");
-  const comma=data.indexOf(",");
-  if(comma<0)return fail("повреждённая ссылка на изображение");
-  // Не используем fetch(data:...) — Telegram WebView на некоторых устройствах
-  // отвечает TypeError: Load failed даже для корректного локального data URI.
-  const header=data.slice(0,comma),payload=data.slice(comma+1);
-  let sourceBlob;
-  try{
-   if(/;base64/i.test(header)){
-    const binary=atob(payload.replace(/\\s/g,"")),bytes=new Uint8Array(binary.length);
-    for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
-    sourceBlob=new Blob([bytes],{type:(header.match(/^data:([^;]+)/i)||[])[1]||"application/octet-stream"});
-   }else{
-    const decoded=decodeURIComponent(payload);
-    sourceBlob=new Blob([decoded],{type:(header.match(/^data:([^;]+)/i)||[])[1]||"application/octet-stream"});
-   }
-  }catch(error){return fail("не удалось декодировать исходный файл: "+String(error?.message||error).slice(0,80));}
-  if(!sourceBlob.size)return fail("исходный файл пустой");
-  let bitmap=null;
-  try{if("createImageBitmap" in window)bitmap=await createImageBitmap(sourceBlob);}catch(error){console.warn("createImageBitmap:",error);}
-  let img=null,width=0,height=0,drawSource=null,objectUrl="";
-  if(bitmap){width=bitmap.width;height=bitmap.height;drawSource=bitmap;}
-  else{
-   img=new Image();
-   objectUrl=URL.createObjectURL(sourceBlob);
-   const loaded=await new Promise(resolve=>{let done=false;const finish=value=>{if(done)return;done=true;resolve(value);};img.onload=()=>finish(true);img.onerror=()=>finish(false);img.src=objectUrl;setTimeout(()=>finish(false),20000);});
-   if(!loaded){URL.revokeObjectURL(objectUrl);return fail("браузер не смог декодировать исходное фото");}
-   width=img.naturalWidth||img.width;height=img.naturalHeight||img.height;drawSource=img;
-  }
-  if(!width||!height){if(bitmap)bitmap.close();if(objectUrl)URL.revokeObjectURL(objectUrl);return fail("не удалось определить размеры фото");}
-  const scale=Math.min(1,720/Math.max(width,height));
+  if(typeof data!=="string"||!data.startsWith("data:image/")){lastMenuImageCompressionError="неверный формат исходника";return "";}
+  const img=new Image();
+  await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=()=>reject(new Error("браузер не открыл исходное фото"));img.src=data;});
+  const scale=Math.min(1,720/Math.max(img.naturalWidth||img.width,img.naturalHeight||img.height));
   const canvas=document.createElement("canvas");
-  canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
+  canvas.width=Math.max(1,Math.round((img.naturalWidth||img.width)*scale));
+  canvas.height=Math.max(1,Math.round((img.naturalHeight||img.height)*scale));
   const ctx=canvas.getContext("2d");
-  if(!ctx){if(bitmap)bitmap.close();if(objectUrl)URL.revokeObjectURL(objectUrl);return fail("браузер не выделил canvas");}
-  // @jsquash/webp: Emscripten-сборка без eval, совместимая с CSP Telegram WebView.
-  ctx.drawImage(drawSource,0,0,canvas.width,canvas.height);
-  if(bitmap)bitmap.close();if(objectUrl)URL.revokeObjectURL(objectUrl);
-  const pixels=ctx.getImageData(0,0,canvas.width,canvas.height);
-  if(!window.__broastedWebpEncodePromise){
-   window.__broastedWebpEncodePromise=import("https://cdn.jsdelivr.net/npm/@jsquash/webp@1.5.0/encode.js")
-    .then(mod=>mod.default)
-    .catch(error=>{window.__broastedWebpEncodePromise=null;throw error;});
+  if(!ctx)throw new Error("браузер не выделил canvas");
+  ctx.drawImage(img,0,0,canvas.width,canvas.height);
+  let result=canvas.toDataURL("image/webp",.80);
+  if(!result.startsWith("data:image/webp;"))result=canvas.toDataURL("image/jpeg",.78);
+  if(!/^data:image\\/(webp|jpeg);base64,/.test(result))throw new Error("браузер не смог подготовить JPEG/WebP");
+  if(result.length>700000){
+   result=canvas.toDataURL(result.startsWith("data:image/webp;")?"image/webp":"image/jpeg",.62);
   }
-  const encodeWebp=await window.__broastedWebpEncodePromise;
-  let encoded=await encodeWebp(pixels,{quality:78,method:4});
-  if(!encoded||!encoded.byteLength)return fail("WebP-кодировщик не вернул изображение");
-  let blob=new Blob([encoded],{type:"image/webp"});
-  if(blob.size>520000){
-   encoded=await encodeWebp(pixels,{quality:62,method:4});
-   if(!encoded||!encoded.byteLength)return fail("не удалось повторно сжать WebP");
-   blob=new Blob([encoded],{type:"image/webp"});
-  }
-  if(blob.size>520000)return fail("WebP после сжатия больше 520 КБ");
-  return await new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>{const value=typeof reader.result==="string"&&/^data:image\/webp;base64,/.test(reader.result)?reader.result:"";if(!value)lastMenuImageCompressionError="не удалось прочитать готовый WebP";resolve(value);};reader.onerror=()=>{lastMenuImageCompressionError="ошибка чтения готового WebP";resolve("");};reader.readAsDataURL(blob);});
- }catch(error){console.warn("BROASTED WebP conversion failed:",error);return fail("ошибка "+String(error?.name||"браузера")+": "+String(error?.message||"без подробностей").slice(0,100));}
+  if(result.length>950000)throw new Error("фото слишком большое после сжатия");
+  lastMenuImageCompressionError="";
+  return result;
+ }catch(error){lastMenuImageCompressionError=String(error?.message||error);console.warn("BROASTED image compression failed:",error);return "";}
 }
 let menuImageOptimizationPromise=null;
 async function optimizeExistingMenuImages(){
@@ -616,6 +579,30 @@ async function saveLocalMenuImage(id,data){try{const db=await openLocalMenuImage
 async function loadLocalMenuImage(id){try{const db=await openLocalMenuImageDb();const value=await new Promise((resolve,reject)=>{const tx=db.transaction("images","readonly");const req=tx.objectStore("images").get(String(id));req.onsuccess=()=>resolve(req.result?.data||"");req.onerror=()=>reject(req.error);});db.close();return value;}catch{return "";}}
 async function removeLocalMenuImage(id){try{const db=await openLocalMenuImageDb();await new Promise((resolve,reject)=>{const tx=db.transaction("images","readwrite");tx.objectStore("images").delete(String(id));tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});db.close();}catch{}}
 async function restoreLocalMenuImages(){for(const product of products){const id=String(product.id);if(!menuImageData[id]){const local=await loadLocalMenuImage(id);if(local)menuImageData[id]=local;}}}
+async function uploadLocalMenuImages(){
+ if(!currentAdminAccess?.allowed)return;
+ let uploadedCount=0,failed=[];
+ for(const product of products){
+  const id=String(product.id),original=await loadLocalMenuImage(id);
+  if(!original||!original.startsWith("data:image/"))continue;
+  menuImageData[id]=original;
+  const compressed=await compressMenuImageData(original);
+  if(!compressed){failed.push(product.n||("Товар №"+id));continue;}
+  try{
+   const result=await adminApi("/api/admin/optimize-menu-images",{images:{[id]:compressed}});
+   if(Number(result.optimized)>0){
+    product.image="/api/menu-image/"+id;
+    menuImageData[id]=compressed;
+    if(result.updatedAt)menuImageVersion=String(result.updatedAt);
+    await removeLocalMenuImage(id);
+    uploadedCount++;
+   }else failed.push(product.n||("Товар №"+id));
+  }catch(error){failed.push(product.n||("Товар №"+id));console.warn("BROASTED local image upload failed:",id,String(error?.message||error));}
+ }
+ if(uploadedCount){saveProducts();renderMenu();renderProductManager();}
+ if(failed.length)showToast("Не все фотографии загружены","Не удалось загрузить: "+failed.join(", ")+". Исходники оставлены на устройстве.");
+ else if(uploadedCount)showToast("Фотографии восстановлены",uploadedCount+" фото загружено в общее хранилище.");
+}
 function productImageSource(x){const bundled=menuImageData[String(x.id)];if(bundled)return bundled;const source=x.image||"";if(!menuImageBundleLoaded&&source.includes("/api/menu-image/"))return "";return source;}
 function productDetails(x){return {composition:x.composition||"Состав не указан.",kbju:formatKbju(x.kbju)};}
 function renderProductCard(x){const stock=getStock(x.id),stopped=isProductStopped(x.id),out=stock!==null&&stock===0,history=orderHistory.find(h=>h.id===String(x.id)),qty=Number(cart[String(x.id)]||0),addLocked=stopped||out||!canAddProduct(x.id)||!isRestaurantOpen();return '<article class="item '+(stopped||out?"stopped":"")+'" data-product="'+x.id+'"><div class="food">'+(productImageSource(x)?'<img src="'+productImageSource(x)+'" alt="'+safeText(x.n)+'" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover">':'<div class="image-placeholder" aria-label="Фото не загружено"></div>')+(qty?'<span class="in-cart-badge" aria-label="В корзине '+qty+'">'+qty+'</span>':'')+'</div><div class="info"><div class="name">'+safeText(x.n)+'</div><div class="desc">'+safeText(x.d)+'</div>'+(x.w?'<div class="muted">Количество: '+safeText(x.w)+' '+safeText(x.wu||"г")+'</div>':'')+(category==="Вы заказывали"&&history?'<div class="card-meta muted">Заказывали: '+history.orders+' '+(history.orders===1?"раз":history.orders<5?"раза":"раз")+' · '+history.units+' шт.</div>':'<div class="card-meta muted">Нажмите, чтобы посмотреть состав и КБЖУ</div>')+(stopped?'<div class="stock-label">Временно в стоп-листе</div>':(out?'<div class="stock-label">Нет в наличии</div>':(stock!==null?'<div class="stock-label">'+stockLabel(x.id)+'</div>':(!isRestaurantOpen()?'<div class="stock-label">Приём заказов с 11:30 до 22:30</div>':""))))+'<div class="buy"><span class="price">'+money(x.p)+'</span><button class="favorite-btn '+(favorites.includes(String(x.id))?"active":"")+'" data-fav-toggle="'+x.id+'" aria-label="Избранное">&#9734;</button>'+(qty?'<div class="qty-stepper"><button type="button" data-dec="'+x.id+'" aria-label="Уменьшить количество">−</button><span class="qty-count">'+qty+'</span><button type="button" data-add="'+x.id+'" aria-label="Увеличить количество" '+(addLocked?"disabled":"")+'>+</button></div>':'<button class="add" data-add="'+x.id+'" '+(addLocked?"disabled":"")+'>'+(stopped||out?"Нет в наличии":(!isRestaurantOpen()?"Закрыто":(!canAddProduct(x.id)?"Лимит в корзине":"＋")))+'</button>')+'</div></div></article>';}
@@ -857,7 +844,7 @@ document.getElementById("newProductCategory").onchange=()=>{const select=documen
 document.getElementById("addProduct").onclick=async()=>{const name=document.getElementById("newProductName").value.trim(),cat=document.getElementById("newProductCategory").value,price=Number(document.getElementById("newProductPrice").value),weight=document.getElementById("newProductWeight").value.trim(),weightUnit=document.getElementById("newProductWeightUnit").value,description=document.getElementById("newProductDescription").value.trim(),composition=document.getElementById("newProductComposition").value.trim(),protein=document.getElementById("newProductProtein").value.trim(),fat=document.getElementById("newProductFat").value.trim(),carbs=document.getElementById("newProductCarbs").value.trim(),calories=document.getElementById("newProductCalories").value.trim();if(!cat){alert("Сначала выбери категорию для нового блюда.");return;}if(!name||!Number.isFinite(price)||price<=0){alert("Укажи название и корректную цену.");return;}if(weight!==""&&(!Number.isFinite(Number(weight))||Number(weight)<=0)){alert("Укажи корректное количество товара.");return;}if([protein,fat,carbs,calories].some(v=>v!==""&&(!Number.isFinite(Number(v))||Number(v)<0))){alert("Показатели КБЖУ должны быть неотрицательными числами.");return;}const id=products.reduce((max,p)=>Math.max(max,Number(p.id)||0),0)+1;let image="";const file=document.getElementById("newProductImage").files[0];if(file){try{image=await compressProductImage(file,id);}catch(error){const original=await loadLocalMenuImage(id);if(original)menuImageData[String(id)]=original;alert(error.message+" Товар будет добавлен без серверной фотографии; оригинал сохранён на устройстве.");}}const hasKbju=[protein,fat,carbs,calories].some(v=>v!=="");const kbju=hasKbju?"К "+(calories||"—")+" ккал · Б "+(protein||"—")+" г · Ж "+(fat||"—")+" г · У "+(carbs||"—")+" г":"";products.push({id,c:cat,n:name,d:description,p:Math.round(price),w:weight,wu:weightUnit,e:"",composition,kbju,image});if(!productCategories.includes(cat)){productCategories.push(cat);saveCategories();}saveProducts();category="Все";renderMenu();renderProductManager();renderStopManager();renderStockManager();renderCategoryManager();["newProductName","newProductPrice","newProductWeight","newProductDescription","newProductComposition","newProductProtein","newProductFat","newProductCarbs","newProductCalories","newProductImage"].forEach(id=>document.getElementById(id).value="");document.getElementById("newProductWeightUnit").value="г";showToast("Блюдо добавлено",name+" появилось в меню.");};
 document.getElementById("productManager").addEventListener("change",event=>{const select=event.target.closest("[data-product-category]");if(!select)return;const product=products.find(p=>String(p.id)===select.dataset.productCategory);if(!product)return;product.c=select.value;saveProducts();renderMenu();renderCategoryManager();showToast("Категория изменена",product.n+" перемещено в «"+product.c+"».");});
 let editingProductId=null;
-function compressProductImage(file,productId){return new Promise((resolve,reject)=>{if(!file?.type?.startsWith("image/")||file.size>15*1024*1024){reject(new Error("Выбери изображение размером до 15 МБ."));return;}const reader=new FileReader();reader.onerror=()=>reject(new Error("Не удалось прочитать фото."));reader.onload=async()=>{try{const original=String(reader.result||"");const backedUp=await saveLocalMenuImage(productId,original);if(!backedUp)throw new Error("Не удалось сохранить исходное фото на устройстве. Серверу оно не отправлялось.");const webp=await compressMenuImageData(original);if(!webp)throw new Error("Не удалось преобразовать фотографию в WebP: "+(lastMenuImageCompressionError||"причина не определена")+". Исходник сохранён на устройстве; сервер не изменён.");resolve(webp);}catch(error){reject(error instanceof Error?error:new Error("Не удалось преобразовать фото в WebP."));}};reader.readAsDataURL(file);});}
+function compressProductImage(file,productId){return new Promise((resolve,reject)=>{if(!file?.type?.startsWith("image/")||file.size>15*1024*1024){reject(new Error("Выбери изображение размером до 15 МБ."));return;}const reader=new FileReader();reader.onerror=()=>reject(new Error("Не удалось прочитать фото."));reader.onload=async()=>{try{const original=String(reader.result||"");const backedUp=await saveLocalMenuImage(productId,original);if(!backedUp)throw new Error("Не удалось сохранить исходное фото на устройстве. Серверу оно не отправлялось.");const compressed=await compressMenuImageData(original);if(!compressed)throw new Error("Не удалось подготовить фотографию: "+(lastMenuImageCompressionError||"ошибка обработки")+". Исходник сохранён на устройстве.");resolve(compressed);}catch(error){reject(error instanceof Error?error:new Error("Не удалось обработать фото."));}};reader.readAsDataURL(file);});}
 function openProductEditor(id){const p=products.find(x=>String(x.id)===String(id));if(!p)return;editingProductId=String(id);let modal=document.getElementById("editProductModal");if(!modal){modal=document.createElement("div");modal.id="editProductModal";modal.className="product-modal";modal.innerHTML='<div class="product-modal-card"><div class="product-modal-head"><b>Редактирование товара</b><button class="product-modal-close" id="closeEditProduct">Закрыть </button></div><div class="admin-form-grid"><input class="field wide" id="editProductName" placeholder="Название"><select class="field" id="editProductCategory"></select><input class="field" id="editProductPrice" type="number" min="1" placeholder="Цена, ₽"><input class="field" id="editProductWeight" type="number" min="0.1" step="0.1" placeholder="Количество"><select class="field" id="editProductWeightUnit"><option value="г">Граммы (г)</option><option value="кг">Килограммы (кг)</option><option value="мл">Миллилитры (мл)</option><option value="л">Литры (л)</option><option value="шт.">Штуки (шт.)</option></select><input class="field wide" id="editProductDescription" placeholder="Описание"><textarea class="field wide" id="editProductComposition" rows="3" placeholder="Состав"></textarea><input class="field" id="editProductProtein" placeholder="Белки, г"><input class="field" id="editProductFat" placeholder="Жиры, г"><input class="field" id="editProductCarbs" placeholder="Углеводы, г"><input class="field" id="editProductCalories" placeholder="Ккал"><label class="muted wide">Фотография<input class="field" id="editProductImage" type="file" accept="image/*"></label></div><div id="editProductImagePreview" style="margin:10px 0"></div><label class="muted"><input type="checkbox" id="editProductRemoveImage">Удалить фотографию</label><button class="primary" id="saveEditedProduct" style="width:100%;margin-top:14px">Сохранить изменения</button></div>';document.body.appendChild(modal);document.getElementById("closeEditProduct").onclick=()=>modal.classList.add("hidden");document.getElementById("saveEditedProduct").onclick=saveEditedProduct;}const d=productDetails(p),nutrition=parseKbju(p.kbju||"");document.getElementById("editProductName").value=p.n||"";document.getElementById("editProductCategory").innerHTML=productCategories.map(c=>'<option value="'+safeText(c)+'">'+safeText(c)+'</option>').join("");document.getElementById("editProductCategory").value=p.c||"";document.getElementById("editProductPrice").value=p.p||"";document.getElementById("editProductWeight").value=p.w||"";document.getElementById("editProductWeightUnit").value=p.wu||"г";document.getElementById("editProductDescription").value=p.d||"";document.getElementById("editProductComposition").value=p.composition||d.composition||"";["editProductProtein","editProductFat","editProductCarbs","editProductCalories"].forEach((id,i)=>document.getElementById(id).value=[nutrition.protein,nutrition.fat,nutrition.carbs,nutrition.calories][i]||"");document.getElementById("editProductImage").value="";document.getElementById("editProductRemoveImage").checked=false;const previewImage=productImageSource(p);document.getElementById("editProductImagePreview").innerHTML=previewImage?'<img src="'+previewImage+'" style="max-width:100%;max-height:180px;border-radius:12px;object-fit:contain">':'<span class="muted">Фото не загружено</span>';modal.classList.remove("hidden");}
 function saveEditedProduct(){const p=products.find(x=>String(x.id)===editingProductId);if(!p)return;const name=document.getElementById("editProductName").value.trim(),cat=document.getElementById("editProductCategory").value,price=Number(document.getElementById("editProductPrice").value);if(!name||!cat||!Number.isFinite(price)||price<=0){alert("Проверь название, категорию и цену.");return;}const vals=["editProductProtein","editProductFat","editProductCarbs","editProductCalories"].map(id=>document.getElementById(id).value.trim());if(vals.some(v=>v!==""&&(!Number.isFinite(Number(v))||Number(v)<0))){alert("Показатели КБЖУ должны быть неотрицательными.");return;}const finish=image=>{p.n=name;p.c=cat;p.p=Math.round(price);p.w=document.getElementById("editProductWeight").value.trim();p.wu=document.getElementById("editProductWeightUnit").value;p.d=document.getElementById("editProductDescription").value.trim();p.composition=document.getElementById("editProductComposition").value.trim();p.kbju="К "+(vals[3]||"—")+" ккал · Б "+(vals[0]||"—")+" г · Ж "+(vals[1]||"—")+" г · У "+(vals[2]||"—")+" г";p.image=document.getElementById("editProductRemoveImage").checked?"":image;saveProducts();renderMenu();renderProductManager();renderStopManager();renderStockManager();renderCategoryManager();document.getElementById("editProductModal").classList.add("hidden");showToast("Товар обновлён",name+" сохранён в общем меню.");};const file=document.getElementById("editProductImage").files[0];if(file)compressProductImage(file,p.id).then(finish).catch(async e=>{const original=await loadLocalMenuImage(p.id);if(original)menuImageData[String(p.id)]=original;alert(e.message+" Исходник сохранён на устройстве; текущая фотография товара не изменена.");});else finish(p.image||"");}
 document.getElementById("productManager").addEventListener("click",event=>{const edit=event.target.closest("[data-edit-product]");if(edit){openProductEditor(edit.dataset.editProduct);return;}const btn=event.target.closest("[data-remove-product]");if(!btn)return;const id=String(btn.dataset.removeProduct),product=products.find(p=>String(p.id)===id);if(!product)return;if(!confirm("Удалить «"+product.n+"» из меню?"))return;const index=products.findIndex(p=>String(p.id)===id);if(index<0)return;products.splice(index,1);delete stoppedProducts[id];delete productStocks[id];delete cart[id];saveProducts();saveStopList();saveStocks();updateCart();renderMenu();renderProductManager();renderStopManager();renderStockManager();renderCategoryManager();showToast("Позиция удалена",product.n+" больше не отображается в меню.");});
@@ -881,7 +868,7 @@ document.getElementById("adminOrders").addEventListener("click",async event=>{
  }catch(error){button.disabled=false;button.textContent=originalText;alert(error.message||"Не удалось изменить статус заказа.");}
 });
 
-(()=>{restoreMenuSnapshot();renderMenu();renderProductManager();renderCategoryManager();updateCart();updateAdminBadge();updateWorkStatus();renderStockManager();openLinkedServerOrder();syncServerOrderStatuses();syncSharedStopList();const menuTask=loadSharedMenu().then(()=>{renderMenu();renderProductManager();renderCategoryManager();updateCart();updateWorkStatus();renderStockManager();});const adminTask=initAdminAccess();Promise.allSettled([menuTask,adminTask]).then(()=>{if(currentAdminAccess?.allowed){refreshSharedMenuFromServer().then(()=>{if(!sharedMenuExists)persistSharedMenu();});}});})();setInterval(()=>{refreshExpiredStops();syncServerOrderStatuses();},15000);setInterval(()=>{syncSharedStopList();updateWorkStatus();if(!document.hidden&&(!menuFetchedAt||Date.now()-menuFetchedAt>=MENU_REFRESH_INTERVAL))refreshSharedMenuFromServer();},60000);document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshExpiredStops();syncSharedStopList();updateWorkStatus();syncServerOrderStatuses();if(!menuFetchedAt||Date.now()-menuFetchedAt>=MENU_REFRESH_INTERVAL)refreshSharedMenuFromServer();}});
+(()=>{restoreMenuSnapshot();renderMenu();renderProductManager();renderCategoryManager();updateCart();updateAdminBadge();updateWorkStatus();renderStockManager();openLinkedServerOrder();syncServerOrderStatuses();syncSharedStopList();const menuTask=loadSharedMenu().then(()=>{renderMenu();renderProductManager();renderCategoryManager();updateCart();updateWorkStatus();renderStockManager();});const adminTask=initAdminAccess();Promise.allSettled([menuTask,adminTask]).then(()=>{if(currentAdminAccess?.allowed){refreshSharedMenuFromServer().then(async()=>{await restoreLocalMenuImages();await uploadLocalMenuImages();if(!sharedMenuExists)persistSharedMenu();});}});})();setInterval(()=>{refreshExpiredStops();syncServerOrderStatuses();},15000);setInterval(()=>{syncSharedStopList();updateWorkStatus();if(!document.hidden&&(!menuFetchedAt||Date.now()-menuFetchedAt>=MENU_REFRESH_INTERVAL))refreshSharedMenuFromServer();},60000);document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshExpiredStops();syncSharedStopList();updateWorkStatus();syncServerOrderStatuses();if(!menuFetchedAt||Date.now()-menuFetchedAt>=MENU_REFRESH_INTERVAL)refreshSharedMenuFromServer();}});
 // One controlled scroll to the menu. The sticky header stays visible and categories
 // land just below it; CSS smooth scrolling is disabled to avoid competing animations.
 let heroMenuScrollFrame=0;
