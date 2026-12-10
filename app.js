@@ -465,14 +465,16 @@ async function optimizeExistingMenuImages(){
    const name=product?.n||("Товар №"+id);
    const backedUp=await saveLocalMenuImage(id,data);
    if(!backedUp){failed.push(name);continue;}
+   let uploadedWebp=false;
    try{
     const compressed=await compressMenuImageData(data);
-    if(!compressed){failed.push(name);menuImageData[id]=data;continue;}
+    if(!compressed){failed.push(name);menuImageData[id]=data;cleanupIds.push(id);continue;}
     const result=await adminApi("/api/admin/optimize-menu-images",{images:{[id]:compressed}});
     if(Number(result.optimized)>0){
      menuImageData[id]=compressed;
      if(product)product.image="/api/menu-image/"+id;
      optimizedCount++;
+     uploadedWebp=true;
      if(result.updatedAt)menuImageVersion=String(result.updatedAt);
      await removeLocalMenuImage(id);
     }else{failed.push(name);menuImageData[id]=data;if(product)product.image="";}
@@ -480,7 +482,7 @@ async function optimizeExistingMenuImages(){
     failed.push(name);menuImageData[id]=data;if(product)product.image="";
     console.warn("BROASTED image optimization failed for product",id,String(error?.message||error));
    }
-   cleanupIds.push(id);
+   if(!uploadedWebp)cleanupIds.push(id);
   }
   if(cleanupIds.length){
    try{await adminApi("/api/admin/cleanup-menu-images",{ids:cleanupIds});}
