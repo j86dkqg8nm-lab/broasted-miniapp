@@ -546,7 +546,7 @@ async function optimizeExistingMenuImages(){
   // Legacy originals are retained until a WebP replacement is confirmed.
   if(cleanupIds.length||optimizedCount){menuFetchedAt=Date.now();menuImageBundleLoaded=false;await persistSharedMenu();renderMenu();renderProductManager();saveMenuSnapshot();}
   if(failed.length)showToast("Часть фото не удалось перевести в WebP",(backupFailed.length?"Не удалось сохранить локальную копию: "+[...new Set(backupFailed)].join(", ")+". Эти фото не удалялись с сервера. ":"Оригиналы сохранены на этом устройстве. ")+(cleanupFailed?"Не удалось удалить старые копии с сервера; очистка повторится при следующей попытке. ":"")+"Подготовь вручную: "+[...new Set(failed)].join(", "));
-  else if(optimizedCount)showToast("Фотографии оптимизированы",optimizedCount+" фото сохранено в WebP.");
+  else if(optimizedCount)showToast("Фотографии обработаны",optimizedCount+" фото сжато и сохранено в подходящем формате.");
  })().catch(error=>{console.warn("BROASTED image optimization failed:",String(error?.message||error));showToast("Ошибка оптимизации фотографий","Оригиналы не отправлялись повторно. Попробуй позже.");}).finally(()=>{menuImageOptimizationPromise=null;});
  return menuImageOptimizationPromise;
 }
