@@ -1259,7 +1259,7 @@ async function handleAdminApi(request, env, pathname) {
   const access = await getAdminAccess(user, env);
   if (pathname === "/api/admin/access") {
     if (!access.allowed) return { status: 403, data: { ok: false, error: "Доступ к панели не предоставлен." } };
-    return { status: 200, data: { ok: true, allowed: true, owner: access.owner, role: access.owner ? "owner" : (access.role || "admin"), phone: access.phone } };
+    return { status: 200, data: { ok: true, allowed: true, owner: access.owner, telegramId: access.telegramId, role: access.owner ? "owner" : (access.role || "admin"), phone: access.phone } };
   }
   if (!access.allowed) return { status: 403, data: { ok: false, error: "Доступ к панели не предоставлен. Обратитесь к владельцу." } };
   const sellerAllowedPaths = ["/api/admin/orders", "/api/admin/order", "/api/admin/status", "/api/admin/stoplist", "/api/admin/stock"];
