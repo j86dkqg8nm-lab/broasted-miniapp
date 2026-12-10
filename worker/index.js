@@ -82,6 +82,19 @@ async function verifyTelegramInitData(initData, botToken) {
 }
 
 async function telegramCall(env, method, payload) {
+  // A muted administrator must not receive bot-initiated Telegram messages.
+  if (payload?.chat_id && ["sendMessage", "sendPhoto", "sendDocument", "sendVideo", "sendAudio", "sendAnimation", "sendMediaGroup", "sendLocation", "sendVenue", "sendContact", "sendSticker", "sendPoll", "sendDice", "sendVoice"].includes(method)) {
+    const recipient = String(payload.chat_id);
+    try {
+      if (env.PHONE_BOOK && await env.PHONE_BOOK.get("admin-notifications-muted:" + recipient)) return null;
+      if (env.HISTORY_DB) {
+        const muted = await env.HISTORY_DB.prepare("SELECT telegram_id FROM admin_notification_mutes WHERE telegram_id = ?").bind(recipient).first();
+        if (muted) return null;
+      }
+    } catch (error) {
+      try { if (env.PHONE_BOOK && await env.PHONE_BOOK.get("admin-notifications-muted:" + recipient)) return null; } catch {}
+    }
+  }
   const response = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/" + method, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -106,15 +119,24 @@ async function getCustomerData(env, userId) {
   let profile = null;
   if (env.HISTORY_DB) {
     const row = await env.HISTORY_DB.prepare(
-      "SELECT contact_json, profile_json, deleted_at, phone_expires_at FROM customer_profiles WHERE telegram_id = ?"
+      "SELECT contact_json, profile_json, deleted_at, phone_expires_at, " +
+      "EXISTS(SELECT 1 FROM orders WHERE orders.telegram_id = customer_profiles.telegram_id AND orders.status NOT IN ('completed', 'cancelled')) AS has_unfinished_order " +
+      "FROM customer_profiles WHERE telegram_id = ?"
     ).bind(id).first();
     // A tombstone prevents old KV copies from resurrecting a deliberately deleted profile.
-    if (row?.deleted_at) return { contact: null, profile: null };
+    if (row?.deleted_at) {
+      // Remove legacy deletion markers physically; do not retain a tombstone or user identifier.
+      await env.HISTORY_DB.prepare("DELETE FROM customer_profiles WHERE telegram_id = ? AND deleted_at IS NOT NULL").bind(id).run();
+      for (const key of ["telegram:" + id, "customer:profile:" + id, "customer:orders:" + id]) {
+        try { await env.PHONE_BOOK.delete(key); } catch {}
+      }
+      return { contact: null, profile: null };
+    }
     try { profile = row?.profile_json ? JSON.parse(row.profile_json) : null; } catch {}
-    if (row?.phone_expires_at && Date.parse(row.phone_expires_at) <= Date.now()) {
-      // Fail closed at read time even if the scheduled cleanup has not run yet.
-      if (profile) delete profile.phone;
-      return { contact: null, profile };
+    if (row?.phone_expires_at && Date.parse(row.phone_expires_at) <= Date.now() && !row.has_unfinished_order) {
+      // Expired personal data is purged immediately unless an order is still being fulfilled.
+      await purgeCustomerPersonalData(env, id, new Date().toISOString());
+      return { contact: null, profile: null };
     }
     try { contact = row?.contact_json ? JSON.parse(row.contact_json) : null; } catch {}
     // Legacy KV fallback is only used for users not yet migrated into D1.
@@ -136,18 +158,30 @@ async function saveCustomerData(env, userId, contact, profile) {
     const phone = String(contact?.phone || (profile?.phoneVerified ? profile.phone : "") || "");
     const digits = normalizeAdminPhone(phone);
     let privileged = id === String(env.ADMIN_CHAT_ID || "");
-    if (!privileged && digits) {
-      try { privileged = Boolean(await getAdminContact(env, digits)); } catch {}
-    }
+    
     const contactToStore = contact ? { ...contact } : (phone && profile?.phoneVerified ? {
       telegramId: id, phone, verified: true, verifiedAt: now, permanent: false
     } : null);
     const profileToStore = profile ? { ...profile } : null;
     // Keep the phone in one verified-contact record, not duplicated in the profile JSON.
     if (profileToStore) delete profileToStore.phone;
-    const verifiedAt = Date.parse(contactToStore?.verifiedAt || now);
-    const phoneExpiresAt = phone && !privileged
-      ? new Date((Number.isFinite(verifiedAt) ? verifiedAt : Date.now()) + 24 * 60 * 60 * 1000).toISOString()
+    const existingRetention = await env.HISTORY_DB.prepare(
+      "SELECT created_at, contact_json FROM customer_profiles WHERE telegram_id = ?"
+    ).bind(id).first();
+    let previousVerifiedAt = "";
+    try {
+      const previousContact = existingRetention?.contact_json ? JSON.parse(existingRetention.contact_json) : null;
+      previousVerifiedAt = previousContact?.verifiedAt || "";
+    } catch {}
+    const createdAt = Date.parse(profile?.createdAt || existingRetention?.created_at || contactToStore?.verifiedAt || now);
+    const verifiedAt = Date.parse(contactToStore?.verifiedAt || previousVerifiedAt || "");
+    const retentionBase = Math.max(
+      Number.isFinite(createdAt) ? createdAt : Date.now(),
+      Number.isFinite(verifiedAt) ? verifiedAt : 0
+    );
+    const hasPersonalData = Boolean(phone || contactToStore || profileToStore);
+    const phoneExpiresAt = hasPersonalData && !privileged
+      ? new Date(retentionBase + 24 * 60 * 60 * 1000).toISOString()
       : null;
     await env.HISTORY_DB.prepare(
       "INSERT INTO customer_profiles (telegram_id, phone, name, phone_verified, contact_json, profile_json, created_at, updated_at, deleted_at, phone_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?) " +
@@ -178,8 +212,7 @@ async function getVerifiedPhoneRecord(env, userId) {
   if (!record) return null;
   if (record.phone) {
     const digits = normalizeAdminPhone(record.phone);
-    const privileged = String(userId) === String(env.ADMIN_CHAT_ID) ||
-      Boolean(digits && await env.PHONE_BOOK.get("admin-phone:" + digits));
+    const privileged = String(userId) === String(env.ADMIN_CHAT_ID);
     if (!privileged) return record;
     if (record.permanent !== true || record.verified !== true) {
       record.permanent = true;
@@ -286,8 +319,7 @@ async function cleanupLegacyCustomerPhoneRecords(env) {
       continue;
     }
     const digits = normalizeAdminPhone(record.phone);
-    const privileged = userId === String(env.ADMIN_CHAT_ID) ||
-      Boolean(digits && await env.PHONE_BOOK.get("admin-phone:" + digits));
+    const privileged = userId === String(env.ADMIN_CHAT_ID);
     if (privileged) {
       if (record.permanent !== true || record.verified !== true) {
         record.permanent = true;
@@ -419,15 +451,199 @@ async function migrateCustomerPhoneRetention(env) {
   }
 }
 
+async function migrateCustomerPersonalDataRetentionV2(env) {
+  if (!env.HISTORY_DB || !env.PHONE_BOOK) return;
+  if (await env.PHONE_BOOK.get("customer:personal-retention:v2:done")) return;
+  const rows = await env.HISTORY_DB.prepare(
+    "SELECT telegram_id, created_at, contact_json FROM customer_profiles " +
+    "WHERE deleted_at IS NULL AND phone_expires_at IS NULL " +
+    "AND (phone <> '' OR contact_json IS NOT NULL OR profile_json IS NOT NULL) LIMIT 200"
+  ).all();
+  for (const row of rows.results || []) {
+    const id = String(row.telegram_id || "");
+    if (!id || id === String(env.ADMIN_CHAT_ID || "")) continue;
+    let verifiedAt = 0;
+    try {
+      const contact = row.contact_json ? JSON.parse(row.contact_json) : null;
+      const parsed = Date.parse(contact?.verifiedAt || "");
+      if (Number.isFinite(parsed)) verifiedAt = parsed;
+    } catch {}
+    const createdAt = Date.parse(row.created_at || "");
+    const base = Math.max(Number.isFinite(createdAt) ? createdAt : Date.now(), verifiedAt);
+    const expiresAt = new Date(base + 24 * 60 * 60 * 1000).toISOString();
+    await env.HISTORY_DB.prepare(
+      "UPDATE customer_profiles SET phone_expires_at = ? WHERE telegram_id = ? AND phone_expires_at IS NULL"
+    ).bind(expiresAt, id).run();
+  }
+  const remaining = await env.HISTORY_DB.prepare(
+    "SELECT COUNT(*) AS remaining FROM customer_profiles WHERE deleted_at IS NULL AND phone_expires_at IS NULL " +
+    "AND telegram_id <> ? AND (phone <> '' OR contact_json IS NOT NULL OR profile_json IS NOT NULL)"
+  ).bind(String(env.ADMIN_CHAT_ID || "")).first();
+  if (Number(remaining?.remaining || 0) === 0) {
+    await env.PHONE_BOOK.put("customer:personal-retention:v2:done", "1");
+  }
+}
+
+async function redactCustomerOrderPersonalData(env, userId, now) {
+  const rows = await env.HISTORY_DB.prepare(
+    "SELECT order_id, order_json FROM orders WHERE telegram_id = ?"
+  ).bind(String(userId)).all();
+  let redactedOrders = 0;
+  let kvCleanupComplete = true;
+  for (const row of rows.results || []) {
+    const orderId = String(row.order_id || "");
+    if (!orderId) continue;
+    let order = {};
+    try { order = JSON.parse(row.order_json || "{}"); } catch {}
+    for (const field of ["customer", "phone", "address", "comment", "message", "adminChatIds", "telegramId", "chatId", "messageId", "messageTargets", "orderUrl"]) delete order[field];
+    order.piiRedactedAt = now;
+    delete order.piiExpiresAt;
+    const serialized = JSON.stringify(order);
+    await env.HISTORY_DB.prepare(
+      "UPDATE orders SET order_json = ?, pii_expires_at = NULL, telegram_id = NULL WHERE order_id = ?"
+    ).bind(serialized, orderId).run();
+    try {
+      const expiresAt = order.expiresAt ? Date.parse(order.expiresAt) : NaN;
+      await env.PHONE_BOOK.put("order:" + orderId, serialized, Number.isFinite(expiresAt)
+        ? { expiration: Math.floor(expiresAt / 1000) }
+        : { expirationTtl: 365 * 24 * 60 * 60 });
+    } catch {
+      try { await env.PHONE_BOOK.delete("order:" + orderId); }
+      catch { kvCleanupComplete = false; }
+    }
+    for (const key of ["order-fallback:" + orderId, "orders:archive:" + orderId, "accepted:" + orderId]) {
+      try { await env.PHONE_BOOK.delete(key); } catch { kvCleanupComplete = false; }
+    }
+    redactedOrders++;
+  }
+  return { redactedOrders, kvCleanupComplete };
+}
+
+async function purgeCustomerPersonalData(env, userId, now = new Date().toISOString()) {
+  if (!env.HISTORY_DB || !env.PHONE_BOOK) throw new Error("Хранилище профилей и заказов недоступно");
+  const id = String(userId);
+  const active = await env.HISTORY_DB.prepare(
+    "SELECT order_id FROM orders WHERE telegram_id = ? AND status NOT IN ('completed', 'cancelled') LIMIT 1"
+  ).bind(id).first();
+  if (active) throw new Error("Нельзя удалить профиль, пока есть незавершённый заказ.");
+
+  const orderIds = new Set();
+  const dbRows = await env.HISTORY_DB.prepare(
+    "SELECT order_id FROM orders WHERE telegram_id = ?"
+  ).bind(id).all();
+  for (const row of dbRows.results || []) if (row.order_id) orderIds.add(String(row.order_id));
+  let kvCleanupComplete = true;
+
+  // Customer-specific index is the fast path. Do not scan the entire KV namespace.
+  try {
+    const customerOrderIds = await env.PHONE_BOOK.get("customer:orders:" + id, "json");
+    if (Array.isArray(customerOrderIds)) for (const orderId of customerOrderIds) orderIds.add(String(orderId));
+  } catch (error) {
+    kvCleanupComplete = false;
+    console.error("Profile deletion customer order index read failed:", String(error?.name || "KVError"));
+  }
+
+  // Best-effort discovery of legacy orphaned KV copies. Listing failures must
+  // not abort deletion of canonical D1 records.
+  for (const prefix of ["order:", "order-fallback:", "orders:archive:"]) {
+    let cursor;
+    try {
+      do {
+        const page = await env.PHONE_BOOK.list({ prefix, limit: 500, ...(cursor ? { cursor } : {}) });
+        for (const entry of page.keys || []) {
+          try {
+            const value = await env.PHONE_BOOK.get(entry.name);
+            if (!value) continue;
+            const order = JSON.parse(value);
+            const owner = String(order.telegramId || order.telegram_id || order.userId || order.customer?.telegramId || "");
+            if (owner === id) orderIds.add(String(order.orderId || entry.name.slice(prefix.length)));
+          } catch {}
+        }
+        cursor = page.list_complete ? null : page.cursor;
+        if (!page.list_complete && !cursor) throw new Error("KV listing returned no continuation cursor");
+      } while (cursor);
+    } catch (error) {
+      kvCleanupComplete = false;
+      console.error("Profile deletion legacy KV scan failed:", prefix, String(error?.name || "KVError"));
+    }
+  }
+
+  for (const orderId of orderIds) {
+    for (const key of ["order:" + orderId, "order-fallback:" + orderId, "accepted:" + orderId, "orders:archive:" + orderId]) {
+      try { await env.PHONE_BOOK.delete(key); }
+      catch (error) { kvCleanupComplete = false; console.error("Profile deletion KV key cleanup failed:", String(error?.name || "KVError")); }
+    }
+    const markerPrefix = "order-status:" + id + ":" + orderId;
+    try {
+      let cursor;
+      do {
+        const page = await env.PHONE_BOOK.list({ prefix: markerPrefix, limit: 500, ...(cursor ? { cursor } : {}) });
+        for (const entry of page.keys || []) {
+          try { await env.PHONE_BOOK.delete(entry.name); } catch { kvCleanupComplete = false; }
+        }
+        cursor = page.list_complete ? null : page.cursor;
+        if (!page.list_complete && !cursor) throw new Error("KV marker listing returned no cursor");
+      } while (cursor);
+    } catch (error) {
+      kvCleanupComplete = false;
+      console.error("Profile deletion status marker cleanup failed:", String(error?.name || "KVError"));
+    }
+  }
+
+  await env.HISTORY_DB.prepare("DELETE FROM orders WHERE telegram_id = ?").bind(id).run();
+  for (const orderId of orderIds) {
+    await env.HISTORY_DB.prepare("DELETE FROM orders WHERE order_id = ?").bind(orderId).run();
+  }
+  await env.HISTORY_DB.prepare("DELETE FROM customer_profiles WHERE telegram_id = ?").bind(id).run();
+
+  for (const key of ["customer:orders:" + id, "customer:profile:" + id, "telegram:" + id]) {
+    try { await env.PHONE_BOOK.delete(key); }
+    catch (error) { kvCleanupComplete = false; console.error("Profile deletion customer KV cleanup failed:", String(error?.name || "KVError")); }
+  }
+  try {
+    const index = await env.PHONE_BOOK.get("orders:index", "json");
+    if (Array.isArray(index)) await env.PHONE_BOOK.put("orders:index", JSON.stringify(index.filter(orderId => !orderIds.has(String(orderId)))));
+  } catch (error) {
+    kvCleanupComplete = false;
+    console.error("Profile deletion global order index update failed:", String(error?.name || "KVError"));
+  }
+  return { deletedOrders: orderIds.size, kvCleanupComplete };
+}
+
+async function purgeExpiredCustomerPersonalData(env, userId, now = new Date().toISOString()) {
+  if (!env.HISTORY_DB) return false;
+  const id = String(userId);
+  const profile = await env.HISTORY_DB.prepare(
+    "SELECT phone_expires_at, deleted_at FROM customer_profiles WHERE telegram_id = ?"
+  ).bind(id).first();
+  if (!profile) return false;
+  if (profile.deleted_at) {
+    // Clean up old tombstones left by the previous implementation.
+    await env.HISTORY_DB.prepare("DELETE FROM customer_profiles WHERE telegram_id = ? AND deleted_at IS NOT NULL").bind(id).run();
+    for (const key of ["telegram:" + id, "customer:profile:" + id, "customer:orders:" + id]) {
+      try { await env.PHONE_BOOK.delete(key); } catch {}
+    }
+    return true;
+  }
+  if (!profile.phone_expires_at || Date.parse(profile.phone_expires_at) > Date.parse(now)) return false;
+  const active = await env.HISTORY_DB.prepare(
+    "SELECT 1 AS active FROM orders WHERE telegram_id = ? AND status NOT IN ('completed', 'cancelled') LIMIT 1"
+  ).bind(id).first();
+  if (active) return false;
+  await purgeCustomerPersonalData(env, id, now);
+  return true;
+}
+
 async function cleanupExpiredCustomerPhones(env) {
   if (!env.HISTORY_DB) return;
   const now = new Date().toISOString();
-  await env.HISTORY_DB.prepare(
-    "UPDATE customer_profiles SET phone = '', phone_verified = 0, contact_json = NULL, " +
-    "profile_json = CASE WHEN profile_json IS NULL OR NOT json_valid(profile_json) THEN NULL ELSE json_remove(profile_json, '$.phone') END, " +
-    "phone_expires_at = NULL, updated_at = ? " +
-    "WHERE phone_expires_at IS NOT NULL AND phone_expires_at <= ? AND deleted_at IS NULL"
-  ).bind(now, now).run();
+  const rows = await env.HISTORY_DB.prepare(
+    "SELECT telegram_id FROM customer_profiles WHERE (deleted_at IS NOT NULL OR (phone_expires_at IS NOT NULL AND phone_expires_at <= ?)) " +
+    "AND NOT EXISTS (SELECT 1 FROM orders WHERE orders.telegram_id = customer_profiles.telegram_id AND orders.status NOT IN ('completed', 'cancelled')) LIMIT 100"
+  ).bind(now).all();
+  for (const row of rows.results || []) {
+    await purgeExpiredCustomerPersonalData(env, String(row.telegram_id), now);
+  }
 }
 
 async function migrateOrderPiiRetention(env) {
@@ -452,25 +668,26 @@ async function migrateOrderPiiRetention(env) {
 async function cleanupExpiredOrderPii(env, now) {
   if (!env.HISTORY_DB || !env.PHONE_BOOK) return;
   const rows = await env.HISTORY_DB.prepare(
-    "SELECT order_id, order_json FROM orders WHERE pii_expires_at IS NOT NULL AND pii_expires_at <= ? LIMIT 100"
+    "SELECT order_id, order_json FROM orders WHERE pii_expires_at IS NOT NULL AND pii_expires_at <= ? " +
+    "AND NOT EXISTS (SELECT 1 FROM orders active WHERE active.telegram_id = orders.telegram_id AND active.status NOT IN ('completed', 'cancelled')) LIMIT 100"
   ).bind(new Date(now).toISOString()).all();
   for (const row of rows.results || []) {
     let order;
     try { order = JSON.parse(row.order_json || "{}"); } catch { order = {}; }
-    for (const field of ["customer", "phone", "address", "comment", "message", "adminChatIds"]) {
+    for (const field of ["customer", "phone", "address", "comment", "message", "adminChatIds", "telegramId", "chatId", "messageId", "messageTargets", "orderUrl"]) {
       delete order[field];
     }
     order.piiRedactedAt = new Date(now).toISOString();
     delete order.piiExpiresAt;
     const serialized = JSON.stringify(order);
     await env.HISTORY_DB.prepare(
-      "UPDATE orders SET order_json = ? WHERE order_id = ?"
+      "UPDATE orders SET order_json = ?, telegram_id = NULL WHERE order_id = ?" 
     ).bind(serialized, String(row.order_id)).run();
-    let cacheDeleted = false;
-    try {
-      await env.PHONE_BOOK.delete("order:" + String(row.order_id));
-      cacheDeleted = true;
-    } catch {}
+    let cacheDeleted = true;
+    for (const key of ["order:" + String(row.order_id), "order-fallback:" + String(row.order_id), "orders:archive:" + String(row.order_id)]) {
+      try { await env.PHONE_BOOK.delete(key); }
+      catch { cacheDeleted = false; }
+    }
     if (cacheDeleted) {
       await env.HISTORY_DB.prepare(
         "UPDATE orders SET pii_expires_at = NULL WHERE order_id = ?"
@@ -489,7 +706,7 @@ async function cleanupExpiredTestOrders(env, now) {
   if (!env.HISTORY_DB || !env.PHONE_BOOK) return;
   const expired = await env.HISTORY_DB.prepare(
     "SELECT order_id, telegram_id, created_at, status, order_json FROM orders " +
-    "WHERE expires_at IS NOT NULL AND expires_at <= ? ORDER BY expires_at ASC LIMIT ?"
+    "WHERE expires_at IS NOT NULL AND expires_at <= ? AND status IN ('completed', 'cancelled') ORDER BY expires_at ASC LIMIT ?"
   ).bind(new Date(now).toISOString(), ORDER_CLEANUP_BATCH_SIZE).all();
   if (expired.results?.length) await archiveAndDeleteOrders(env, expired.results);
 }
@@ -677,13 +894,13 @@ async function notifyCustomerStatus(env, order) {
       break;
     }
   }
-  return changed;
+  return order.statusHistory.filter(event => labels[event.status]).every(event => Boolean(event.notifiedAt));
 }
 
 
 
 async function updateTelegramOrderMessages(env, order) {
-  if (!order?.message || !order?.orderUrl) return;
+  if (!order?.message || !order?.orderUrl) return false;
   const labels = {
     pending: "⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>",
     accepted: "✅ <b>ЗАКАЗ ПРИНЯТ</b>",
@@ -695,16 +912,59 @@ async function updateTelegramOrderMessages(env, order) {
   const targets = Array.isArray(order.messageTargets) && order.messageTargets.length
     ? order.messageTargets
     : order.chatId && order.messageId ? [{ chatId: order.chatId, messageId: order.messageId }] : [];
+  if (!targets.length) return false;
+  let allDelivered = true;
   for (const target of targets) {
-    await telegramCall(env, "editMessageText", {
-      chat_id: target.chatId,
-      message_id: target.messageId,
-      text: order.message + "\n\n" + (labels[order.status] || "Статус заказа обновлён"),
-      parse_mode: "HTML",
-      disable_web_page_preview: true,
-      reply_markup: orderKeyboard(order.orderId, order.orderUrl, order.status)
-    }).catch(error => console.error("BROASTED Telegram order message update failed", String(error?.message || error).slice(0, 160)));
+    try {
+      await telegramCall(env, "editMessageText", {
+        chat_id: target.chatId,
+        message_id: target.messageId,
+        text: order.message + "\n\n" + (labels[order.status] || "Статус заказа обновлён"),
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+        reply_markup: orderKeyboard(order.orderId, order.orderUrl, order.status)
+      });
+    } catch (error) {
+      const message = String(error?.message || error);
+      if (!/message is not modified/i.test(message)) {
+        allDelivered = false;
+        console.error("BROASTED Telegram order message update failed", message.slice(0, 160));
+      }
+    }
   }
+  return allDelivered;
+}
+
+async function deleteFinishedOrder(env, order) {
+  if (!order?.orderId || !["completed", "cancelled"].includes(order.status)) return false;
+  const orderId = String(order.orderId);
+  const telegramId = String(order.telegramId || "");
+  // Keep only a small, short-lived status marker so the buyer's local history can update.
+  if (telegramId && env.PHONE_BOOK) {
+    const marker = {
+      orderId,
+      status: order.status,
+      statusUpdatedAt: order.statusUpdatedAt || new Date().toISOString(),
+      statusHistory: Array.isArray(order.statusHistory) ? order.statusHistory.map(event => ({ status: String(event.status || ""), at: event.at || null })) : []
+    };
+    await env.PHONE_BOOK.put("order-status:" + telegramId + ":" + orderId, JSON.stringify(marker), { expirationTtl: 30 * 24 * 60 * 60 });
+  }
+  if (env.PHONE_BOOK) {
+    // Remove every KV copy before deleting the D1 source; otherwise a fallback could resurrect the order.
+    for (const key of ["order:" + orderId, "order-fallback:" + orderId, "accepted:" + orderId]) {
+      await env.PHONE_BOOK.delete(key);
+    }
+    const ids = await env.PHONE_BOOK.get("orders:index", "json").catch(() => null);
+    if (Array.isArray(ids)) await env.PHONE_BOOK.put("orders:index", JSON.stringify(ids.filter(id => String(id) !== orderId)));
+    if (telegramId) {
+      const customerIds = await env.PHONE_BOOK.get("customer:orders:" + telegramId, "json").catch(() => null);
+      if (Array.isArray(customerIds)) await env.PHONE_BOOK.put("customer:orders:" + telegramId, JSON.stringify(customerIds.filter(id => String(id) !== orderId)));
+    }
+  }
+  if (env.HISTORY_DB) {
+    await env.HISTORY_DB.prepare("DELETE FROM orders WHERE order_id = ?").bind(orderId).run();
+  }
+  return true;
 }
 
 async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget = null) {
@@ -763,52 +1023,58 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
     }
   }
   await saveOrder(env, order);
-  await notifyCustomerStatus(env, order);
-  await updateTelegramOrderMessages(env, order);
+  const customerNotificationsDelivered = await notifyCustomerStatus(env, order);
+  const adminMessageDelivered = await updateTelegramOrderMessages(env, order);
+  if (["completed", "cancelled"].includes(nextStatus)) {
+    if (order.telegramId) {
+      try { await purgeExpiredCustomerPersonalData(env, String(order.telegramId), now); }
+      catch (error) { console.error("BROASTED expired customer data cleanup failed:", String(error?.message || error).slice(0, 180)); }
+    }
+    if (adminMessageDelivered) {
+      try { await deleteFinishedOrder(env, order); }
+      catch (error) { console.error("BROASTED finished order cleanup deferred:", String(error?.message || error).slice(0, 180)); }
+    }
+  }
   return { ok: true, order };
 }
 
 async function getAdminChatIds(env) {
   const ids = new Set([String(env.ADMIN_CHAT_ID || "")].filter(Boolean));
-  if (env.HISTORY_DB) {
-    try {
-      await ensureAdminContactsSchema(env);
-      const [admins, users] = await Promise.all([
-        env.HISTORY_DB.prepare("SELECT phone_digits FROM admin_contacts").all(),
-        env.HISTORY_DB.prepare(
-          "SELECT telegram_id, phone FROM customer_profiles WHERE phone_verified = 1 AND deleted_at IS NULL AND (phone_expires_at IS NULL OR phone_expires_at > ?)"
-        ).bind(new Date().toISOString()).all()
-      ]);
-      const allowedPhones = new Set((admins.results || []).map(row => normalizeAdminPhone(row.phone_digits)));
-      for (const row of users.results || []) {
-        const digits = normalizeAdminPhone(row.phone);
-        if (row.telegram_id && digits && allowedPhones.has(digits)) ids.add(String(row.telegram_id));
-      }
-      return [...ids];
-    } catch (error) {
-      console.warn("BROASTED D1 admin recipient lookup failed; trying legacy KV:", String(error?.name || "D1Error"));
-    }
-  }
+  if (!env.HISTORY_DB) return await filterMutedAdminIds(env, [...ids]);
   try {
-    const listed = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 1000 });
-    for (const entry of listed.keys || []) {
-      const userId = entry.name.slice("telegram:".length);
-      const verified = await env.PHONE_BOOK.get(entry.name, "json");
-      const digits = normalizeAdminPhone(verified?.phone);
-      if (!userId || !digits) continue;
-      const allowed = await getAdminContact(env, digits);
-      if (allowed) ids.add(String(userId));
-    }
+    await ensureAdminTelegramSchema(env);
+    const admins = await env.HISTORY_DB.prepare("SELECT telegram_id FROM admin_telegram_ids").all();
+    for (const row of admins.results || []) if (row.telegram_id) ids.add(String(row.telegram_id));
   } catch (error) {
-    console.warn("BROASTED legacy KV admin recipient lookup failed:", String(error?.name || "KVError"));
+    console.error("BROASTED Telegram ID admin recipient lookup failed:", String(error?.message || error));
   }
-  return [...ids];
+  return await filterMutedAdminIds(env, [...ids]);
+}
+
+async function filterMutedAdminIds(env, ids) {
+  if (!env.HISTORY_DB) return ids;
+  try {
+    await env.HISTORY_DB.prepare("CREATE TABLE IF NOT EXISTS admin_notification_mutes (telegram_id TEXT PRIMARY KEY, muted_at TEXT NOT NULL, reason TEXT)").run();
+    const result = await env.HISTORY_DB.prepare("SELECT telegram_id FROM admin_notification_mutes").all();
+    const muted = new Set((result.results || []).map(row => String(row.telegram_id)));
+    return ids.filter(id => !muted.has(String(id)));
+  } catch (error) {
+    console.error("BROASTED admin notification mute lookup failed:", String(error?.message || error));
+    // Fail closed: only the owner receives notifications if mute status cannot be checked.
+    return ids.filter(id => id === String(env.ADMIN_CHAT_ID || ""));
+  }
 }
 
 function normalizeAdminPhone(value) { return String(value || "").replace(/\D/g, "").slice(0, 15); }
 
 async function notifyAdminAccess(env, telegramId, digits) {
   if (!telegramId || !digits) return false;
+  if (env.HISTORY_DB) {
+    try {
+      const muted = await env.HISTORY_DB.prepare("SELECT telegram_id FROM admin_notification_mutes WHERE telegram_id = ?").bind(String(telegramId)).first();
+      if (muted) return false;
+    } catch {}
+  }
   const markerKey = "admin-notified:" + digits;
   try {
     const previous = await env.PHONE_BOOK.get(markerKey, "json");
@@ -840,34 +1106,24 @@ async function notifyAdminAccess(env, telegramId, digits) {
   }
 }
 
-async function ensureAdminContactsSchema(env) {
+async function ensureAdminTelegramSchema(env) {
   if (!env.HISTORY_DB) return false;
   await env.HISTORY_DB.prepare(
-    "CREATE TABLE IF NOT EXISTS admin_contacts (phone_digits TEXT PRIMARY KEY, phone_display TEXT NOT NULL, added_at TEXT NOT NULL)"
+    "CREATE TABLE IF NOT EXISTS admin_telegram_ids (telegram_id TEXT PRIMARY KEY, added_at TEXT NOT NULL, added_by TEXT)"
   ).run();
   return true;
 }
 
-async function getAdminContact(env, digits) {
-  if (!digits) return null;
-  if (env.HISTORY_DB) {
-    await ensureAdminContactsSchema(env);
-    const row = await env.HISTORY_DB.prepare(
-      "SELECT phone_display AS phone, added_at AS addedAt FROM admin_contacts WHERE phone_digits = ?"
-    ).bind(digits).first();
-    if (row) return row;
-  }
-  try { return await env.PHONE_BOOK.get("admin-phone:" + digits, "json"); } catch { return null; }
-}
-
 async function getAdminAccess(user, env) {
-  if (!user?.id) return { allowed: false, owner: false, phone: null };
-  if (String(user.id) === String(env.ADMIN_CHAT_ID)) return { allowed: true, owner: true, phone: null };
-  const verified = await getVerifiedPhoneRecord(env, user.id);
-  const digits = normalizeAdminPhone(verified?.phone);
-  if (!digits) return { allowed: false, owner: false, phone: null };
-  const record = await getAdminContact(env, digits);
-  return { allowed: Boolean(record), owner: false, phone: verified.phone || null };
+  if (!user?.id) return { allowed: false, owner: false, telegramId: null };
+  const telegramId = String(user.id);
+  if (telegramId === String(env.ADMIN_CHAT_ID)) return { allowed: true, owner: true, telegramId };
+  if (!env.HISTORY_DB) return { allowed: false, owner: false, telegramId: null };
+  await ensureAdminTelegramSchema(env);
+  const row = await env.HISTORY_DB.prepare(
+    "SELECT telegram_id FROM admin_telegram_ids WHERE telegram_id = ?"
+  ).bind(telegramId).first();
+  return { allowed: Boolean(row), owner: false, telegramId: row ? telegramId : null };
 }
 
 
@@ -888,55 +1144,34 @@ async function saveSharedMenu(env, menu) {
   const categories = Array.isArray(menu?.categories) ? menu.categories : [];
   const productStocks = menu?.productStocks && typeof menu.productStocks === "object" ? menu.productStocks : {};
   const updatedAt = new Date().toISOString();
+  const cleanProducts = incoming.map(source => {
+    const clean = { ...(source || {}) };
+    const image = typeof clean.image === "string" && /^\/api\/menu-image\/[A-Za-z0-9_-]+(?:\?.*)?$/.test(clean.image) ? clean.image : "";
+    delete clean.image;
+    if (image) clean.image = image;
+    return clean;
+  });
 
   if (!env.HISTORY_DB) {
-    const previous = await env.PHONE_BOOK.get("shared:menu", "json");
-    const previousById = new Map((previous?.products || []).map(p => [String(p.id), p.image || ""]));
-    const products = incoming.map(p => {
-      const image = typeof p.image === "string" && p.image.startsWith("data:image/") ? p.image :
-        (typeof p.image === "string" && p.image.includes("/api/menu-image/") ? previousById.get(String(p.id)) || "" : "");
-      return { ...p, image };
-    });
-    const value = { products, categories, productStocks, updatedAt };
+    const value = { products: cleanProducts, categories, productStocks, updatedAt };
     await env.PHONE_BOOK.put("shared:menu", JSON.stringify(value));
     return value;
   }
 
   await ensureSharedMenuSchema(env);
-  const existingImages = await env.HISTORY_DB.prepare(
-    "SELECT product_id, image_data, content_type FROM menu_product_images"
-  ).all();
-  const existingById = new Map((existingImages.results || []).map(row => [String(row.product_id), row]));
-  const statements = [
-    env.HISTORY_DB.prepare("DELETE FROM menu_products"),
-    env.HISTORY_DB.prepare("DELETE FROM menu_product_images")
-  ];
-  const cleanProducts = [];
-  for (let i = 0; i < incoming.length; i++) {
-    const source = incoming[i] || {};
-    const id = String(source.id);
-    let imageData = "";
-    if (typeof source.image === "string" && source.image.startsWith("data:image/")) {
-      imageData = source.image;
-    } else if (typeof source.image === "string" && source.image.includes("/api/menu-image/")) {
-      imageData = existingById.get(id)?.image_data || "";
-    }
-    const clean = { ...source };
+  const statements = [env.HISTORY_DB.prepare("DELETE FROM menu_products")];
+  for (let i = 0; i < cleanProducts.length; i++) {
+    const product = cleanProducts[i];
+    const id = String(product.id);
+    const clean = { ...product };
     delete clean.image;
     const productJson = JSON.stringify(clean);
     if (new TextEncoder().encode(productJson).length > 1900000) {
       throw new Error("Данные одного товара превышают допустимый размер D1.");
     }
-    cleanProducts.push(clean);
     statements.push(env.HISTORY_DB.prepare(
       "INSERT INTO menu_products (product_id, sort_order, product_json) VALUES (?, ?, ?)"
     ).bind(id, i, productJson));
-    if (imageData) {
-      const contentType = /^data:(image\/[a-zA-Z0-9.+-]+);base64,/.exec(imageData)?.[1] || "image/jpeg";
-      statements.push(env.HISTORY_DB.prepare(
-        "INSERT INTO menu_product_images (product_id, image_data, content_type, updated_at) VALUES (?, ?, ?, ?)"
-      ).bind(id, imageData, contentType, updatedAt));
-    }
   }
   statements.push(env.HISTORY_DB.prepare(
     "INSERT INTO menu_metadata (menu_id, categories_json, product_stocks_json, updated_at) VALUES ('shared', ?, ?, ?) " +
@@ -945,55 +1180,71 @@ async function saveSharedMenu(env, menu) {
   await env.HISTORY_DB.batch(statements);
   return { products: cleanProducts, categories, productStocks, updatedAt };
 }
-
 async function getSharedMenu(env) {
   if (!env.HISTORY_DB) return await env.PHONE_BOOK.get("shared:menu", "json");
   await ensureSharedMenuSchema(env);
-  const [meta, rows, images] = await Promise.all([
-    env.HISTORY_DB.prepare(
-      "SELECT categories_json, product_stocks_json, updated_at FROM menu_metadata WHERE menu_id = 'shared'"
-    ).first(),
-    env.HISTORY_DB.prepare(
-      "SELECT product_json FROM menu_products ORDER BY sort_order ASC"
-    ).all(),
-    env.HISTORY_DB.prepare(
-      "SELECT product_id FROM menu_product_images"
-    ).all()
+  const [meta, rows, images, kvList, kvImagesUpdatedAt] = await Promise.all([
+    env.HISTORY_DB.prepare("SELECT categories_json, product_stocks_json, updated_at FROM menu_metadata WHERE menu_id = 'shared'").first(),
+    env.HISTORY_DB.prepare("SELECT product_json FROM menu_products ORDER BY sort_order ASC").all(),
+    env.HISTORY_DB.prepare("SELECT product_id, updated_at FROM menu_product_images").all(),
+    env.PHONE_BOOK.list({ prefix: "menu-image:", limit: 1000 }),
+    env.PHONE_BOOK.get("shared:images-updated-at")
   ]);
   if (meta) {
     let products = (rows.results || []).map(row => JSON.parse(row.product_json));
-    // One-time migration: move legacy Base64 photos out of product_json.
     if (products.some(product => typeof product.image === "string" && product.image.startsWith("data:image/"))) {
+      for (const product of products) {
+        if (typeof product.image === "string" && product.image.startsWith("data:image/")) {
+          await env.PHONE_BOOK.put("menu-image:" + String(product.id), product.image);
+        }
+      }
       await saveSharedMenu(env, {
-        products,
+        products: products.map(product => ({ ...product, image: product.image ? "/api/menu-image/" + String(product.id) : "" })),
         categories: JSON.parse(meta.categories_json || "[]"),
         productStocks: JSON.parse(meta.product_stocks_json || "{}")
       });
       return getSharedMenu(env);
     }
-    const imageIds = new Set((images.results || []).map(row => String(row.product_id)));
-    products = products.map(product => ({ ...product, image: imageIds.has(String(product.id)) }));
+    const imageRowsById = new Map((images.results || []).map(row => [String(row.product_id), row]));
+    const kvIds = new Set((kvList.keys || []).map(item => String(item.name).slice("menu-image:".length)));
+    const dbImageTimes = (images.results || []).map(row => String(row.updated_at || "")).sort();
+    const imagesUpdatedAt = [dbImageTimes[dbImageTimes.length - 1] || "1", kvImagesUpdatedAt || "1"].sort().at(-1);
+    products = products.map(product => {
+      const id = String(product.id);
+      const imageRow = imageRowsById.get(id);
+      const hasImage = Boolean(imageRow || kvIds.has(id));
+      return { ...product, image: hasImage, imageVersion: imageRow?.updated_at || kvImagesUpdatedAt || meta.updated_at || "1" };
+    });
     return {
       products,
       categories: JSON.parse(meta.categories_json || "[]"),
       productStocks: JSON.parse(meta.product_stocks_json || "{}"),
-      updatedAt: meta.updated_at || null
+      updatedAt: meta.updated_at || null,
+      imagesUpdatedAt
     };
   }
-  // Migrate the legacy KV menu only after confirming D1 has no menu.
-  // Keep the original KV copy intact as a recovery snapshot.
   const legacyMenu = await env.PHONE_BOOK.get("shared:menu", "json");
   if (!legacyMenu) return null;
-  await saveSharedMenu(env, legacyMenu);
+  for (const product of legacyMenu.products || []) {
+    if (typeof product.image === "string" && product.image.startsWith("data:image/")) {
+      await env.PHONE_BOOK.put("menu-image:" + String(product.id), product.image);
+    }
+  }
+  await saveSharedMenu(env, {
+    ...legacyMenu,
+    products: (legacyMenu.products || []).map(product => ({
+      ...product,
+      image: product.image ? "/api/menu-image/" + String(product.id) : ""
+    }))
+  });
   return getSharedMenu(env);
 }
-
 async function handleAdminApi(request, env, pathname) {
   let body;
   try { body = await request.json(); } catch { return { status: 400, data: { ok: false, error: "Некорректный запрос" } }; }
   const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
   const access = await getAdminAccess(user, env);
-  if (!access.allowed) return { status: 403, data: { ok: false, error: "Доступ к админ-панели не предоставлен. Номер телефона должен быть подтверждён в Telegram." } };
+  if (!access.allowed) return { status: 403, data: { ok: false, error: "Доступ к админ-панели не предоставлен. Обратитесь к владельцу за добавлением вашего Telegram ID." } };
   if (pathname === "/api/admin/access") {
     return { status: 200, data: { ok: true, allowed: true, owner: access.owner, phone: access.phone } };
   }
@@ -1009,80 +1260,24 @@ async function handleAdminApi(request, env, pathname) {
   }
   if (pathname === "/api/admin/contacts") {
     if (!access.owner) return { status: 403, data: { ok: false, error: "Управлять доступом может только владелец." } };
-    const hasD1 = await ensureAdminContactsSchema(env);
+    const hasD1 = await ensureAdminTelegramSchema(env);
+    if (!hasD1) return { status: 503, data: { ok: false, error: "База списка администраторов недоступна." } };
     if (body.action === "add") {
-      const digits = normalizeAdminPhone(body.phone);
-      if (digits.length < 10 || digits.length > 15) return { status: 400, data: { ok: false, error: "Введите корректный номер телефона с кодом страны." } };
-      const addedAt = new Date().toISOString();
-      const displayPhone = String(body.phone).trim();
-      if (hasD1) {
-        await env.HISTORY_DB.prepare(
-          "INSERT INTO admin_contacts (phone_digits, phone_display, added_at) VALUES (?, ?, ?) ON CONFLICT(phone_digits) DO UPDATE SET phone_display = excluded.phone_display"
-        ).bind(digits, displayPhone, addedAt).run();
-      } else {
-        await env.PHONE_BOOK.put("admin-phone:" + digits, JSON.stringify({ phone: displayPhone, addedAt }));
-      }
-      let notified = false;
-      try {
-        if (hasD1) {
-          const userRow = await env.HISTORY_DB.prepare(
-            "SELECT telegram_id FROM customer_profiles WHERE phone = ? AND phone_verified = 1 AND deleted_at IS NULL AND (phone_expires_at IS NULL OR phone_expires_at > ?) LIMIT 1"
-          ).bind(displayPhone, new Date().toISOString()).first();
-          if (userRow?.telegram_id) notified = await notifyAdminAccess(env, String(userRow.telegram_id), digits);
-        } else {
-          const telegramUsers = await env.PHONE_BOOK.list({ prefix: "telegram:", limit: 1000 });
-          for (const entry of telegramUsers.keys || []) {
-            const telegramId = entry.name.slice("telegram:".length);
-            const verified = await env.PHONE_BOOK.get(entry.name, "json");
-            if (verified?.verified === true && normalizeAdminPhone(verified.phone) === digits) {
-              notified = await notifyAdminAccess(env, telegramId, digits);
-              break;
-            }
-          }
-        }
-      } catch (error) {
-        console.warn("BROASTED admin notification lookup failed:", String(error?.name || "Error"));
-      }
-      body._adminNotification = { sent: notified, pending: !notified };
+      const telegramId = String(body.telegramId || "").trim();
+      if (!/^\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Введите корректный Telegram ID." } };
+      if (telegramId === String(env.ADMIN_CHAT_ID || "")) return { status: 400, data: { ok: false, error: "Владелец уже имеет полный доступ." } };
+      await env.HISTORY_DB.prepare(
+        "INSERT INTO admin_telegram_ids (telegram_id, added_at, added_by) VALUES (?, ?, ?) ON CONFLICT(telegram_id) DO NOTHING"
+      ).bind(telegramId, new Date().toISOString(), String(user.id)).run();
     } else if (body.action === "remove") {
-      const digits = normalizeAdminPhone(body.phone);
-      if (!digits) return { status: 400, data: { ok: false, error: "Некорректный номер телефона." } };
-      if (hasD1) await env.HISTORY_DB.prepare("DELETE FROM admin_contacts WHERE phone_digits = ?").bind(digits).run();
-      else await env.PHONE_BOOK.delete("admin-phone:" + digits);
-      try { await env.PHONE_BOOK.delete("admin-notified:" + digits); } catch {}
+      const telegramId = String(body.telegramId || "").trim();
+      if (!/^\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Некорректный Telegram ID." } };
+      await env.HISTORY_DB.prepare("DELETE FROM admin_telegram_ids WHERE telegram_id = ?").bind(telegramId).run();
     }
-    let contacts = [];
-    if (hasD1) {
-      const result = await env.HISTORY_DB.prepare(
-        "SELECT phone_display AS phone, added_at AS addedAt FROM admin_contacts ORDER BY added_at DESC LIMIT 500"
-      ).all();
-      contacts = result.results || [];
-      // Import any surviving legacy KV entries once into D1; a failed KV read does not block admin management.
-      try {
-        const legacy = await env.PHONE_BOOK.list({ prefix: "admin-phone:", limit: 500 });
-        for (const entry of legacy.keys || []) {
-          const digits = normalizeAdminPhone(entry.name.slice("admin-phone:".length));
-          if (!digits || contacts.some(item => normalizeAdminPhone(item.phone) === digits)) continue;
-          const item = await env.PHONE_BOOK.get(entry.name, "json");
-          await env.HISTORY_DB.prepare(
-            "INSERT OR IGNORE INTO admin_contacts (phone_digits, phone_display, added_at) VALUES (?, ?, ?)"
-          ).bind(digits, String(item?.phone || digits), String(item?.addedAt || new Date().toISOString())).run();
-        }
-        const refreshed = await env.HISTORY_DB.prepare(
-          "SELECT phone_display AS phone, added_at AS addedAt FROM admin_contacts ORDER BY added_at DESC LIMIT 500"
-        ).all();
-        contacts = refreshed.results || [];
-      } catch (error) {
-        console.warn("BROASTED legacy admin contacts migration skipped:", String(error?.name || "Error"));
-      }
-    } else {
-      const listed = await env.PHONE_BOOK.list({ prefix: "admin-phone:", limit: 500 });
-      for (const entry of listed.keys || []) {
-        const item = await env.PHONE_BOOK.get(entry.name, "json");
-        contacts.push({ phone: item?.phone || entry.name.slice("admin-phone:".length), addedAt: item?.addedAt || null });
-      }
-    }
-    return { status: 200, data: { ok: true, contacts, ...(body._adminNotification ? { notificationSent: body._adminNotification.sent, notificationPending: body._adminNotification.pending } : {}) } };
+    const result = await env.HISTORY_DB.prepare(
+      "SELECT telegram_id AS telegramId, added_at AS addedAt FROM admin_telegram_ids ORDER BY added_at DESC LIMIT 500"
+    ).all();
+    return { status: 200, data: { ok: true, contacts: result.results || [] } };
   }
   if (pathname === "/api/admin/stoplist") {
     const menu = await getSharedMenu(env);
@@ -1109,9 +1304,92 @@ async function handleAdminApi(request, env, pathname) {
     } catch (error) { notificationSent = false; }
     return { status: 200, data: { ok: true, stoppedProducts: stopped, notificationSent } };
   }
+  if (pathname === "/api/admin/optimize-menu-images") {
+    const incoming = body.images && typeof body.images === "object" && !Array.isArray(body.images) ? Object.entries(body.images) : [];
+    if (!incoming.length || incoming.length > 200) return { status: 400, data: { ok: false, error: "Нет фотографий для сохранения." } };
+    const totalBytes = new TextEncoder().encode(JSON.stringify(body.images)).length;
+    if (totalBytes > 8 * 1024 * 1024) return { status: 413, data: { ok: false, error: "Пакет фотографий слишком большой." } };
+    const updatedAt = new Date().toISOString();
+    const valid = [];
+    for (const [idRaw, data] of incoming) {
+      const id = String(idRaw);
+      if (!/^\d+$/.test(id) || typeof data !== "string") continue;
+      const match = /^data:image\/(webp|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(data);
+      if (!match) continue;
+      const contentType = match[1] === "webp" ? "image/webp" : "image/jpeg";
+      if (data.length > 700000) return { status: 413, data: { ok: false, error: "Одна фотография слишком большая." } };
+      try {
+        const binary = atob(match[2]);
+        if (contentType === "image/webp" && (binary.length < 12 || binary.slice(0,4) !== "RIFF" || binary.slice(8,12) !== "WEBP")) continue;
+        if (contentType === "image/jpeg" && (binary.length < 3 || binary.charCodeAt(0) !== 0xFF || binary.charCodeAt(1) !== 0xD8 || binary.charCodeAt(2) !== 0xFF)) continue;
+      } catch { continue; }
+      valid.push([id, data, contentType]);
+    }
+    if (!valid.length) return { status: 400, data: { ok: false, error: "Принимаются только корректные фотографии WebP или JPEG." } };
+    let storedInD1 = false;
+    if (env.HISTORY_DB) {
+      try {
+        await ensureSharedMenuSchema(env);
+        const statements = valid.map(([id,data,contentType]) => env.HISTORY_DB.prepare(
+          "INSERT INTO menu_product_images (product_id, image_data, content_type, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(product_id) DO UPDATE SET image_data = excluded.image_data, content_type = excluded.content_type, updated_at = excluded.updated_at"
+        ).bind(id,data,contentType,updatedAt));
+        statements.push(env.HISTORY_DB.prepare("UPDATE menu_metadata SET updated_at = ? WHERE menu_id = 'shared'").bind(updatedAt));
+        await env.HISTORY_DB.batch(statements);
+        storedInD1 = true;
+      } catch (d1Error) {
+        console.warn("BROASTED image save falling back from D1:", String(d1Error?.name || "D1Error"));
+        try {
+          const cleanup = valid.map(([id]) => env.HISTORY_DB.prepare("DELETE FROM menu_product_images WHERE product_id = ?").bind(id));
+          if (cleanup.length) await env.HISTORY_DB.batch(cleanup);
+        } catch {}
+      }
+    }
+    if (!storedInD1) {
+      if (!env.PHONE_BOOK) return { status: 503, data: { ok: false, error: "D1 недоступна, резервное хранилище KV тоже недоступно." } };
+      try {
+        for (const [id,data] of valid) await env.PHONE_BOOK.put("menu-image:" + id, data);
+        await env.PHONE_BOOK.put("shared:images-updated-at", updatedAt);
+      } catch (kvError) {
+        return { status: 507, data: { ok: false, error: "Не удалось сохранить фотографии ни в D1, ни в KV." } };
+      }
+    } else if (env.PHONE_BOOK) {
+      for (const [id] of valid) { try { await env.PHONE_BOOK.delete("menu-image:" + id); } catch {} }
+      try { await env.PHONE_BOOK.delete("shared:images-updated-at"); } catch {}
+    }
+    const changed = valid.length;
+    try { await caches.default.delete(new Request(new URL(request.url).origin + "/api/menu?edge-cache=v6", { method: "GET" })); } catch {}
+    return { status: 200, data: { ok: true, optimized: changed, storedIn: storedInD1 ? "D1" : "KV", updatedAt } };
+  }
+  if (pathname === "/api/admin/cleanup-menu-images") {
+    const ids = Array.isArray(body.ids) ? [...new Set(body.ids.map(String).filter(id => /^\d+$/.test(id)))].slice(0,200) : [];
+    if (!ids.length) return { status: 400, data: { ok: false, error: "Не указаны фотографии для очистки." } };
+    if (env.HISTORY_DB) {
+      const statements = ids.map(id => env.HISTORY_DB.prepare("DELETE FROM menu_product_images WHERE product_id = ?").bind(id));
+      await env.HISTORY_DB.batch(statements);
+    }
+    if (env.PHONE_BOOK) {
+      for (const id of ids) await env.PHONE_BOOK.delete("menu-image:" + id);
+      const legacy = await env.PHONE_BOOK.get("shared:menu", "json");
+      if (legacy && Array.isArray(legacy.products)) {
+        let changed = false;
+        for (const product of legacy.products) {
+          if (ids.includes(String(product.id)) && typeof product.image === "string" && product.image.startsWith("data:image/")) {
+            product.image = "";
+            changed = true;
+          }
+        }
+        if (changed) await env.PHONE_BOOK.put("shared:menu", JSON.stringify(legacy));
+      }
+    }
+    const updatedAt = new Date().toISOString();
+    try { await env.PHONE_BOOK.put("shared:images-updated-at", updatedAt); } catch {}
+    try { await caches.default.delete(new Request(new URL(request.url).origin + "/api/menu?edge-cache=v6", { method: "GET" })); } catch {}
+    return { status: 200, data: { ok: true, removed: ids.length, updatedAt } };
+  }
   if (pathname === "/api/admin/menu") {
     const products = Array.isArray(body.products) ? body.products : [];
     const categories = Array.isArray(body.categories) ? body.categories : [];
+    if (products.some(p => typeof p?.image === "string" && p.image.startsWith("data:image/"))) return { status: 400, data: { ok: false, error: "Фотография должна быть отправлена отдельно и только в формате WebP." } };
     if (products.length > 200 || categories.length > 80) return { status: 400, data: { ok: false, error: "Слишком много товаров или категорий." } };
     const cleanProducts = products.map(p => ({
       id: String(p.id).slice(0, 40), c: String(p.c || "").slice(0, 80),
@@ -1121,7 +1399,7 @@ async function handleAdminApi(request, env, pathname) {
       kbju: String(p.kbju || "").slice(0, 300),
       w: String(p.w ?? "").slice(0, 20),
       wu: String(p.wu || "г").slice(0, 8),
-      image: typeof p.image === "string" && (p.image.startsWith("data:image/") || p.image.includes("/api/menu-image/")) ? p.image : ""
+      image: typeof p.image === "string" && /^\/api\/menu-image\/[A-Za-z0-9_-]+(?:\?.*)?$/.test(p.image) ? p.image : ""
     }));
     if (cleanProducts.some(p => !p.n || !p.c || !p.p)) return { status: 400, data: { ok: false, error: "У каждого товара должны быть название, категория и цена." } };
     const rawStocks = body.productStocks && typeof body.productStocks === "object" && !Array.isArray(body.productStocks) ? body.productStocks : {};
@@ -1257,6 +1535,19 @@ async function handleTelegramWebhook(request, env) {
   if (!message || !sender?.id || message.chat?.type !== "private") return new Response("OK");
 
   const messageText = String(message.text || "").trim();
+  if (!contact && messageText === "ℹ️ Зачем нужен номер?") {
+    await telegramCall(env, "sendMessage", {
+      chat_id: sender.id,
+      text: "ℹ️ Зачем нужен номер телефона?\n\nНомер нужен, чтобы подтвердить ваш контакт и при необходимости связаться с вами по заказу.\n\n🔒 Конфиденциальность: обычно номер и личные данные хранятся не более 24 часов. Если у вас есть незавершённый заказ, данные сохраняются до его выдачи или отмены, чтобы заведение могло выполнить заказ и связаться с вами. Как только заказ завершён, просроченные личные данные удаляются.\n\nСамостоятельно удалить аккаунт можно в настройках профиля приложения. Если есть незавершённый заказ, удаление будет недоступно до его выдачи или отмены. По вопросам заказа: +7 (911) 922-63-36.\n\nНажимая «Подтвердить номер», вы отправляете боту свой контакт через Telegram.",
+      reply_markup: {
+        keyboard: [[{ text: "📱 Подтвердить номер", request_contact: true }], [{ text: "ℹ️ Зачем нужен номер?" }]],
+        resize_keyboard: true,
+        one_time_keyboard: false,
+        is_persistent: true
+      }
+    });
+    return new Response("OK");
+  }
   if (!contact && /^\/start(?:@\w+)?(?:\s+\S+)?$/i.test(messageText)) {
     const saved = await getVerifiedPhoneRecord(env, sender.id);
     if (saved?.phone) {
@@ -1277,9 +1568,10 @@ async function handleTelegramWebhook(request, env) {
         chat_id: sender.id,
         text: "🍗 Добро пожаловать в BROASTED!\n\nЭто официальный бот нашего заведения для доступа к меню и оформления заказов на самовывоз. Здесь вы сможете выбрать блюда, добавить их в корзину и отправить заказ.\n\nЧтобы начать, подтвердите свой номер телефона кнопкой «Подтвердить номер». Это нужно для регистрации и связи по заказу.",
         reply_markup: {
-          keyboard: [[{ text: "📱 Подтвердить номер", request_contact: true }]],
+          keyboard: [[{ text: "📱 Подтвердить номер", request_contact: true }], [{ text: "ℹ️ Зачем нужен номер?" }]],
           resize_keyboard: true,
-          one_time_keyboard: true
+          one_time_keyboard: false,
+          is_persistent: true
         }
       });
     }
@@ -1318,10 +1610,20 @@ async function handleTelegramWebhook(request, env) {
     updatedAt: new Date().toISOString()
   };
   await saveCustomerData(env, sender.id, contactRecord, customerProfile);
+  await telegramCall(env, "sendMessage", {
+    chat_id: sender.id,
+    text: "🔔 <b>Включите уведомления, чтобы не пропустить заказ!</b>\n\nМы будем присылать сюда изменения статуса: заказ принят, готовится и готов к выдаче.\n\nЧтобы получать оповещения со звуком, откройте чат с BROASTED, нажмите на название бота сверху → «Уведомления» и включите их. Также проверьте, что чат не переведён в беззвучный режим.",
+    parse_mode: "HTML", disable_notification: false, disable_web_page_preview: true
+  }).catch(error => console.warn("BROASTED notification prompt failed:", String(error?.message || error).slice(0, 180)));
   const miniAppUrl = String(env.MINI_APP_URL || "https://j86dkqg8nm-lab.github.io/broasted-miniapp/").trim();
   await telegramCall(env, "sendMessage", {
     chat_id: sender.id,
     text: "✅ Номер телефона подтверждён!\n\n🍗 Добро пожаловать в BROASTED!\n\nВсё готово! Выбирай любимые блюда, собирай заказ и наслаждайся хрустящей курочкой.",
+    reply_markup: { remove_keyboard: true }
+  });
+  await telegramCall(env, "sendMessage", {
+    chat_id: sender.id,
+    text: "Откройте меню BROASTED, чтобы выбрать блюда и оформить заказ.",
     reply_markup: {
       inline_keyboard: [[{ text: "🔥 ХОЧУ BROASTED", web_app: { url: miniAppUrl } }]]
     }
@@ -1568,14 +1870,18 @@ export default {
       if (cachedImage) return new Response(cachedImage.body, { status: cachedImage.status, headers: cachedImage.headers });
       const productId = menuImageMatch[1];
       let imageData = "";
-      let contentType = "image/jpeg";
+      let contentType = "image/webp";
       if (env.HISTORY_DB) {
-        await ensureSharedMenuSchema(env);
         const row = await env.HISTORY_DB.prepare(
           "SELECT image_data, content_type FROM menu_product_images WHERE product_id = ?"
         ).bind(productId).first();
         if (row) { imageData = row.image_data || ""; contentType = row.content_type || contentType; }
-      } else {
+      }
+      if (!imageData && env.PHONE_BOOK) {
+        imageData = await env.PHONE_BOOK.get("menu-image:" + productId) || "";
+        contentType = /^data:(image\/[a-zA-Z0-9.+-]+);base64,/.exec(imageData)?.[1] || "image/webp";
+      }
+      if (!imageData && !env.HISTORY_DB) {
         const legacyMenu = await env.PHONE_BOOK.get("shared:menu", "json");
         const product = legacyMenu?.products?.find(item => String(item.id) === productId);
         imageData = typeof product?.image === "string" ? product.image : "";
@@ -1588,15 +1894,65 @@ export default {
       for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
       const imageResponse = new Response(bytes, {
         status: 200,
-        headers: { ...corsHeaders(allowedOrigin), "Content-Type": contentType, "Cache-Control": "public, max-age=86400, s-maxage=86400, immutable" }
+        headers: { ...corsHeaders(allowedOrigin), "Content-Type": contentType, "Cache-Control": "public, max-age=31536000, s-maxage=31536000, immutable" }
       });
       ctx.waitUntil(caches.default.put(imageCacheKey, imageResponse.clone()));
       return imageResponse;
     }
 
+    if (url.pathname === "/api/menu-images" && request.method === "GET") {
+      const version = url.searchParams.get("v") || "1";
+      const bundleCacheKey = new Request(url.origin + "/api/menu-images?bundle-cache-v2=" + encodeURIComponent(version), { method: "GET" });
+      const cachedBundle = await caches.default.match(bundleCacheKey);
+      if (cachedBundle) return new Response(cachedBundle.body, { status: cachedBundle.status, headers: cachedBundle.headers });
+      const images = {};
+      if (env.HISTORY_DB) {
+        const rows = await env.HISTORY_DB.prepare("SELECT product_id, image_data FROM menu_product_images").all();
+        for (const row of rows.results || []) { if (row.image_data) images[String(row.product_id)] = row.image_data; }
+      }
+      if (env.PHONE_BOOK) {
+        const listed = await env.PHONE_BOOK.list({ prefix: "menu-image:", limit: 1000 });
+        for (const key of listed.keys || []) {
+          const id = String(key.name).slice("menu-image:".length);
+          if (!images[id]) {
+            const data = await env.PHONE_BOOK.get(key.name);
+            if (data) images[id] = data;
+          }
+        }
+      }
+      if (!env.HISTORY_DB && !Object.keys(images).length) {
+        const legacyMenu = await env.PHONE_BOOK.get("shared:menu", "json");
+        for (const product of legacyMenu?.products || []) { if (typeof product.image === "string" && product.image.startsWith("data:image/")) images[String(product.id)] = product.image; }
+      }
+      const response = new Response(JSON.stringify({ ok: true, images }), { status: 200, headers: { ...corsHeaders(allowedOrigin), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=31536000, s-maxage=31536000, immutable" } });
+      ctx.waitUntil(caches.default.put(bundleCacheKey, response.clone()));
+      return response;
+    }
+
+    if (url.pathname === "/api/menu-live" && request.method === "GET") {
+      const [meta, stoppedProducts] = await Promise.all([
+        env.HISTORY_DB ? env.HISTORY_DB.prepare("SELECT product_stocks_json FROM menu_metadata WHERE menu_id = 'shared'").first() : Promise.resolve(null),
+        env.PHONE_BOOK.get("shared:stoplist", "json")
+      ]);
+      let workMode = null;
+      if (env.HISTORY_DB) {
+        const row = await env.HISTORY_DB.prepare("SELECT value_json FROM app_settings WHERE setting_key = 'work_mode'").first();
+        try { workMode = row?.value_json ? JSON.parse(row.value_json) : null; } catch {}
+      }
+      if (!workMode) { try { workMode = await env.PHONE_BOOK.get("shared:work-mode", "json"); } catch {} }
+      let legacyMenu = null;
+      if (!env.HISTORY_DB) legacyMenu = await env.PHONE_BOOK.get("shared:menu", "json");
+      let productStocks = {};
+      try { productStocks = meta?.product_stocks_json ? JSON.parse(meta.product_stocks_json) : (legacyMenu?.productStocks || {}); } catch {}
+      return new Response(JSON.stringify({ ok: true, productStocks, stoppedProducts: stoppedProducts || {}, workMode: workMode?.mode || "auto" }), {
+        status: 200,
+        headers: { ...corsHeaders(allowedOrigin), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store, no-cache, must-revalidate" }
+      });
+    }
+
     if (url.pathname === "/api/menu" && request.method === "GET") {
       const cache = caches.default;
-      const cacheKey = new Request(url.origin + "/api/menu?edge-cache=v2", { method: "GET" });
+      const cacheKey = new Request(url.origin + "/api/menu?edge-cache=v6", { method: "GET" });
       const cached = await cache.match(cacheKey);
       if (cached) return new Response(cached.body, { status: cached.status, headers: cached.headers });
       const menu = await getSharedMenu(env);
@@ -1613,9 +1969,9 @@ export default {
       const imageVersion = encodeURIComponent(menu?.updatedAt || "1");
       const products = Array.isArray(menu?.products) ? menu.products.map(product => ({
         ...product,
-        image: product.image ? `/api/menu-image/${encodeURIComponent(String(product.id))}?v=${imageVersion}` : ""
+        image: product.image ? `/api/menu-image/${encodeURIComponent(String(product.id))}?v=${encodeURIComponent(product.imageVersion || imageVersion)}` : ""
       })) : null;
-      const payload = { ok: true, products, categories: menu?.categories || null, productStocks: menu?.productStocks || {}, stoppedProducts, workMode: workMode.mode || "auto", workModeUpdatedAt: workMode.updatedAt || null, updatedAt: menu?.updatedAt || null };
+      const payload = { ok: true, products, categories: menu?.categories || null, productStocks: menu?.productStocks || {}, stoppedProducts, workMode: workMode.mode || "auto", workModeUpdatedAt: workMode.updatedAt || null, updatedAt: menu?.updatedAt || null, imagesUpdatedAt: menu?.imagesUpdatedAt || menu?.updatedAt || null };
       const response = new Response(JSON.stringify(payload), {
         status: 200,
         headers: { ...corsHeaders(allowedOrigin), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=30, s-maxage=300" }
@@ -1624,7 +1980,7 @@ export default {
       return response;
     }
 
-    if ((url.pathname === "/api/admin/work-mode" || url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu" || url.pathname === "/api/admin/stoplist") && request.method === "POST") {
+    if ((url.pathname === "/api/admin/work-mode" || url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu" || url.pathname === "/api/admin/optimize-menu-images" || url.pathname === "/api/admin/cleanup-menu-images" || url.pathname === "/api/admin/stoplist") && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.ADMIN_CHAT_ID || !env.PHONE_BOOK) {
         return json({ ok: false, error: "Админ-сервис ещё не настроен" }, 503, allowedOrigin);
       }
@@ -1643,7 +1999,7 @@ export default {
       if (result.status === 200 && ["/api/admin/menu", "/api/admin/stoplist", "/api/admin/work-mode"].includes(url.pathname)) {
         // Cache invalidation must never turn a successfully saved admin change into a network error.
         try {
-          const cacheKey = new Request(url.origin + "/api/menu?edge-cache=v2", { method: "GET" });
+          const cacheKey = new Request(url.origin + "/api/menu?edge-cache=v6", { method: "GET" });
           await caches.default.delete(cacheKey);
         } catch (error) {
           console.error("BROASTED menu cache invalidation failed:", String(error?.message || error).slice(0, 180));
@@ -1675,7 +2031,8 @@ export default {
           reply_markup: {
             keyboard: [[{ text: "📱 Поделиться моим номером", request_contact: true }]],
             resize_keyboard: true,
-            one_time_keyboard: true
+            one_time_keyboard: false,
+            is_persistent: true
           }
         });
       } catch {
@@ -1700,67 +2057,26 @@ export default {
     }
 
     if (url.pathname === "/api/customer/delete-profile" && request.method === "POST") {
-      if (!env.BOT_TOKEN || !env.PHONE_BOOK) return json({ ok: false, error: "Сервис профилей не настроен" }, 503, allowedOrigin);
+      if (!env.BOT_TOKEN || !env.PHONE_BOOK || !env.HISTORY_DB) return json({ ok: false, error: "Сервис профилей временно недоступен" }, 503, allowedOrigin);
       let body;
       try { body = await request.json(); } catch { return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin); }
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const userId = String(user.id);
+      const activeOrder = await env.HISTORY_DB.prepare(
+        "SELECT order_id, status FROM orders WHERE telegram_id = ? AND status NOT IN ('completed', 'cancelled') LIMIT 1"
+      ).bind(userId).first();
+      if (activeOrder) {
+        return json({ ok: false, error: "Удалить аккаунт сейчас нельзя: у вас есть незавершённый заказ. После его выдачи или отмены удаление станет доступно. Если нужно решить вопрос с заказом, свяжитесь с заведением: +7 (911) 922-63-36." }, 409, allowedOrigin);
+      }
       const now = new Date().toISOString();
-      let orderIds = [];
-      if (env.HISTORY_DB) {
-        const rows = await env.HISTORY_DB.prepare("SELECT order_id FROM orders WHERE telegram_id = ?").bind(userId).all();
-        orderIds = (rows.results || []).map(row => String(row.order_id));
-        // D1 is authoritative: delete personal data first and leave a tombstone.
-        await env.HISTORY_DB.prepare("DELETE FROM orders WHERE telegram_id = ?").bind(userId).run();
-        await env.HISTORY_DB.prepare(
-          "INSERT INTO customer_profiles (telegram_id, phone, name, phone_verified, contact_json, profile_json, created_at, updated_at, deleted_at, phone_expires_at) VALUES (?, '', '', 0, NULL, NULL, ?, ?, ?, NULL) " +
-          "ON CONFLICT(telegram_id) DO UPDATE SET phone='', name='', phone_verified=0, contact_json=NULL, profile_json=NULL, updated_at=excluded.updated_at, deleted_at=excluded.deleted_at, phone_expires_at=NULL"
-        ).bind(userId, now, now, now).run();
-      }
-
-      // KV is only a legacy/cache layer. Its daily quota must never block profile deletion.
-      let kvCleanupComplete = true;
+      let cleanup;
       try {
-        const customerIndex = await env.PHONE_BOOK.get("customer:orders:" + userId, "json");
-        if (Array.isArray(customerIndex)) orderIds.push(...customerIndex.map(String));
-      } catch { kvCleanupComplete = false; }
-      try {
-        for (const prefix of ["order:", "orders:archive:"]) {
-          let cursor;
-          do {
-            const page = await env.PHONE_BOOK.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
-            for (const entry of page.keys || []) {
-              try {
-                const order = await env.PHONE_BOOK.get(entry.name, "json");
-                if (String(order?.telegramId || "") === userId) {
-                  await env.PHONE_BOOK.delete(entry.name);
-                  const id = String(order.orderId || entry.name.slice(prefix.length));
-                  if (id) orderIds.push(id);
-                }
-              } catch { kvCleanupComplete = false; }
-            }
-            cursor = page.list_complete ? undefined : page.cursor;
-          } while (cursor);
-        }
-      } catch { kvCleanupComplete = false; }
-
-      const uniqueOrderIds = [...new Set(orderIds)];
-      for (const id of uniqueOrderIds) {
-        for (const key of ["order:" + id, "orders:archive:" + id, "accepted:" + id]) {
-          try { await env.PHONE_BOOK.delete(key); } catch { kvCleanupComplete = false; }
-        }
+        cleanup = await purgeCustomerPersonalData(env, userId, now);
+      } catch (error) {
+        console.error("BROASTED profile deletion failed:", String(error?.name || "Error"), String(error?.message || ""));
+        return json({ ok: false, error: error?.message || "Не удалось удалить профиль. Попробуйте позже." }, 500, allowedOrigin);
       }
-      try {
-        const globalIndex = await env.PHONE_BOOK.get("orders:index", "json");
-        if (Array.isArray(globalIndex)) {
-          await env.PHONE_BOOK.put("orders:index", JSON.stringify(globalIndex.filter(id => !uniqueOrderIds.includes(String(id)))));
-        }
-      } catch { kvCleanupComplete = false; }
-      for (const key of ["customer:orders:" + userId, "customer:profile:" + userId, "telegram:" + userId]) {
-        try { await env.PHONE_BOOK.delete(key); } catch { kvCleanupComplete = false; }
-      }
-
       let notificationSent = false;
       try {
         const telegramResponse = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/sendMessage", {
@@ -1768,15 +2084,14 @@ export default {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             chat_id: userId,
-            text: "Ваш профиль BROASTED удалён. Персональные данные и история заказов удалены с сервера. Вы можете зарегистрироваться заново в любое время."
+            text: "Ваш профиль BROASTED удалён. Личные данные и записи заказов удалены с сервера."
           })
         });
         notificationSent = telegramResponse.ok;
       } catch (error) {
         console.error("Profile deletion notification failed:", String(error?.name || "Error"));
       }
-
-      return json({ ok: true, deletedOrders: uniqueOrderIds.length, notificationSent, kvCleanupComplete }, 200, allowedOrigin);
+      return json({ ok: true, deletedOrders: cleanup.deletedOrders, notificationSent, kvCleanupComplete: cleanup.kvCleanupComplete }, 200, allowedOrigin);
     }
 
     if (url.pathname === "/api/customer/profile" && request.method === "POST") {
@@ -1824,75 +2139,33 @@ export default {
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const orders = [];
+      const requestedIds = Array.isArray(body.orderIds) ? body.orderIds.map(value => String(value)).filter(value => /^[A-Z0-9-]{4,40}$/.test(value)).slice(0, 100) : [];
+      for (const requestedId of requestedIds) {
+        try {
+          const marker = await env.PHONE_BOOK.get("order-status:" + String(user.id) + ":" + requestedId, "json");
+          if (marker) orders.push(marker);
+        } catch {}
+      }
+      const addStatus = order => {
+        if (!order?.orderId || orders.some(item => String(item.orderId) === String(order.orderId))) return;
+        orders.push({ orderId: String(order.orderId), status: order.status || "pending", statusUpdatedAt: order.statusUpdatedAt || order.createdAt || null, statusHistory: Array.isArray(order.statusHistory) ? order.statusHistory.map(event => ({ status: String(event.status || ""), at: event.at || null })) : [] });
+      };
       if (env.HISTORY_DB) {
         try {
-          const result = await env.HISTORY_DB.prepare(
-            "SELECT order_json FROM orders WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 1000"
-          ).bind(String(user.id)).all();
-          for (const row of result.results || []) {
-            try {
-              const order = JSON.parse(row.order_json);
-              orders.push({
-                orderId: order.orderId,
-                status: order.status || "pending",
-                statusUpdatedAt: order.statusUpdatedAt || order.createdAt,
-                statusHistory: Array.isArray(order.statusHistory) ? order.statusHistory : [],
-                createdAt: order.createdAt,
-                mode: order.mode,
-                pickupTime: order.pickupTime || "ASAP",
-                items: order.items,
-                total: order.total,
-                comment: order.comment
-              });
-            } catch {}
-          }
-        } catch (d1Error) {
-          console.warn("BROASTED customer order list falling back from D1:", String(d1Error?.name || "D1Error"));
-        }
+          const result = await env.HISTORY_DB.prepare("SELECT order_json FROM orders WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 1000").bind(String(user.id)).all();
+          for (const row of result.results || []) { try { addStatus(JSON.parse(row.order_json)); } catch {} }
+        } catch (d1Error) { console.warn("BROASTED customer order status lookup failed:", String(d1Error?.name || "D1Error")); }
         try {
           const listed = await env.PHONE_BOOK.list({ prefix: "order-fallback:", limit: 1000 });
-          const known = new Set(orders.map(order => String(order.orderId)));
-          for (const entry of listed.keys || []) {
-            const order = await env.PHONE_BOOK.get(entry.name, "json");
-            if (!order || String(order.telegramId) !== String(user.id) || known.has(String(order.orderId))) continue;
-            orders.push({
-              orderId: order.orderId, status: order.status || "pending",
-              statusUpdatedAt: order.statusUpdatedAt || order.createdAt,
-              statusHistory: Array.isArray(order.statusHistory) ? order.statusHistory : [],
-              createdAt: order.createdAt, mode: order.mode, pickupTime: order.pickupTime || "ASAP",
-              items: order.items, total: order.total, comment: order.comment
-            });
-          }
-        } catch (kvError) {
-          console.warn("BROASTED customer fallback order list unavailable:", String(kvError?.name || "KVError"));
-        }
-      }
-      if (!env.HISTORY_DB) {
+          for (const entry of listed.keys || []) { const order = await env.PHONE_BOOK.get(entry.name, "json"); if (order && String(order.telegramId) === String(user.id)) addStatus(order); }
+        } catch (kvError) { console.warn("BROASTED customer fallback status lookup unavailable:", String(kvError?.name || "KVError")); }
+      } else {
         let ids = await env.PHONE_BOOK.get("customer:orders:" + String(user.id), "json");
-        if (!Array.isArray(ids)) {
-          const legacyIds = await env.PHONE_BOOK.get("orders:index", "json");
-          ids = (Array.isArray(legacyIds) ? legacyIds : []).filter(Boolean);
-        }
-        for (const id of ids.slice(-1000).reverse()) {
-          const order = await env.PHONE_BOOK.get("order:" + String(id), "json");
-          if (!order || String(order.telegramId || "") !== String(user.id)) continue;
-          orders.push({
-            orderId: order.orderId,
-            status: order.status || "pending",
-            statusUpdatedAt: order.statusUpdatedAt || order.createdAt,
-            statusHistory: Array.isArray(order.statusHistory) ? order.statusHistory : [],
-            createdAt: order.createdAt,
-            mode: order.mode,
-            pickupTime: order.pickupTime || "ASAP",
-            items: order.items,
-            total: order.total,
-            comment: order.comment
-          });
-        }
+        if (!Array.isArray(ids)) { const legacyIds = await env.PHONE_BOOK.get("orders:index", "json"); ids = (Array.isArray(legacyIds) ? legacyIds : []).filter(Boolean); }
+        for (const id of ids.slice(-1000).reverse()) { const order = await env.PHONE_BOOK.get("order:" + String(id), "json"); if (order && String(order.telegramId || "") === String(user.id)) addStatus(order); }
       }
       return json({ ok: true, orders }, 200, allowedOrigin);
     }
-
     if (url.pathname !== "/api/orders" || request.method !== "POST") {
       return json({ ok: false, error: "Not found" }, 404, allowedOrigin);
     }
@@ -1950,12 +2223,24 @@ export default {
     let total = 0;
     const sharedMenu = await getSharedMenu(env);
     const menuCatalog = Object.fromEntries((sharedMenu?.products || []).map(p => [String(p.id), { name: String(p.n || ""), price: Number(p.p) || 0 }]));
+    const liveStocks = sharedMenu?.productStocks && typeof sharedMenu.productStocks === "object" ? sharedMenu.productStocks : {};
+    const liveStops = await env.PHONE_BOOK.get("shared:stoplist", "json") || {};
+    const requestedQuantities = {};
     for (const row of body.items) {
       const id = String(row.id);
       const qty = Number(row.qty);
       const product = menuCatalog[id];
       if (!product || !Number.isInteger(qty) || qty < 1 || qty > 20) {
         return json({ ok: false, error: "В заказе обнаружена некорректная позиция" }, 400, allowedOrigin);
+      }
+      const stopEntry = liveStops[id];
+      if (stopEntry && (!stopEntry.until || Number(stopEntry.until) > Date.now())) {
+        return json({ ok: false, error: "Позиция «" + product.name + "» сейчас недоступна. Обновите меню." }, 409, allowedOrigin);
+      }
+      requestedQuantities[id] = (requestedQuantities[id] || 0) + qty;
+      const stock = liveStocks[id];
+      if (Number.isInteger(stock) && requestedQuantities[id] > stock) {
+        return json({ ok: false, error: "Позиция «" + product.name + "»: доступно только " + stock + " шт. Обновите корзину." }, 409, allowedOrigin);
       }
       items.push({ id, ...product, qty });
       total += product.price * qty;
@@ -1997,6 +2282,34 @@ export default {
     const orderUrl = "https://t.me/BroastedZakaz_bot?startapp=order_" + orderId;
     const adminChatIds = await getAdminChatIds(env);
     const messageTargets = [];
+    const orderRecord = {
+      orderId, status: "pending", createdAt: new Date().toISOString(),
+      telegramId: String(user.id), statusHistory: [],
+      chatId: null, messageId: null, messageTargets,
+      adminChatIds, message, orderUrl, customer, phone, address, comment, mode, pickupTime, items, total,
+      adminNotificationSentAt: null, adminNotificationAttempts: 0,
+      lastReminderAt: Date.now(), reminderCount: 0,
+      expiresAt: isAdminTestOrder ? new Date(Date.now() + 60 * 60 * 1000).toISOString() : null
+    };
+    // Persist the order before any Telegram send. If delivery fails, cron retries from this durable outbox record.
+    await saveOrder(env, orderRecord);
+
+    const customerOrderMessage = [
+      "🍗 <b>Ваш заказ BROASTED создан!</b>",
+      "Номер: <b>" + orderId + "</b>",
+      "Сумма: <b>" + total.toLocaleString("ru-RU") + " ₽</b>",
+      "Статус: ожидает подтверждения заведением.",
+      "",
+      "🔔 <b>ВАЖНО! Включите уведомления BROASTED</b>",
+      "Чтобы не пропустить принятие заказа и сообщение о готовности, откройте этот чат, нажмите на название BROASTED сверху → «Уведомления» и включите их. Проверьте, что чат не стоит на беззвучном режиме."
+    ].join("\\n");
+    await telegramCall(env, "sendMessage", {
+      chat_id: user.id,
+      text: customerOrderMessage,
+      parse_mode: "HTML",
+      disable_notification: false,
+      disable_web_page_preview: true
+    }).catch(error => console.warn("BROASTED customer order notification failed:", String(error?.message || error).slice(0, 180)));
     for (const chatId of adminChatIds) {
       try {
         const sentMessage = await telegramCall(env, "sendMessage", {
@@ -2008,21 +2321,23 @@ export default {
         });
         messageTargets.push({ chatId: String(chatId), messageId: sentMessage.message_id });
       } catch (error) {
-        // A staff member who has not started the bot yet cannot receive private messages.
+        console.warn("BROASTED initial admin notification failed:", String(error?.message || error).slice(0, 180));
       }
     }
-    if (!messageTargets.length) {
-      return json({ ok: false, error: "Не удалось доставить уведомление администраторам. Откройте бота и нажмите Start." }, 502, allowedOrigin);
+    const ownerTarget = messageTargets.find(target => target.chatId === String(env.ADMIN_CHAT_ID));
+    if (!ownerTarget) {
+      orderRecord.messageTargets = messageTargets;
+      orderRecord.adminNotificationAttempts = 1;
+      orderRecord.lastAdminNotificationError = "Telegram пока не подтвердил доставку уведомления владельцу";
+      await saveOrder(env, orderRecord);
+      return json({ ok: false, pendingNotification: true, orderId, error: "Заказ сохранён, но Telegram пока не подтвердил доставку уведомления владельцу. Не отправляйте заказ повторно: бот повторит попытку автоматически." }, 502, allowedOrigin);
     }
-    const ownerTarget = messageTargets.find(target => target.chatId === String(env.ADMIN_CHAT_ID)) || messageTargets[0];
-    const orderRecord = {
-      orderId, status: "pending", createdAt: new Date().toISOString(),
-      telegramId: String(user.id), statusHistory: [],
-      chatId: ownerTarget.chatId, messageId: ownerTarget.messageId, messageTargets,
-      adminChatIds, message, orderUrl, customer, phone, address, comment, mode, pickupTime, items, total,
-      lastReminderAt: Date.now(), reminderCount: 0,
-      expiresAt: isAdminTestOrder ? new Date(Date.now() + 60 * 60 * 1000).toISOString() : null
-    };
+    orderRecord.chatId = ownerTarget.chatId;
+    orderRecord.messageId = ownerTarget.messageId;
+    orderRecord.messageTargets = messageTargets;
+    orderRecord.adminNotificationSentAt = new Date().toISOString();
+    orderRecord.adminNotificationAttempts = 1;
+    delete orderRecord.lastAdminNotificationError;
     await saveOrder(env, orderRecord);
     if (!env.HISTORY_DB) {
       try {
@@ -2055,17 +2370,17 @@ export default {
     await cleanupOldOrders(env, now).catch(() => {});
     await cleanupLegacyCustomerPhoneRecords(env).catch(() => {});
     await migrateCustomerPhoneRetention(env).catch(() => {});
+    await migrateCustomerPersonalDataRetentionV2(env).catch(() => {});
     await cleanupExpiredCustomerPhones(env).catch(() => {});
     await cleanupExpiredTestOrders(env, now).catch(() => {});
     await migrateOrderPiiRetention(env).catch(() => {});
-    await cleanupExpiredOrderPii(env, now).catch(() => {});
     await cleanupUnusedArchiveCopies(env);
     await monitorOrderHistory(env, now).catch(error => console.error('BROASTED history monitor failed', String(error?.message || error).slice(0, 200)));
     let orderIds = [];
     if (env.HISTORY_DB) {
       try {
         const pending = await env.HISTORY_DB.prepare(
-          "SELECT order_id FROM orders WHERE status = 'pending' ORDER BY created_at DESC LIMIT 1000"
+          "SELECT order_id FROM orders WHERE status IN ('pending', 'completed', 'cancelled') ORDER BY created_at DESC LIMIT 1000"
         ).all();
         orderIds = (pending.results || []).map(row => String(row.order_id));
       } catch (d1Error) {
@@ -2088,7 +2403,51 @@ export default {
       const entry = { name: "order:" + String(orderIdFromIndex) };
       const order = await getOrder(env, String(orderIdFromIndex));
       if (!order) continue;
-      await notifyCustomerStatus(env, order);
+      const customerNotificationsDelivered = await notifyCustomerStatus(env, order);
+      if (["completed", "cancelled"].includes(order.status)) {
+        const adminMessageDelivered = await updateTelegramOrderMessages(env, order);
+        if (adminMessageDelivered) {
+          try { await deleteFinishedOrder(env, order); } catch (error) { console.error("BROASTED scheduled final cleanup deferred:", String(error?.message || error).slice(0, 180)); }
+        }
+        continue;
+      }
+      if (!order.adminNotificationSentAt) {
+        const recipients = Array.isArray(order.adminChatIds) && order.adminChatIds.length ? order.adminChatIds : await getAdminChatIds(env);
+        let ownerDelivered = (Array.isArray(order.messageTargets) ? order.messageTargets : []).some(target => String(target.chatId) === String(env.ADMIN_CHAT_ID));
+        const targets = Array.isArray(order.messageTargets) ? [...order.messageTargets] : [];
+        const alreadyDelivered = new Set(targets.map(target => String(target.chatId)));
+        for (const chatId of recipients) {
+          if (alreadyDelivered.has(String(chatId))) continue;
+          try {
+            const sentMessage = await telegramCall(env, "sendMessage", {
+              chat_id: chatId,
+              text: order.message + "\n\n⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>",
+              parse_mode: "HTML",
+              disable_web_page_preview: true,
+              reply_markup: orderKeyboard(order.orderId, order.orderUrl)
+            });
+            targets.push({ chatId: String(chatId), messageId: sentMessage.message_id });
+            alreadyDelivered.add(String(chatId));
+            if (String(chatId) === String(env.ADMIN_CHAT_ID)) ownerDelivered = true;
+          } catch (error) {
+            console.warn("BROASTED queued order notification retry failed:", String(error?.message || error).slice(0, 180));
+          }
+        }
+        order.adminNotificationAttempts = Number(order.adminNotificationAttempts || 0) + 1;
+        order.messageTargets = targets;
+        const ownerTarget = targets.find(target => target.chatId === String(env.ADMIN_CHAT_ID));
+        if (ownerDelivered && ownerTarget) {
+          order.chatId = ownerTarget.chatId;
+          order.messageId = ownerTarget.messageId;
+          order.adminNotificationSentAt = new Date().toISOString();
+          order.lastReminderAt = now;
+          delete order.lastAdminNotificationError;
+        } else {
+          order.lastAdminNotificationError = "Telegram пока не подтвердил доставку уведомления владельцу";
+        }
+        await saveOrder(env, order);
+        if (!ownerDelivered) continue;
+      }
       if (order.status !== "pending" || now - Number(order.lastReminderAt || 0) < 30000) continue;
       const orderId = order.orderId || entry.name.slice("order:".length);
       if (!env.HISTORY_DB && await env.PHONE_BOOK.get("accepted:" + orderId)) continue;
