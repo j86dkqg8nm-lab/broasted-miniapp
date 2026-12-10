@@ -82,17 +82,15 @@ async function verifyTelegramInitData(initData, botToken) {
 }
 
 async function telegramCall(env, method, payload) {
-  // A muted administrator must not receive bot-initiated Telegram messages.
-  if (payload?.chat_id && ["sendMessage", "sendPhoto", "sendDocument", "sendVideo", "sendAudio", "sendAnimation", "sendMediaGroup", "sendLocation", "sendVenue", "sendContact", "sendSticker", "sendPoll", "sendDice", "sendVoice"].includes(method)) {
+  // D1 is the single source of truth for notification mutes; legacy KV mute keys are ignored.
+  if (payload?.chat_id && env.HISTORY_DB &&
+      ["sendMessage", "sendPhoto", "sendDocument", "sendVideo", "sendAudio", "sendAnimation", "sendMediaGroup", "sendLocation", "sendVenue", "sendContact", "sendSticker", "sendPoll", "sendDice", "sendVoice"].includes(method)) {
     const recipient = String(payload.chat_id);
     try {
-      if (env.PHONE_BOOK && await env.PHONE_BOOK.get("admin-notifications-muted:" + recipient)) return null;
-      if (env.HISTORY_DB) {
-        const muted = await env.HISTORY_DB.prepare("SELECT telegram_id FROM admin_notification_mutes WHERE telegram_id = ?").bind(recipient).first();
-        if (muted) return null;
-      }
+      const muted = await env.HISTORY_DB.prepare("SELECT telegram_id FROM admin_notification_mutes WHERE telegram_id = ?").bind(recipient).first();
+      if (muted) return null;
     } catch (error) {
-      try { if (env.PHONE_BOOK && await env.PHONE_BOOK.get("admin-notifications-muted:" + recipient)) return null; } catch {}
+      console.warn("BROASTED notification mute lookup failed open:", String(error?.message || error).slice(0, 120));
     }
   }
   const response = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/" + method, {
@@ -1864,6 +1862,7 @@ export default {
     }
 
     if (url.pathname === "/api/setup-webhook" && request.method === "GET") {
+      if (!hasBotBearer(request, env)) return json({ ok: false, error: "Unauthorized" }, 401, allowedOrigin);
       if (!env.BOT_TOKEN || !env.WEBHOOK_SECRET) {
         return json({ ok: false, error: "Webhook secrets are not configured" }, 503, allowedOrigin);
       }
@@ -1950,13 +1949,18 @@ export default {
         for (const row of rows.results || []) { if (row.image_data) images[String(row.product_id)] = row.image_data; }
       }
       if (env.PHONE_BOOK) {
-        const listed = await env.PHONE_BOOK.list({ prefix: "menu-image:", limit: 1000 });
-        for (const key of listed.keys || []) {
-          const id = String(key.name).slice("menu-image:".length);
-          if (!images[id]) {
-            const data = await env.PHONE_BOOK.get(key.name);
-            if (data) images[id] = data;
+        try {
+          const listed = await env.PHONE_BOOK.list({ prefix: "menu-image:", limit: 1000 });
+          for (const key of listed.keys || []) {
+            const id = String(key.name).slice("menu-image:".length);
+            if (!images[id]) {
+              const data = await env.PHONE_BOOK.get(key.name);
+              if (data) images[id] = data;
+            }
           }
+        } catch (error) {
+          // D1 already supplied the primary image set; KV list quota must not break this endpoint.
+          console.warn("BROASTED KV image bundle listing unavailable:", String(error?.message || error).slice(0, 160));
         }
       }
       if (!env.HISTORY_DB && !Object.keys(images).length) {
