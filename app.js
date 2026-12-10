@@ -217,9 +217,10 @@ async function openLinkedServerOrder(){
    currentAdminAccess=access;
    const toggle=document.getElementById("toggleAdmin");
    const manager=document.getElementById("adminAccessManager");
-   if(toggle){toggle.classList.remove("hidden");toggle.textContent=access.owner?"Панель владельца":"Панель администратора";}
-   if(manager)manager.classList.toggle("hidden",!access.allowed);
-   document.getElementById("adminStaffTab")?.classList.toggle("hidden",!access.allowed);
+   if(toggle){toggle.classList.remove("hidden");toggle.textContent=access.owner?"Панель владельца":access.role==="seller"?"Панель продавца":"Панель администратора";}
+   if(manager)manager.classList.toggle("hidden",access.role==="seller");
+   document.getElementById("adminStaffTab")?.classList.toggle("hidden",access.role==="seller");
+   document.querySelectorAll("[data-admin-tab]").forEach(tab=>tab.classList.toggle("hidden",access.role==="seller"&&!["orders","stock","stop"].includes(tab.dataset.adminTab)));
    document.getElementById("staffNoOwnerNote")?.classList.add("hidden");
   }
   if(!currentAdminAccess?.allowed)throw new Error("У этого аккаунта нет доступа к административной панели.");
