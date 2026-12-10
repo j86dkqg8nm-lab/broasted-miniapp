@@ -1030,7 +1030,7 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
       try { await purgeExpiredCustomerPersonalData(env, String(order.telegramId), now); }
       catch (error) { console.error("BROASTED expired customer data cleanup failed:", String(error?.message || error).slice(0, 180)); }
     }
-    if (adminMessageDelivered) {
+    if (adminMessageDelivered && customerNotificationsDelivered) {
       try { await deleteFinishedOrder(env, order); }
       catch (error) { console.error("BROASTED finished order cleanup deferred:", String(error?.message || error).slice(0, 180)); }
     }
@@ -1643,45 +1643,33 @@ async function handleTelegramWebhook(request, env) {
 
 async function runIntegrityAudit(env) {
   const issues = [];
+  const warnings = [];
   const counts = { orders: 0, acceptedMarkers: 0, telegramUsers: 0, adminPhones: 0, products: 0 };
   const scan = async (prefix, cap = 5000) => {
     const keys = [];
     let cursor;
     let complete = false;
-    while (keys.length < cap) {
-      const page = await env.PHONE_BOOK.list({ prefix, limit: Math.min(1000, cap - keys.length), cursor });
-      keys.push(...(page.keys || []));
-      complete = page.list_complete === true;
-      if (complete || !page.cursor) break;
-      cursor = page.cursor;
+    try {
+      while (keys.length < cap) {
+        const page = await env.PHONE_BOOK.list({ prefix, limit: Math.min(1000, cap - keys.length), cursor });
+        keys.push(...(page.keys || []));
+        complete = page.list_complete === true;
+        if (complete || !page.cursor) break;
+        cursor = page.cursor;
+      }
+      return { keys, complete, available: true };
+    } catch (error) {
+      console.warn("BROASTED integrity KV scan unavailable:", prefix, String(error?.message || error).slice(0, 180));
+      return { keys, complete: false, available: false };
     }
-    return { keys, complete };
   };
   const readJson = async key => {
     try { return await env.PHONE_BOOK.get(key, "json"); }
     catch { return null; }
   };
-
-  const orderScan = await scan("order:");
-  const acceptedScan = await scan("accepted:");
-  const userScan = await scan("telegram:");
-  const adminScan = await scan("admin-phone:");
-  counts.orders = orderScan.keys.length;
-  counts.acceptedMarkers = acceptedScan.keys.length;
-  const telegramUserKeys = userScan.keys.filter(entry => /^telegram:\d+$/.test(entry.name));
-  counts.telegramUsers = telegramUserKeys.length;
-  counts.adminPhones = adminScan.keys.length;
-  if (![orderScan, acceptedScan, userScan, adminScan].every(x => x.complete)) {
-    issues.push("KV_SCAN_LIMIT_REACHED");
-  }
-
-  const orderIds = new Set();
-  for (const entry of orderScan.keys) {
-    const id = entry.name.slice(6);
-    orderIds.add(id);
-    const order = await readJson(entry.name);
-    if (!order || typeof order !== "object") { issues.push("ORDER_JSON_INVALID"); continue; }
-    if (order.orderId !== id) issues.push("ORDER_ID_MISMATCH");
+  const validateOrder = (order, id) => {
+    if (!order || typeof order !== "object") { issues.push("ORDER_JSON_INVALID"); return; }
+    if (String(order.orderId || "") !== String(id)) issues.push("ORDER_ID_MISMATCH");
     if (!["pending", "accepted", "preparing", "ready", "completed", "cancelled"].includes(order.status)) issues.push("ORDER_STATUS_INVALID");
     if (!order.createdAt || !Number.isFinite(Date.parse(order.createdAt))) issues.push("ORDER_DATE_INVALID");
     if (!Array.isArray(order.items) || order.items.length < 1 || order.items.length > 20) issues.push("ORDER_ITEMS_INVALID");
@@ -1692,6 +1680,49 @@ async function runIntegrityAudit(env) {
       }, 0);
       if (!Number.isFinite(calculated) || calculated !== Number(order.total)) issues.push("ORDER_TOTAL_MISMATCH");
     }
+  };
+
+  const [orderScan, acceptedScan, userScan, adminScan] = await Promise.all([
+    scan("order:"), scan("accepted:"), scan("telegram:"), scan("admin-phone:")
+  ]);
+  counts.acceptedMarkers = acceptedScan.keys.length;
+  const telegramUserKeys = userScan.keys.filter(entry => /^telegram:\d+$/.test(entry.name));
+  const orderIds = new Set();
+
+  if (env.HISTORY_DB) {
+    try {
+      const rows = await env.HISTORY_DB.prepare("SELECT order_id, order_json FROM orders").all();
+      counts.orders = (rows.results || []).length;
+      for (const row of rows.results || []) {
+        const id = String(row.order_id || "");
+        orderIds.add(id);
+        let order;
+        try { order = JSON.parse(row.order_json || "null"); }
+        catch { issues.push("ORDER_JSON_INVALID"); continue; }
+        validateOrder(order, id);
+      }
+      const profiles = await env.HISTORY_DB.prepare("SELECT COUNT(*) AS count FROM customer_profiles").first();
+      const adminContacts = await env.HISTORY_DB.prepare("SELECT COUNT(*) AS count FROM admin_contacts").first();
+      counts.telegramUsers = Number(profiles?.count) || 0;
+      counts.adminPhones = Number(adminContacts?.count) || 0;
+    } catch (error) {
+      console.error("BROASTED D1 integrity read failed:", String(error?.message || error).slice(0, 180));
+      issues.push("D1_INTEGRITY_READ_FAILED");
+    }
+    if ([orderScan, acceptedScan, userScan, adminScan].some(x => !x.available)) warnings.push("KV_SCAN_UNAVAILABLE");
+    else if (![orderScan, acceptedScan, userScan, adminScan].every(x => x.complete)) warnings.push("KV_SCAN_LIMIT_REACHED");
+  } else {
+    counts.orders = orderScan.keys.length;
+    counts.telegramUsers = telegramUserKeys.length;
+    counts.adminPhones = adminScan.keys.length;
+    if (![orderScan, acceptedScan, userScan, adminScan].every(x => x.available)) issues.push("KV_SCAN_UNAVAILABLE");
+    else if (![orderScan, acceptedScan, userScan, adminScan].every(x => x.complete)) issues.push("KV_SCAN_LIMIT_REACHED");
+  }
+
+  for (const entry of orderScan.keys) {
+    const id = entry.name.slice(6);
+    orderIds.add(id);
+    validateOrder(await readJson(entry.name), id);
   }
   for (const entry of acceptedScan.keys) {
     const id = entry.name.slice(9);
@@ -1729,7 +1760,8 @@ async function runIntegrityAudit(env) {
     ok: issues.length === 0,
     checkedAt: new Date().toISOString(),
     counts,
-    issues: [...new Set(issues)]
+    issues: [...new Set(issues)],
+    warnings: [...new Set(warnings)]
   };
 }
 
@@ -2266,7 +2298,7 @@ export default {
       "Итого: <b>" + total.toLocaleString("ru-RU") + " ₽</b>",
       "Получение: <b>" + (mode === "pickup" ? "Самовывоз" : "Доставка") + "</b>",
       pickupTime === "ASAP" ? "Время приготовления: <b>Как можно скорее</b>" : "Время приготовления: <b>к " + escapeHtml(pickupTime) + "</b>",
-      mode === "delivery" ? "Адрес: " + escapeHtml(address) : "Адрес самовывоза: ул. Крыленко, 1С",
+      mode === "delivery" ? "Адрес: " + escapeHtml(address) : "Адрес самовывоза: ул. Крыленко, 1АБ",
       "Имя: " + escapeHtml(customer),
       "Телефон: " + escapeHtml(phone),
       comment ? "Комментарий: " + escapeHtml(comment) : "",
@@ -2390,7 +2422,7 @@ export default {
     if (env.HISTORY_DB) {
       try {
         const pending = await env.HISTORY_DB.prepare(
-          "SELECT order_id FROM orders WHERE status IN ('pending', 'completed', 'cancelled') ORDER BY created_at DESC LIMIT 1000"
+          "SELECT order_id FROM orders WHERE status IN ('pending', 'accepted', 'preparing', 'ready', 'completed', 'cancelled') ORDER BY created_at DESC LIMIT 1000"
         ).all();
         orderIds = (pending.results || []).map(row => String(row.order_id));
       } catch (d1Error) {
@@ -2413,10 +2445,10 @@ export default {
       const entry = { name: "order:" + String(orderIdFromIndex) };
       const order = await getOrder(env, String(orderIdFromIndex));
       if (!order) continue;
-      const customerNotificationsDelivered = await notifyCustomerStatus(env, order);
+      const customerNotificationsDelivered = !order.telegramId || await notifyCustomerStatus(env, order);
+      const adminMessageDelivered = await updateTelegramOrderMessages(env, order);
       if (["completed", "cancelled"].includes(order.status)) {
-        const adminMessageDelivered = await updateTelegramOrderMessages(env, order);
-        if (adminMessageDelivered) {
+        if (adminMessageDelivered && customerNotificationsDelivered) {
           try { await deleteFinishedOrder(env, order); } catch (error) { console.error("BROASTED scheduled final cleanup deferred:", String(error?.message || error).slice(0, 180)); }
         }
         continue;
