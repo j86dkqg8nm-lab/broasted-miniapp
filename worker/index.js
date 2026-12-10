@@ -1112,6 +1112,9 @@ async function ensureAdminTelegramSchema(env) {
   await env.HISTORY_DB.prepare(
     "CREATE TABLE IF NOT EXISTS admin_telegram_ids (telegram_id TEXT PRIMARY KEY, added_at TEXT NOT NULL, added_by TEXT)"
   ).run();
+  await env.HISTORY_DB.prepare(
+    "CREATE TABLE IF NOT EXISTS admin_telegram_labels (telegram_id TEXT PRIMARY KEY, label TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT)"
+  ).run();
   return true;
 }
 
@@ -1279,13 +1282,31 @@ async function handleAdminApi(request, env, pathname) {
       await env.HISTORY_DB.prepare(
         "INSERT INTO admin_telegram_ids (telegram_id, added_at, added_by) VALUES (?, ?, ?) ON CONFLICT(telegram_id) DO NOTHING"
       ).bind(telegramId, new Date().toISOString(), String(user.id)).run();
+      const label = String(body.label || "").trim().slice(0, 40);
+      if (label) await env.HISTORY_DB.prepare(
+        "INSERT INTO admin_telegram_labels (telegram_id, label, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT(telegram_id) DO UPDATE SET label = excluded.label, updated_at = excluded.updated_at, updated_by = excluded.updated_by"
+      ).bind(telegramId, label, new Date().toISOString(), String(user.id)).run();
+    } else if (body.action === "label") {
+      const telegramId = String(body.telegramId || "").trim();
+      if (!/^\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Некорректный Telegram ID." } };
+      const exists = await env.HISTORY_DB.prepare("SELECT telegram_id FROM admin_telegram_ids WHERE telegram_id = ?").bind(telegramId).first();
+      if (!exists) return { status: 404, data: { ok: false, error: "Администратор не найден в списке доступа." } };
+      const label = String(body.label || "").trim().slice(0, 40);
+      if (label) {
+        await env.HISTORY_DB.prepare(
+          "INSERT INTO admin_telegram_labels (telegram_id, label, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT(telegram_id) DO UPDATE SET label = excluded.label, updated_at = excluded.updated_at, updated_by = excluded.updated_by"
+        ).bind(telegramId, label, new Date().toISOString(), String(user.id)).run();
+      } else {
+        await env.HISTORY_DB.prepare("DELETE FROM admin_telegram_labels WHERE telegram_id = ?").bind(telegramId).run();
+      }
     } else if (body.action === "remove") {
       const telegramId = String(body.telegramId || "").trim();
       if (!/^\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Некорректный Telegram ID." } };
+      await env.HISTORY_DB.prepare("DELETE FROM admin_telegram_labels WHERE telegram_id = ?").bind(telegramId).run();
       await env.HISTORY_DB.prepare("DELETE FROM admin_telegram_ids WHERE telegram_id = ?").bind(telegramId).run();
     }
     const result = await env.HISTORY_DB.prepare(
-      "SELECT telegram_id AS telegramId, added_at AS addedAt FROM admin_telegram_ids ORDER BY added_at DESC LIMIT 500"
+      "SELECT a.telegram_id AS telegramId, a.added_at AS addedAt, COALESCE(l.label, '') AS label FROM admin_telegram_ids a LEFT JOIN admin_telegram_labels l ON l.telegram_id = a.telegram_id ORDER BY a.added_at DESC LIMIT 500"
     ).all();
     return { status: 200, data: { ok: true, contacts: result.results || [] } };
   }
