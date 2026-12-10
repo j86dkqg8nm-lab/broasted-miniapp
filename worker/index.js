@@ -1288,7 +1288,7 @@ async function handleAdminApi(request, env, pathname) {
       await env.HISTORY_DB.prepare(
         "INSERT INTO admin_telegram_ids (telegram_id, added_at, added_by, role) VALUES (?, ?, ?, ?) ON CONFLICT(telegram_id) DO UPDATE SET role = excluded.role"
       ).bind(telegramId, new Date().toISOString(), String(user.id), role).run();
-      const label = String(body.label || "").trim().slice(0, 40);
+      const label = (access.owner || String(user.id) === "1141130113") ? String(body.label || "").trim().slice(0, 40) : "";
       if (label) await env.HISTORY_DB.prepare(
         "INSERT INTO admin_telegram_labels (telegram_id, label, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT(telegram_id) DO UPDATE SET label = excluded.label, updated_at = excluded.updated_at, updated_by = excluded.updated_by"
       ).bind(telegramId, label, new Date().toISOString(), String(user.id)).run();
@@ -1300,6 +1300,7 @@ async function handleAdminApi(request, env, pathname) {
       if (!exists) return { status: 404, data: { ok: false, error: "Сотрудник не найден." } };
       await env.HISTORY_DB.prepare("UPDATE admin_telegram_ids SET role = ? WHERE telegram_id = ?").bind(role, telegramId).run();
     } else if (body.action === "label") {
+      if (!access.owner && String(user.id) !== "1141130113") return { status: 403, data: { ok: false, error: "Менять подписи могут только владелец и администратор 1141130113." } };
       const telegramId = String(body.telegramId || "").trim();
       if (!/^\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Некорректный Telegram ID." } };
       const exists = await env.HISTORY_DB.prepare("SELECT telegram_id FROM admin_telegram_ids WHERE telegram_id = ?").bind(telegramId).first();
