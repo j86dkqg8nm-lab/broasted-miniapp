@@ -1622,14 +1622,14 @@ async function handleTelegramWebhook(request, env) {
   const miniAppUrl = String(env.MINI_APP_URL || "https://j86dkqg8nm-lab.github.io/broasted-miniapp/").trim();
   await telegramCall(env, "sendMessage", {
     chat_id: sender.id,
-    text: "✅ Номер телефона подтверждён!\\n\\n🍗 Добро пожаловать в BROASTED!\\n\\nВсё готово! Выбирай любимые блюда, собирай заказ и наслаждайся хрустящей курочкой.\\n\\nОткройте меню BROASTED, чтобы выбрать блюда и оформить заказ.",
+    text: "✅ Номер телефона подтверждён!\n\n🍗 Добро пожаловать в BROASTED!\n\nВсё готово! Выбирай любимые блюда, собирай заказ и наслаждайся хрустящей курочкой.\n\nОткройте меню BROASTED, чтобы выбрать блюда и оформить заказ.",
     reply_markup: {
       inline_keyboard: [[{ text: "🔥 ХОЧУ BROASTED", web_app: { url: miniAppUrl } }]]
     }
   });
   await telegramCall(env, "sendMessage", {
     chat_id: sender.id,
-    text: "🔔 <b>Включите уведомления BROASTED!</b>\\n\\nЧтобы не пропустить принятие заказа и сообщение о готовности, откройте этот чат, нажмите на название BROASTED сверху → «Уведомления» и включите звук. Проверьте, что чат не переведён в беззвучный режим.",
+    text: "🔔 <b>Включите уведомления BROASTED!</b>\n\nЧтобы не пропустить принятие заказа и сообщение о готовности, откройте этот чат, нажмите на название BROASTED сверху → «Уведомления» и включите звук. Проверьте, что чат не переведён в беззвучный режим.",
     parse_mode: "HTML",
     disable_notification: false,
     disable_web_page_preview: true,
