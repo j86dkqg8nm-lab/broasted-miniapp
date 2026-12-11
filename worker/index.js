@@ -1303,7 +1303,8 @@ async function handleAdminApi(request, env, pathname) {
       if (!access.owner && String(user.id) !== "1141130113") return { status: 403, data: { ok: false, error: "Менять подписи могут только владелец и администратор 1141130113." } };
       const telegramId = String(body.telegramId || "").trim();
       if (!/^\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Некорректный Telegram ID." } };
-      const exists = await env.HISTORY_DB.prepare("SELECT telegram_id FROM admin_telegram_ids WHERE telegram_id = ?").bind(telegramId).first();
+      const isOwnerAccount = telegramId === String(env.ADMIN_CHAT_ID || "");
+      const exists = isOwnerAccount ? true : await env.HISTORY_DB.prepare("SELECT telegram_id FROM admin_telegram_ids WHERE telegram_id = ?").bind(telegramId).first();
       if (!exists) return { status: 404, data: { ok: false, error: "Администратор не найден в списке доступа." } };
       const label = String(body.label || "").trim().slice(0, 40);
       if (label) {
