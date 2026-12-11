@@ -1293,6 +1293,7 @@ async function handleAdminApi(request, env, pathname) {
         "INSERT INTO admin_telegram_labels (telegram_id, label, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT(telegram_id) DO UPDATE SET label = excluded.label, updated_at = excluded.updated_at, updated_by = excluded.updated_by"
       ).bind(telegramId, label, new Date().toISOString(), String(user.id)).run();
     } else if (body.action === "role") {
+      if (!access.owner && String(user.id) !== "1141130113") return { status: 403, data: { ok: false, error: "Менять должности могут только владелец и администратор 1141130113." } };
       const telegramId = String(body.telegramId || "").trim();
       const role = body.role === "seller" ? "seller" : body.role === "admin" ? "admin" : "";
       if (!/^\d{5,20}$/.test(telegramId) || !role) return { status: 400, data: { ok: false, error: "Некорректная роль или Telegram ID." } };
