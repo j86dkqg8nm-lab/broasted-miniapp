@@ -965,8 +965,8 @@ function renderAdmin(){
   const lines=(order.items||[]).map(item=>'<div class="row"><span>'+safeText(item.name)+' × '+Number(item.qty||0)+'</span><b>'+money(Number(item.price||0)*Number(item.qty||0))+'</b></div>').join("");
   const action=orderNextAction(order.status);
   const seller=currentAdminAccess?.role==="seller";
-  const controls=action&&(!seller||action[0]==="accepted")?'<button data-order-status="'+safeText(order.orderId)+'" data-next-status="'+action[0]+'">'+(seller&&action[0]==="accepted"?"Принять заказ":action[1])+'</button>':"";
-  const cancelButton=!seller&&!["completed","cancelled"].includes(order.status)?'<button data-cancel-order="'+safeText(order.orderId)+'">Отменить</button>':"";
+  const controls=action?'<button data-order-status="'+safeText(order.orderId)+'" data-next-status="'+action[0]+'">'+action[1]+'</button>':"";
+  const cancelButton=!["completed","cancelled"].includes(order.status)?'<button data-order-status="'+safeText(order.orderId)+'" data-next-status="cancelled">Отменить</button>':"";
   return '<article class="admin-order" id="order-card-'+safeText(order.orderId)+'"><h3>'+safeText(order.orderId)+' · <span class="status">'+orderStatusLabel(order.status)+'</span></h3><div class="muted">'+safeText(new Date(order.createdAt).toLocaleString("ru-RU"))+' · '+(order.mode==="delivery"?"Доставка":"Самовывоз")+(order.pickupTime&&order.pickupTime!=="ASAP"?' · Приготовить к '+safeText(order.pickupTime):' · Как можно скорее')+'</div>'+lines+'<div class="row"><b>Итого</b><b>'+money(order.total)+'</b></div><div class="muted">Клиент: '+safeText(order.customer)+' · '+safeText(order.phone)+'</div>'+(order.mode==="delivery"&&order.address?'<div class="muted">Адрес: '+safeText(order.address)+'</div>':'')+(order.comment?'<div class="muted">Комментарий: '+safeText(order.comment)+'</div>':'')+'<div class="admin-actions">'+controls+cancelButton+'</div></article>';
  }).join("");
 }
