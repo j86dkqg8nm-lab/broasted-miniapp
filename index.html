@@ -539,7 +539,7 @@ header .work-status.closed{color:#ffd7dc;background:#2b171b;border-color:#66313b
  .quick-link,.chip,.food img,.buy .add,.buy .favorite-btn{transition:none}
 }
 
-</style><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous" defer></script><script src="https://telegram.org/js/telegram-web-app.js" defer></script><script src="./app.js?v=20261211-staff-management6" defer></script>
+</style><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous" defer></script><script src="https://telegram.org/js/telegram-web-app.js" defer></script><script src="./app.js?v=20261211-private-staff7" defer></script>
 </head>
 <body>
 
@@ -619,7 +619,7 @@ header .work-status.closed{color:#ffd7dc;background:#2b171b;border-color:#66313b
   <div class="choice" style="margin-top:10px"><button data-work-mode="auto" class="selected">По расписанию</button><button data-work-mode="open">Открыть вручную</button><button data-work-mode="closed">Закрыть вручную</button></div>
  </div>
  <div class="admin-screen hidden" data-admin-screen="staff">
-  <div id="adminAccessManager" class="stop-manager hidden"><div class="section">Доступ к админ-панели</div><p class="muted">Добавляй сотрудников по их Telegram ID. Номер телефона для доступа не нужен. Бот не отправляет уведомление при добавлении.</p><div id="staffAddControls" class="hidden" style="display:flex;gap:8px;align-items:center"><input class="field" id="adminTelegramIdInput" type="text" inputmode="numeric" placeholder="Telegram ID" style="flex:1;min-width:0"><input class="field" id="adminTelegramLabelInput" type="text" maxlength="40" placeholder="Подпись (например, Старший смены)" style="flex:1;min-width:0"><select class="field" id="newStaffRole" style="flex:1;min-width:110px"><option value="admin">Администратор</option><option value="seller">Продавец</option></select><button class="primary" id="addAdminTelegramId" type="button">Добавить</button></div><div id="adminContactsList"></div></div>
+  <div id="adminAccessManager" class="stop-manager hidden"><div class="section">Доступ к админ-панели</div><p class="muted" id="staffManagementNote">Добавляй сотрудников по их Telegram ID. Номер телефона для доступа не нужен. Бот не отправляет уведомление при добавлении.</p><div id="staffAddControls" class="hidden" style="display:flex;gap:8px;align-items:center"><input class="field" id="adminTelegramIdInput" type="text" inputmode="numeric" placeholder="Telegram ID" style="flex:1;min-width:0"><input class="field" id="adminTelegramLabelInput" type="text" maxlength="40" placeholder="Подпись (например, Старший смены)" style="flex:1;min-width:0"><select class="field" id="newStaffRole" style="flex:1;min-width:110px"><option value="admin">Администратор</option><option value="seller">Продавец</option></select><button class="primary" id="addAdminTelegramId" type="button">Добавить</button></div><div id="adminContactsList"></div></div>
   <p class="muted" id="staffNoOwnerNote">Управление списком сотрудников доступно только владельцу.</p>
  </div>
 </section>
