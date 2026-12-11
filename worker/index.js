@@ -1316,6 +1316,9 @@ async function handleAdminApi(request, env, pathname) {
     } else if (body.action === "remove") {
       const telegramId = String(body.telegramId || "").trim();
       if (!/^\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Некорректный Telegram ID." } };
+      if (telegramId === String(user.id) && !access.owner && String(user.id) !== "1141130113") {
+        return { status: 403, data: { ok: false, error: "Обычный администратор не может удалить сам себя из администрации. Обратитесь к владельцу." } };
+      }
       await env.HISTORY_DB.prepare("DELETE FROM admin_telegram_labels WHERE telegram_id = ?").bind(telegramId).run();
       await env.HISTORY_DB.prepare("DELETE FROM admin_telegram_ids WHERE telegram_id = ?").bind(telegramId).run();
     }
