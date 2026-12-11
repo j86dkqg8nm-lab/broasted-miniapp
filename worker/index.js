@@ -1326,7 +1326,10 @@ async function handleAdminApi(request, env, pathname) {
     const result = await env.HISTORY_DB.prepare(
       "SELECT a.telegram_id AS telegramId, a.added_at AS addedAt, COALESCE(a.role, 'admin') AS role, COALESCE(l.label, '') AS label FROM admin_telegram_ids a LEFT JOIN admin_telegram_labels l ON l.telegram_id = a.telegram_id ORDER BY a.added_at DESC LIMIT 500"
     ).all();
-    return { status: 200, data: { ok: true, contacts: result.results || [] } };
+    const ownerId = String(env.ADMIN_CHAT_ID || "");
+    const contacts = (result.results || []).filter(item => String(item.telegramId) !== ownerId);
+    if (ownerId) contacts.unshift({ telegramId: ownerId, addedAt: null, role: "owner", label: "Владелец", owner: true });
+    return { status: 200, data: { ok: true, contacts } };
   }
   if (pathname === "/api/admin/stock") {
     const productId = String(body.productId || "").slice(0, 40);
