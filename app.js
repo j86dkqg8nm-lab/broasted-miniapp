@@ -162,8 +162,6 @@ async function initAdminAccess(){
   document.getElementById("adminStaffTab")?.classList.toggle("hidden",!canManageStaff);
   document.getElementById("adminTelegramLabelInput")?.classList.toggle("hidden",!canManageStaff);
   document.querySelectorAll("[data-admin-tab]").forEach(tab=>tab.classList.toggle("hidden",seller&&!["orders","stock","stop"].includes(tab.dataset.adminTab)));
-  manager.classList.toggle("hidden",seller);
-  document.getElementById("adminStaffTab").classList.toggle("hidden",seller);
   document.getElementById("staffNoOwnerNote").classList.add("hidden");
  }catch(error){currentAdminAccess=null;}
 }
@@ -224,10 +222,13 @@ async function openLinkedServerOrder(){
    const access=await adminApi("/api/admin/access");
    currentAdminAccess=access;
    const toggle=document.getElementById("toggleAdmin");
-   const manager=document.getElementById("adminAccessManager");
+   const canManageStaff=!!access.owner||String(access.telegramId||"")==="1141130113";
    if(toggle){toggle.classList.remove("hidden");toggle.textContent=access.owner?"Панель владельца":access.role==="seller"?"Панель продавца":"Панель администратора";}
-   if(manager)manager.classList.toggle("hidden",access.role==="seller");
-   document.getElementById("adminStaffTab")?.classList.toggle("hidden",access.role==="seller");
+   document.getElementById("adminAccessManager")?.classList.toggle("hidden",!canManageStaff);
+   document.getElementById("adminStaffTab")?.classList.toggle("hidden",!canManageStaff);
+   document.getElementById("staffAddControls")?.classList.toggle("hidden",!canManageStaff);
+   document.getElementById("staffManagementNote")?.classList.toggle("hidden",!canManageStaff);
+   document.getElementById("adminTelegramLabelInput")?.classList.toggle("hidden",!canManageStaff);
    document.querySelectorAll("[data-admin-tab]").forEach(tab=>tab.classList.toggle("hidden",access.role==="seller"&&!["orders","stock","stop"].includes(tab.dataset.adminTab)));
    document.getElementById("staffNoOwnerNote")?.classList.add("hidden");
   }
