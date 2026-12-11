@@ -937,21 +937,28 @@ async function updateTelegramOrderMessages(env, order) {
   return allDelivered;
 }
 
+async function cleanupLegacyOrderStatusMarkers(env) {
+  const doneKey = "orders:status-markers:cleanup:v1:done";
+  if (await env.PHONE_BOOK.get(doneKey)) return;
+  let cursor;
+  do {
+    const page = await env.PHONE_BOOK.list({ prefix: "order-status:", limit: 500, ...(cursor ? { cursor } : {}) });
+    for (const entry of page.keys || []) {
+      await env.PHONE_BOOK.delete(entry.name);
+    }
+    cursor = page.list_complete ? null : page.cursor;
+    if (!page.list_complete && !cursor) throw new Error("KV status-marker cleanup returned no continuation cursor");
+  } while (cursor);
+  await env.PHONE_BOOK.put(doneKey, "1");
+}
+
 async function deleteFinishedOrder(env, order) {
   if (!order?.orderId || !["completed", "cancelled"].includes(order.status)) return false;
   const orderId = String(order.orderId);
   const telegramId = String(order.telegramId || "");
-  // Keep only a small, short-lived status marker so the buyer's local history can update.
-  if (telegramId && env.PHONE_BOOK) {
-    const marker = {
-      orderId,
-      status: order.status,
-      statusUpdatedAt: order.statusUpdatedAt || new Date().toISOString(),
-      statusHistory: Array.isArray(order.statusHistory) ? order.statusHistory.map(event => ({ status: String(event.status || ""), at: event.at || null })) : []
-    };
-    await env.PHONE_BOOK.put("order-status:" + telegramId + ":" + orderId, JSON.stringify(marker), { expirationTtl: 30 * 24 * 60 * 60 });
-  }
   if (env.PHONE_BOOK) {
+    // Finished orders leave no order data or status-history markers in KV.
+    if (telegramId) await env.PHONE_BOOK.delete("order-status:" + telegramId + ":" + orderId);
     // Remove every KV copy before deleting the D1 source; otherwise a fallback could resurrect the order.
     for (const key of ["order:" + orderId, "order-fallback:" + orderId, "accepted:" + orderId]) {
       await env.PHONE_BOOK.delete(key);
@@ -2514,6 +2521,7 @@ export default {
   async scheduled(controller, env, ctx) {
     if (!env.PHONE_BOOK || !env.BOT_TOKEN) return;
     const now = Date.now();
+    await cleanupLegacyOrderStatusMarkers(env).catch(error => console.error("BROASTED legacy status-marker cleanup deferred:", String(error?.message || error).slice(0, 180)));
     await cleanupOldOrders(env, now).catch(() => {});
     await cleanupLegacyCustomerPhoneRecords(env).catch(() => {});
     await migrateCustomerPhoneRetention(env).catch(() => {});
