@@ -847,7 +847,8 @@ function orderKeyboard(orderId, orderUrl, status = "pending") {
   const action = actions[status];
   return { inline_keyboard: [
     [{ text: "📲 Открыть заказ", url: orderUrl }],
-    ...(action ? [[{ text: action[1], callback_data: "status:" + orderId + ":" + action[0] }]] : [])
+    ...(action ? [[{ text: action[1], callback_data: "status:" + orderId + ":" + action[0] }]] : []),
+    ...(status !== "completed" && status !== "cancelled" ? [[{ text: "❌ Отменить заказ", callback_data: "status:" + orderId + ":cancelled" }]] : [])
   ] };
 }
 
@@ -1549,9 +1550,6 @@ async function handleAdminApi(request, env, pathname) {
   }
   if (pathname === "/api/admin/status") {
     const requestedStatus = String(body.status || "");
-    if (!access.owner && access.role === "seller" && requestedStatus !== "accepted") {
-      return { status: 403, data: { ok: false, error: "Продавец может только принимать новые заказы." } };
-    }
     const result = await updateOrderStatus(env, orderId, requestedStatus);
     const statusCode = result.ok ? 200 : (result.notFound ? 404 : 400);
     return { status: statusCode, data: result };
@@ -1572,7 +1570,7 @@ async function handleTelegramWebhook(request, env) {
     const callbackChatId = String(callback.message?.chat?.id || "");
     const callbackUserId = String(callback.from?.id || "");
     const callbackData = String(callback.data || "");
-    const statusMatch = /^status:(BR-[A-Za-z0-9-]{4,24}):(accepted|preparing|ready|completed)$/.exec(callbackData);
+    const statusMatch = /^status:(BR-[A-Za-z0-9-]{4,24}):(accepted|preparing|ready|completed|cancelled)$/.exec(callbackData);
     const legacyAcceptMatch = /^accept:(BR-[A-Za-z0-9-]{4,24})$/.exec(callbackData);
     const orderId = statusMatch?.[1] || legacyAcceptMatch?.[1];
     const nextStatus = statusMatch?.[2] || (legacyAcceptMatch ? "accepted" : null);
@@ -1581,11 +1579,10 @@ async function handleTelegramWebhook(request, env) {
     // Other private chats require the clicking Telegram user to have verified admin access.
     const isConfiguredAdminChat = callbackChatId && callbackChatId === String(env.ADMIN_CHAT_ID || "");
     const isVerifiedAdminPrivateChat = callbackChatId && callbackChatId === callbackUserId && access.allowed;
-    if (!orderId || !nextStatus || (!isConfiguredAdminChat && !isVerifiedAdminPrivateChat) ||
-        (access.role === "seller" && nextStatus !== "accepted")) {
+    if (!orderId || !nextStatus || (!isConfiguredAdminChat && !isVerifiedAdminPrivateChat)) {
       await telegramCall(env, "answerCallbackQuery", {
         callback_query_id: callback.id,
-        text: access.role === "seller" ? "Продавец может только принимать новые заказы." : "Нет доступа к изменению статуса заказа.",
+        text: "Нет доступа к изменению статуса заказа.",
         show_alert: true
       }).catch(() => {});
       return new Response("OK");
@@ -1598,7 +1595,8 @@ async function handleTelegramWebhook(request, env) {
       accepted: "Заказ принят.",
       preparing: "Заказ переведён в приготовление.",
       ready: "Заказ отмечен готовым.",
-      completed: "Заказ отмечен как выданный."
+      completed: "Заказ отмечен как выданный.",
+      cancelled: "Заказ отменён."
     };
     await telegramCall(env, "answerCallbackQuery", {
       callback_query_id: callback.id,
