@@ -1323,7 +1323,7 @@ async function handleAdminApi(request, env, pathname) {
         return { status: 403, data: { ok: false, error: "Удалять сотрудников могут только владелец и администратор 1141130113." } };
       }
       const telegramId = String(body.telegramId || "").trim();
-      if (!/^\\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Некорректный Telegram ID." } };
+      if (!/^\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Некорректный Telegram ID." } };
       if (telegramId === String(user.id)) return { status: 403, data: { ok: false, error: "Нельзя удалить собственный аккаунт. Это вы." } };
       await env.HISTORY_DB.prepare("DELETE FROM admin_telegram_labels WHERE telegram_id = ?").bind(telegramId).run();
       await env.HISTORY_DB.prepare("DELETE FROM admin_telegram_ids WHERE telegram_id = ?").bind(telegramId).run();
