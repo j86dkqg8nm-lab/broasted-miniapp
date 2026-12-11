@@ -1328,7 +1328,7 @@ async function handleAdminApi(request, env, pathname) {
     ).all();
     const ownerId = String(env.ADMIN_CHAT_ID || "");
     const contacts = (result.results || []).filter(item => String(item.telegramId) !== ownerId);
-    if (ownerId) contacts.unshift({ telegramId: ownerId, addedAt: null, role: "owner", label: "Владелец", owner: true });
+    if (ownerId) contacts.unshift({ telegramId: ownerId, addedAt: null, role: "owner", label: "Администратор", owner: true });
     return { status: 200, data: { ok: true, contacts } };
   }
   if (pathname === "/api/admin/stock") {
