@@ -1281,6 +1281,7 @@ async function handleAdminApi(request, env, pathname) {
     const hasD1 = await ensureAdminTelegramSchema(env);
     if (!hasD1) return { status: 503, data: { ok: false, error: "База списка администраторов недоступна." } };
     if (body.action === "add") {
+      if (!access.owner && String(user.id) !== "1141130113") return { status: 403, data: { ok: false, error: "Добавлять сотрудников могут только владелец и администратор 1141130113." } };
       const telegramId = String(body.telegramId || "").trim();
       if (!/^\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Введите корректный Telegram ID." } };
       if (telegramId === String(env.ADMIN_CHAT_ID || "")) return { status: 400, data: { ok: false, error: "Владелец уже имеет полный доступ." } };
