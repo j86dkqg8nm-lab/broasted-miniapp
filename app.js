@@ -154,8 +154,10 @@ async function initAdminAccess(){
   toggle.classList.remove("hidden");
   toggle.textContent=result.owner?"Панель владельца":result.role==="seller"?"Панель продавца":"Панель администратора";
   const seller=result.role==="seller";
-  const canEditLabels=!!result.owner||String(result.telegramId||"")==="1141130113";
-  document.getElementById("adminTelegramLabelInput")?.classList.toggle("hidden",!canEditLabels);
+  const canManageStaff=!!result.owner||String(result.telegramId||"")==="1141130113";
+  const canEditLabels=canManageStaff;
+  document.getElementById("staffAddControls")?.classList.toggle("hidden",!canManageStaff);
+  document.getElementById("adminTelegramLabelInput")?.classList.toggle("hidden",!canManageStaff);
   document.querySelectorAll("[data-admin-tab]").forEach(tab=>tab.classList.toggle("hidden",seller&&!["orders","stock","stop"].includes(tab.dataset.adminTab)));
   manager.classList.toggle("hidden",seller);
   document.getElementById("adminStaffTab").classList.toggle("hidden",seller);
