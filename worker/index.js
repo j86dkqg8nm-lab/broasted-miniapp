@@ -1296,6 +1296,7 @@ async function handleAdminApi(request, env, pathname) {
       const telegramId = String(body.telegramId || "").trim();
       const role = body.role === "seller" ? "seller" : body.role === "admin" ? "admin" : "";
       if (!/^\d{5,20}$/.test(telegramId) || !role) return { status: 400, data: { ok: false, error: "Некорректная роль или Telegram ID." } };
+      if (telegramId === String(user.id)) return { status: 403, data: { ok: false, error: "Нельзя менять собственную должность. Попросите другого администратора." } };
       const exists = await env.HISTORY_DB.prepare("SELECT telegram_id FROM admin_telegram_ids WHERE telegram_id = ?").bind(telegramId).first();
       if (!exists) return { status: 404, data: { ok: false, error: "Сотрудник не найден." } };
       await env.HISTORY_DB.prepare("UPDATE admin_telegram_ids SET role = ? WHERE telegram_id = ?").bind(role, telegramId).run();
