@@ -2530,7 +2530,7 @@ export default {
       "",
       "Итого: <b>" + total.toLocaleString("ru-RU") + " ₽</b>",
       "Получение: <b>" + (mode === "pickup" ? "Самовывоз" : "Доставка") + "</b>",
-      pickupTime === "ASAP" ? "Время приготовления: <b>Как можно скорее</b>" : "Время приготовления: <b>к " + escapeHtml(pickupTime) + "</b>",
+      pickupTime === "ASAP" ? "Желаемое время получения: <b>Как можно скорее</b>" : "Желаемое время получения: <b>к " + escapeHtml(pickupTime) + "</b>",
       mode === "delivery"
         ? "Адрес: " + escapeHtml(address) + (deliveryPoint ? "\nКарта: https://yandex.ru/maps/?pt=" + encodeURIComponent(deliveryPoint.lon + "," + deliveryPoint.lat) + "&z=17&l=map" : "")
         : "Адрес самовывоза: ул. Крыленко, 1АБ",
