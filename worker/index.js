@@ -2427,7 +2427,7 @@ export default {
       const entrance = String(input.entrance || "").trim().slice(0, 24);
       const floor = String(input.floor || "").trim().slice(0, 24);
       const apartment = String(input.apartment || "").trim().slice(0, 24);
-      const numericDetailPattern = /^\\d+[А-Яа-яA-Za-z]?$/;
+      const numericDetailPattern = /^\d+[А-Яа-яA-Za-z]?$/;
       if ([entrance, floor, apartment].some(value => value && !numericDetailPattern.test(value))) {
         return json({ ok: false, error: "Подъезд, этаж и квартира должны содержать цифры; в конце можно добавить одну букву." }, 400, allowedOrigin);
       }
