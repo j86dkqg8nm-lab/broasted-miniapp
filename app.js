@@ -825,6 +825,7 @@ function saveDeliveryAddress(){try{const values={};addressFieldIds.forEach(id=>{
 function restoreDeliveryAddress(){try{const saved=JSON.parse(localStorage.getItem(DELIVERY_ADDRESS_KEY)||"null");if(!saved||typeof saved!=="object")return;addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el&&typeof saved[id]==="string")el.value=saved[id];});selectedStreet=typeof saved.selectedStreet==="string"?saved.selectedStreet:streetInput.value.trim();selectedHouse=houseInput.value.trim();selectedDeliveryPoint=saved.deliveryPoint&&Number.isFinite(Number(saved.deliveryPoint.lat))&&Number.isFinite(Number(saved.deliveryPoint.lon))?{lat:Number(saved.deliveryPoint.lat),lon:Number(saved.deliveryPoint.lon)}:null;}catch{}}
 restoreDeliveryAddress();
 addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el)el.addEventListener("input",saveDeliveryAddress);});
+[entranceInput,floorInput,apartmentInput].forEach(el=>el.addEventListener("input",()=>{const value=el.value.replace(/[^0-9А-Яа-яA-Za-z]/g,"");const match=/^(\\d+)([А-Яа-яA-Za-z]?)/.exec(value);el.value=match?match[1]+match[2]:"";saveDeliveryAddress();}));
 window.addEventListener("pagehide",saveDeliveryAddress);
 const SAVED_ADDRESSES_KEY="broasted_saved_addresses_v1"+identitySuffix();
 function loadNamedAddresses(){try{const list=JSON.parse(localStorage.getItem(SAVED_ADDRESSES_KEY)||"[]");return Array.isArray(list)?list.filter(x=>x&&typeof x.name==="string"&&x.values&&typeof x.values==="object"):[];}catch{return [];}}
