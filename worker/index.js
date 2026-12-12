@@ -25,6 +25,34 @@ function escapeHtml(value) {
   }[ch]));
 }
 
+
+function deliveryPointInRing(point, ring) {
+  const x = point[0], y = point[1];
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = Number(ring[i]?.[0]), yi = Number(ring[i]?.[1]);
+    const xj = Number(ring[j]?.[0]), yj = Number(ring[j]?.[1]);
+    if (![xi, yi, xj, yj].every(Number.isFinite)) continue;
+    const cross = (x - xi) * (yj - yi) - (y - yi) * (xj - xi);
+    if (Math.abs(cross) < 1e-10 &&
+        x >= Math.min(xi, xj) - 1e-10 && x <= Math.max(xi, xj) + 1e-10 &&
+        y >= Math.min(yi, yj) - 1e-10 && y <= Math.max(yi, yj) + 1e-10) return true;
+    if (((yi > y) !== (yj > y)) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function deliveryPointInPolygon(point, rings) {
+  if (!Array.isArray(rings) || !rings.length || !deliveryPointInRing(point, rings[0])) return false;
+  for (let i = 1; i < rings.length; i++) if (deliveryPointInRing(point, rings[i])) return false;
+  return true;
+}
+function deliveryPointInGeometry(point, geometry) {
+  if (!geometry || !Array.isArray(geometry.coordinates)) return false;
+  if (geometry.type === "Polygon") return deliveryPointInPolygon(point, geometry.coordinates);
+  if (geometry.type === "MultiPolygon") return geometry.coordinates.some(poly => deliveryPointInPolygon(point, poly));
+  return false;
+}
+
 async function hmac(keyBytes, message) {
   const key = await crypto.subtle.importKey(
     "raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
@@ -1274,6 +1302,25 @@ async function handleAdminApi(request, env, pathname) {
   if (!access.owner && access.role === "seller" && !sellerAllowedPaths.includes(pathname)) {
     return { status: 403, data: { ok: false, error: "У продавца нет прав для этого действия." } };
   }
+  if (pathname === "/api/admin/delivery-zones") {
+    const zones = Array.isArray(body.zones) ? body.zones : [];
+    if (zones.length > 50) return { status: 400, data: { ok: false, error: "Можно сохранить не более 50 зон." } };
+    for (const zone of zones) {
+      const geometry = zone?.geometry || zone;
+      if (!zone || typeof zone.name !== "string" || !zone.name.trim() ||
+          !geometry || !["Polygon", "MultiPolygon"].includes(geometry.type) ||
+          !Array.isArray(geometry.coordinates) || !geometry.coordinates.length) {
+        return { status: 400, data: { ok: false, error: "Каждая зона должна иметь название и корректный GeoJSON-полигон." } };
+      }
+    }
+    if (!env.HISTORY_DB) return { status: 503, data: { ok: false, error: "Основная база данных недоступна." } };
+    const updatedAt = new Date().toISOString();
+    const value = { zones, updatedAt, updatedBy: String(user.id) };
+    await env.HISTORY_DB.prepare(
+      "INSERT INTO app_settings (setting_key, value_json, updated_at) VALUES ('delivery_zones', ?, ?) ON CONFLICT(setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"
+    ).bind(JSON.stringify(value), updatedAt).run();
+    return { status: 200, data: { ok: true, count: zones.length, updatedAt } };
+  }
   if (pathname === "/api/admin/work-mode") {
     const mode = String(body.mode || "");
     if (!["auto", "open", "closed"].includes(mode)) return { status: 400, data: { ok: false, error: "Некорректный режим работы." } };
@@ -1849,6 +1896,39 @@ export default {
       ? origin
       : (configuredOrigins[0] || "https://j86dkqg8nm-lab.github.io");
 
+    if (url.pathname === "/api/delivery/zones" && request.method === "GET") {
+      if (!env.HISTORY_DB) return json({ ok: false, error: "База зон доставки недоступна." }, 503, allowedOrigin);
+      try {
+        const row = await env.HISTORY_DB.prepare("SELECT value_json, updated_at FROM app_settings WHERE setting_key = 'delivery_zones'").first();
+        const saved = row?.value_json ? JSON.parse(row.value_json) : null;
+        const zones = Array.isArray(saved?.zones) ? saved.zones : [];
+        return json({ ok: true, zones, updatedAt: saved?.updatedAt || row?.updated_at || null }, 200, allowedOrigin);
+      } catch (error) {
+        console.error("BROASTED delivery zones read failed:", String(error?.message || error).slice(0, 160));
+        return json({ ok: false, error: "Не удалось загрузить зону доставки." }, 503, allowedOrigin);
+      }
+    }
+
+    if (url.pathname === "/api/delivery/reverse" && request.method === "GET") {
+      const lat = Number(url.searchParams.get("lat"));
+      const lon = Number(url.searchParams.get("lon"));
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+        return json({ ok: false, error: "Нужны корректные координаты точки." }, 400, allowedOrigin);
+      }
+      try {
+        const params = new URLSearchParams({ lat: String(lat), lon: String(lon), zoom: "18", lang: "ru" });
+        const upstream = await fetch("https://opengeocoder.net/api/v1/reverse?" + params.toString(), {
+          headers: { "Accept": "application/json", "User-Agent": "BROASTED/1.0", "Accept-Language": "ru,en;q=0.8" }
+        });
+        const payload = await upstream.json().catch(() => null);
+        if (!upstream.ok || !payload) return json({ ok: false, error: "Сервис адресов временно недоступен." }, 503, allowedOrigin);
+        return json({ ok: true, result: payload.result || payload }, 200, allowedOrigin);
+      } catch (error) {
+        console.warn("BROASTED reverse geocoding failed:", String(error?.message || error).slice(0, 140));
+        return json({ ok: false, error: "Не удалось определить адрес автоматически." }, 503, allowedOrigin);
+      }
+    }
+
     if (url.pathname === "/api/watchdog/integrity" && request.method === "GET") {
       if (!hasBotBearer(request, env)) {
         return json({ ok: false, error: "Unauthorized" }, 401, allowedOrigin);
@@ -2099,7 +2179,7 @@ export default {
       return response;
     }
 
-    if ((url.pathname === "/api/admin/work-mode" || url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu" || url.pathname === "/api/admin/optimize-menu-images" || url.pathname === "/api/admin/cleanup-menu-images" || url.pathname === "/api/admin/stoplist") && request.method === "POST") {
+    if ((url.pathname === "/api/admin/work-mode" || url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu" || url.pathname === "/api/admin/optimize-menu-images" || url.pathname === "/api/admin/cleanup-menu-images" || url.pathname === "/api/admin/delivery-zones" || url.pathname === "/api/admin/stoplist") && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.ADMIN_CHAT_ID || !env.PHONE_BOOK) {
         return json({ ok: false, error: "Админ-сервис ещё не настроен" }, 503, allowedOrigin);
       }
@@ -2310,12 +2390,54 @@ export default {
     // The checkout phone is locked: orders always use the Telegram-verified contact.
     const customer = String(body.customer || "").trim().slice(0, 80);
     const phone = verifiedPhone;
-    const address = String(body.address || "").trim().slice(0, 240);
     const comment = String(body.comment || "").trim().slice(0, 500);
-    if (body.mode !== "pickup") {
-      return json({ ok: false, error: "Сейчас доступен только самовывоз" }, 400, allowedOrigin);
+    const mode = body.mode === "delivery" ? "delivery" : (body.mode === "pickup" ? "pickup" : "");
+    if (!mode) return json({ ok: false, error: "Выберите способ получения заказа." }, 400, allowedOrigin);
+    let address = "";
+    let deliveryPoint = null;
+    let deliveryDetails = null;
+    if (mode === "delivery") {
+      const input = body.deliveryAddress && typeof body.deliveryAddress === "object" ? body.deliveryAddress : {};
+      const street = String(input.street || "").trim().slice(0, 120);
+      const house = String(input.house || "").trim().slice(0, 40);
+      const lat = Number(body.deliveryPoint?.lat);
+      const lon = Number(body.deliveryPoint?.lon);
+      if (!street || !house) return json({ ok: false, error: "Укажите улицу и номер дома." }, 400, allowedOrigin);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+        return json({ ok: false, error: "Выберите точку доставки на карте." }, 400, allowedOrigin);
+      }
+      if (!env.HISTORY_DB) return json({ ok: false, error: "Проверка зоны доставки временно недоступна." }, 503, allowedOrigin);
+      let zoneSetting;
+      try {
+        zoneSetting = await env.HISTORY_DB.prepare("SELECT value_json FROM app_settings WHERE setting_key = 'delivery_zones'").first();
+      } catch (error) {
+        console.error("BROASTED delivery-zone read failed:", String(error?.message || error).slice(0, 160));
+        return json({ ok: false, error: "Не удалось проверить зону доставки. Попробуйте ещё раз." }, 503, allowedOrigin);
+      }
+      let zones = [];
+      try {
+        const saved = zoneSetting?.value_json ? JSON.parse(zoneSetting.value_json) : null;
+        zones = Array.isArray(saved?.zones) ? saved.zones : [];
+      } catch {}
+      if (!zones.length) return json({ ok: false, error: "Зона доставки ещё не настроена." }, 409, allowedOrigin);
+      const point = [lon, lat];
+      const inside = zones.some(zone => deliveryPointInGeometry(point, zone?.geometry || zone));
+      if (!inside) return json({ ok: false, error: "Этот адрес находится за пределами зоны доставки." }, 422, allowedOrigin);
+      deliveryPoint = { lat, lon };
+      deliveryDetails = {
+        street, house,
+        entrance: String(input.entrance || "").trim().slice(0, 24),
+        floor: String(input.floor || "").trim().slice(0, 24),
+        apartment: String(input.apartment || "").trim().slice(0, 24),
+        comment: String(input.comment || "").trim().slice(0, 300)
+      };
+      address = [street, "дом " + house,
+        deliveryDetails.entrance ? "подъезд " + deliveryDetails.entrance : "",
+        deliveryDetails.floor ? "этаж " + deliveryDetails.floor : "",
+        deliveryDetails.apartment ? "кв. " + deliveryDetails.apartment : "",
+        deliveryDetails.comment ? "комментарий: " + deliveryDetails.comment : ""
+      ].filter(Boolean).join(", ").slice(0, 500);
     }
-    const mode = "pickup";
 
     // Enforce the restaurant schedule on the server, not only in the customer's
     // already-open Mini App. The admin's shared work mode is stored in D1.
@@ -2410,7 +2532,9 @@ export default {
       "Итого: <b>" + total.toLocaleString("ru-RU") + " ₽</b>",
       "Получение: <b>" + (mode === "pickup" ? "Самовывоз" : "Доставка") + "</b>",
       pickupTime === "ASAP" ? "Время приготовления: <b>Как можно скорее</b>" : "Время приготовления: <b>к " + escapeHtml(pickupTime) + "</b>",
-      mode === "delivery" ? "Адрес: " + escapeHtml(address) : "Адрес самовывоза: ул. Крыленко, 1АБ",
+      mode === "delivery"
+        ? "Адрес: " + escapeHtml(address) + (deliveryPoint ? "\nКарта: https://yandex.ru/maps/?pt=" + encodeURIComponent(deliveryPoint.lon + "," + deliveryPoint.lat) + "&z=17&l=map" : "")
+        : "Адрес самовывоза: ул. Крыленко, 1АБ",
       "Имя: " + escapeHtml(customer),
       "Телефон: " + escapeHtml(phone),
       comment ? "Комментарий: " + escapeHtml(comment) : "",
@@ -2437,7 +2561,7 @@ export default {
       orderId, status: "pending", createdAt: new Date().toISOString(),
       telegramId: String(user.id), statusHistory: [],
       chatId: null, messageId: null, messageTargets,
-      adminChatIds, message, orderUrl, customer, phone, address, comment, mode, pickupTime, items, total,
+      adminChatIds, message, orderUrl, customer, phone, address, comment, mode, pickupTime, deliveryPoint, deliveryDetails, items, total,
       adminNotificationSentAt: null, adminNotificationAttempts: 0,
       lastReminderAt: Date.now(), reminderCount: 0,
       expiresAt: isAdminTestOrder ? new Date(Date.now() + 60 * 60 * 1000).toISOString() : null
