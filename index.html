@@ -46,7 +46,7 @@ html{scroll-behavior:auto;scroll-padding-top:120px}#categories{scroll-margin-top
 .server-order-action{width:100%;margin-top:16px;border:0;border-radius:12px;padding:15px;background:var(--accent);color:#111;font-weight:850}
 .server-order-state{margin:12px 0;padding:11px;border-radius:11px;background:#211719;color:#ff8b98;font-weight:800}
 
-#deliveryMapOverlay{position:fixed;inset:0;z-index:120;background:#101010;display:none}#deliveryMapOverlay.open{display:block}#deliveryMap{position:absolute;inset:0;width:100%;height:100%;background:#242424}.delivery-map-top{position:absolute;top:calc(12px + env(safe-area-inset-top));left:14px;right:14px;z-index:500;display:flex;justify-content:space-between;align-items:center;pointer-events:none}.delivery-map-top>*{pointer-events:auto}.delivery-map-pill{background:#171717ed;border:1px solid #555;border-radius:12px;padding:11px 14px;color:#fff;font-weight:750;box-shadow:0 4px 18px #0008}.delivery-map-bottom{position:absolute;left:14px;right:14px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:500;background:#1b1b1bf2;border:1px solid #444;border-radius:18px;padding:15px;box-shadow:0 8px 30px #0009}.delivery-map-bottom .primary{width:100%;padding:15px;margin-top:12px}.delivery-map-pin{position:absolute;z-index:450;left:50%;top:50%;width:22px;height:22px;transform:translate(-50%,-100%) rotate(-45deg);border-radius:50% 50% 50% 0;background:#e21b35;border:3px solid #fff;box-shadow:0 3px 8px #000b;pointer-events:none}.delivery-map-pin:after{content:"";position:absolute;width:6px;height:6px;left:5px;top:5px;border-radius:50%;background:#fff}.delivery-map-location{position:absolute;right:16px;bottom:190px;z-index:500;width:48px;height:48px;border-radius:50%;border:1px solid #555;background:#1b1b1bf2;color:#fff;font-size:21px;box-shadow:0 4px 16px #0008}#deliveryMap .leaflet-control-attribution{font-size:9px}@media(min-width:700px){.delivery-map-bottom{left:50%;right:auto;transform:translateX(-50%);width:min(560px,calc(100% - 28px))}}
+#deliveryMapOverlay{position:fixed;inset:0;z-index:120;background:#101010;display:none}#deliveryMapOverlay.open{display:block}#deliveryMap{position:absolute;inset:0;width:100%;height:100%;background:#242424}.delivery-map-top{position:absolute;top:calc(12px + env(safe-area-inset-top));left:14px;right:14px;z-index:500;display:flex;justify-content:space-between;align-items:center;pointer-events:none}.delivery-map-top>*{pointer-events:auto}.delivery-map-pill{background:#171717ed;border:1px solid #555;border-radius:12px;padding:11px 14px;color:#fff;font-weight:750;box-shadow:0 4px 18px #0008}.delivery-map-bottom{position:absolute;left:14px;right:14px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:500;background:#1b1b1bf2;border:1px solid #444;border-radius:18px;padding:15px;box-shadow:0 8px 30px #0009}.delivery-map-bottom .primary{width:100%;padding:15px;margin-top:12px}.delivery-map-pin{position:absolute;z-index:450;left:50%;top:50%;width:22px;height:22px;transform:translate(-50%,-100%) rotate(-45deg);border-radius:50% 50% 50% 0;background:#e21b35;border:3px solid #fff;box-shadow:0 3px 8px #000b;pointer-events:none}.delivery-map-pin:after{content:"";position:absolute;width:6px;height:6px;left:5px;top:5px;border-radius:50%;background:#fff}.delivery-map-location{position:absolute;right:16px;bottom:190px;z-index:500;width:48px;height:48px;border-radius:50%;border:1px solid #555;background:#1b1b1bf2;color:#fff;font-size:21px;box-shadow:0 4px 16px #0008}#deliveryMap .leaflet-control-attribution{font-size:9px}#adminDeliveryMap .leaflet-control-attribution{font-size:9px}#adminDeliveryMap.freehand{cursor:crosshair;touch-action:none}@media(min-width:700px){.delivery-map-bottom{left:50%;right:auto;transform:translateX(-50%);width:min(560px,calc(100% - 28px))}}
 /* New Year layer: snow, garland and hero lights in BROASTED red / ivory. */
 body{position:relative;padding-bottom:calc(104px + env(safe-area-inset-bottom))}
 .ny-snow{position:fixed;inset:0;z-index:6;pointer-events:none;overflow:hidden}
@@ -539,7 +539,7 @@ header .work-status.closed{color:#ffd7dc;background:#2b171b;border-color:#66313b
  .quick-link,.chip,.food img,.buy .add,.buy .favorite-btn{transition:none}
 }
 
-</style><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous" defer></script><script src="https://telegram.org/js/telegram-web-app.js" defer></script><script src="./app.js?v=20261211-remove-staff-tab-dom1" defer></script>
+</style><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous" defer></script><script src="https://telegram.org/js/telegram-web-app.js" defer></script><script src="./app.js?v=20261212-delivery-integration-v1" defer></script>
 </head>
 <body>
 
@@ -570,6 +570,7 @@ header .work-status.closed{color:#ffd7dc;background:#2b171b;border-color:#66313b
   <button class="admin-tab" data-admin-tab="categories">Категории</button>
   <button class="admin-tab" data-admin-tab="stock">Остатки</button>
   <button class="admin-tab" data-admin-tab="stop">Стоп-лист</button>
+  <button class="admin-tab" data-admin-tab="delivery">Зона доставки</button>
   <button class="admin-tab" data-admin-tab="hours">Режим работы</button>
   <button class="admin-tab" data-admin-tab="staff" id="adminStaffTab">Администраторы</button>
  </nav>
@@ -612,6 +613,18 @@ header .work-status.closed{color:#ffd7dc;background:#2b171b;border-color:#66313b
  <div class="admin-screen hidden" data-admin-screen="stop">
   <div class="section">Стоп-лист</div><p class="muted">Выбери срок, на который позиция исчезнет из доступного меню. По истечении срока она вернётся автоматически.</p>
   <div id="stopManager"></div>
+ </div>
+ <div class="admin-screen hidden" data-admin-screen="delivery">
+  <div class="section">Зона доставки</div>
+  <p class="muted">Обведи разрешённую территорию пальцем на карте. Покупатель сможет оформить доставку только если выбранная точка окажется внутри опубликованной зоны.</p>
+  <div id="adminDeliveryStatus" class="muted" style="padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel)">Загружаем зоны…</div>
+  <div id="adminDeliveryMap" style="height:52vh;min-height:320px;border-radius:14px;overflow:hidden;background:#222;margin:10px 0"></div>
+  <div class="choice" style="margin:10px 0">
+   <button id="adminDeliveryDraw" type="button">✎ Обвести пальцем</button>
+   <button id="adminDeliveryPublish" type="button">Опубликовать зоны</button>
+  </div>
+  <button class="admin-toggle" id="adminDeliveryClear" type="button">Удалить все зоны</button>
+  <div id="adminDeliveryZoneList" style="display:grid;gap:8px;margin-top:12px"></div>
  </div>
  <div class="admin-screen hidden" data-admin-screen="hours">
   <div class="section">Режим работы</div><p class="muted">Автоматическое расписание каждый день: 11:30–22:30 по московскому времени. Можно вручную открыть или закрыть приём заказов.</p>
