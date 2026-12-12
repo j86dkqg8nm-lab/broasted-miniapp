@@ -2434,8 +2434,7 @@ export default {
       address = [street, "дом " + house,
         deliveryDetails.entrance ? "подъезд " + deliveryDetails.entrance : "",
         deliveryDetails.floor ? "этаж " + deliveryDetails.floor : "",
-        deliveryDetails.apartment ? "кв. " + deliveryDetails.apartment : "",
-        deliveryDetails.comment ? "комментарий: " + deliveryDetails.comment : ""
+        deliveryDetails.apartment ? "кв. " + deliveryDetails.apartment : ""
       ].filter(Boolean).join(", ").slice(0, 500);
     }
 
