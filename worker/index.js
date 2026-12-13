@@ -144,12 +144,12 @@ async function googleDriveArchiveOrders(env, extraOrders = []) {
     return rows;
   };
   const rows = parseCsv(csvText.replace(/^\uFEFF/, "")).slice(1).map(row => { while (row.length < 16) row.push(""); return row; });
-  const orders = new Map(), customers = new Map();
+  const ordersById = new Map(), customers = new Map();
   const positions = [["Номер заказа","Телефон покупателя","Дата и время","Товар","Артикул","Количество","Цена за единицу, ₽","Сумма позиции, ₽"]];
   for (const r of rows) {
     const [id, date, status, mode, pickup, itemId, itemName, qty, price, lineTotal, total, payMode, payStatus, phone, name, telegramId] = r;
     if (!id) continue;
-    if (!orders.has(id)) orders.set(id, [id,date,phone,name,telegramId,status,mode,pickup,Number(total)||0,payMode,payStatus]);
+    if (!ordersById.has(id)) ordersById.set(id, [id,date,phone,name,telegramId,status,mode,pickup,Number(total)||0,payMode,payStatus]);
     const key = String(phone || "").replace(/\D/g, "");
     if (key) {
       const c = customers.get(key) || {phone,name,telegramId,ids:new Set(),spent:0,last:date};
@@ -160,7 +160,7 @@ async function googleDriveArchiveOrders(env, extraOrders = []) {
   }
   const customerRows = [["Телефон","Имя покупателя","Telegram ID","Количество заказов","Всего потрачено, ₽","Последний заказ"]];
   for (const c of customers.values()) customerRows.push([c.phone,c.name,c.telegramId,c.ids.size,c.spent,c.last]);
-  const orderRows = [["Номер заказа","Дата и время","Телефон покупателя","Имя покупателя","Telegram ID","Статус","Способ получения","Время получения","Сумма заказа, ₽","Способ оплаты","Статус оплаты"], ...orders.values()];
+  const orderRows = [["Номер заказа","Дата и время","Телефон покупателя","Имя покупателя","Telegram ID","Статус","Способ получения","Время получения","Сумма заказа, ₽","Способ оплаты","Статус оплаты"], ...ordersById.values()];
   const createdResponse = await fetch("https://sheets.googleapis.com/v4/spreadsheets", {
     method:"POST", headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
     body:JSON.stringify({properties:{title:"BROASTED_orders_export"},sheets:[
@@ -192,7 +192,7 @@ async function googleDriveArchiveOrders(env, extraOrders = []) {
     const result = await saved.json().catch(()=>({}));
     if (!saved.ok || !result.id) throw new Error("Не удалось сохранить Excel ("+String(result.error?.message||saved.status)+").");
     await env.PHONE_BOOK.put("google-drive:xlsx-file-id",result.id);
-    return {fileId:result.id,orders:orders.size,rows:rows.length,confirmedOrderIds:[...new Set([...archivedIds,...newOrders.map(o=>String(o.orderId))])],archivedOrders:orders.length ? [...orders.keys()].map(id=>orders.get(id)).filter(Boolean) : []};
+    return {fileId:result.id,orders:ordersById.size,rows:rows.length,confirmedOrderIds:[...new Set([...archivedIds,...newOrders.map(o=>String(o.orderId))])],archivedOrders:orders.length ? [...orders.keys()].map(id=>orders.get(id)).filter(Boolean) : []};
   } finally {
     await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(sheet.spreadsheetId),{method:"DELETE",headers:{Authorization:"Bearer "+token}}).catch(()=>{});
   }
