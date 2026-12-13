@@ -1432,6 +1432,9 @@ async function handleAdminApi(request, env, pathname) {
         kbju: String(product.kbju || ""), weight: String(product.w || ""),
         weightUnit: String(product.wu || "г")
       }));
+      const stopList = env.PHONE_BOOK
+        ? await env.PHONE_BOOK.get("shared:stoplist", "json").catch(() => ({}))
+        : {};
       const exportData = {
         format: "BROASTED_EXPORT",
         schemaVersion: 1,
@@ -1443,6 +1446,7 @@ async function handleAdminApi(request, env, pathname) {
           contentType: String(row.content_type || "image/webp"), updatedAt: row.updated_at || null
         })),
         settings,
+        stopList: stopList && typeof stopList === "object" ? stopList : {},
         orders,
         statistics: {
           orders: orders.length,
