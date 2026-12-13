@@ -21,3 +21,19 @@ crons = ["* * * * *"]
 binding = "HISTORY_DB"
 database_name = "BROASTED_HISTORY"
 database_id = "95778d98-ff3a-446b-826d-77e9c27428d5"
+
+[observability]
+enabled = true
+head_sampling_rate = 0.1
+redact_query_string = true
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+head_sampling_rate = 1.0
+persist = true
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.05
+persist = true
