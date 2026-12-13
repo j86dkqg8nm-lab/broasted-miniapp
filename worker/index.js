@@ -170,7 +170,7 @@ async function googleDriveArchiveOrders(env, extraOrders = []) {
     ]})
   });
   const sheet = await createdResponse.json().catch(()=>({}));
-  if (!createdResponse.ok || !sheet.spreadsheetId) throw new Error("Не удалось создать листы Excel ("+createdResponse.status+").");
+  if (!createdResponse.ok || !sheet.spreadsheetId) throw new Error("Не удалось создать листы Excel ("+createdResponse.status+"): "+String(sheet.error?.message||sheet.error?.status||"нет подробностей").slice(0,300));
   try {
     const valuesResponse = await fetch("https://sheets.googleapis.com/v4/spreadsheets/"+encodeURIComponent(sheet.spreadsheetId)+"/values:batchUpdate", {
       method:"POST", headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
@@ -180,7 +180,7 @@ async function googleDriveArchiveOrders(env, extraOrders = []) {
         {range:"'Позиции заказов'!A1",values:positions}
       ]})
     });
-    if (!valuesResponse.ok) throw new Error("Не удалось заполнить листы Excel ("+valuesResponse.status+").");
+    if (!valuesResponse.ok) { const details=await valuesResponse.json().catch(()=>({})); throw new Error("Не удалось заполнить листы Excel ("+valuesResponse.status+"): "+String(details.error?.message||"нет подробностей").slice(0,300)); }
     const xlsx = await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(sheet.spreadsheetId)+"/export?mimeType=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",{headers:{Authorization:"Bearer "+token}});
     if (!xlsx.ok) throw new Error("Не удалось сформировать Excel ("+xlsx.status+").");
     const boundary = "broasted_xlsx_"+crypto.randomUUID().replace(/-/g,"");
@@ -1596,7 +1596,7 @@ async function handleAdminApi(request, env, pathname) {
     await env.PHONE_BOOK.put("google-drive:oauth-state:"+state,String(user.id),{expirationTtl:600});
     const redirectUri="https://broasted-orders-api.j86dkqg8nm.workers.dev/api/google-drive/callback";
     const params=new URLSearchParams({client_id:env.GOOGLE_CLIENT_ID,redirect_uri:redirectUri,response_type:"code",
-      scope:"https://www.googleapis.com/auth/drive.file",access_type:"offline",prompt:"consent",state});
+      scope:"https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/spreadsheets",access_type:"offline",prompt:"consent",state});
     return {status:200,data:{ok:true,authUrl:"https://accounts.google.com/o/oauth2/v2/auth?"+params.toString()}};
   }
   if (pathname === "/api/admin/google-drive/archive") {
