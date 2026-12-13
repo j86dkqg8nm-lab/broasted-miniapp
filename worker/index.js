@@ -35,42 +35,102 @@ async function googleDriveAccessToken(env) {
   return payload.access_token;
 }
 function googleCsvCell(value) { return '"'+String(value??"").replace(/"/g,'""')+'"'; }
-async function googleDriveArchiveOrders(env) {
-  const token=await googleDriveAccessToken(env);
-  const rows=await env.HISTORY_DB.prepare("SELECT order_json FROM orders ORDER BY created_at DESC LIMIT 1000").all();
-  const orders=(rows.results||[]).map(row=>{try{return JSON.parse(row.order_json||"{}")}catch{return null}}).filter(Boolean);
-  const columns=["Номер заказа","Дата и время","Статус заказа","Способ получения","Время получения","Артикул товара","Наименование товара","Количество","Цена за единицу, ₽","Сумма позиции, ₽","Итого по заказу, ₽","Способ оплаты","Статус оплаты"];
-  const lines=[columns.map(googleCsvCell).join(",")];
-  for(const order of orders) for(const item of Array.isArray(order.items)?order.items:[]) lines.push([
-    order.orderId,order.createdAt,order.status,order.mode,order.pickupTime,item.id,item.name,item.qty,item.price,
-    (Number(item.qty)||0)*(Number(item.price)||0),order.total,order.paymentMode,order.paymentStatus
+async function googleDriveArchiveOrders(env, extraOrders = []) {
+  const token = await googleDriveAccessToken(env);
+  const columns = ["Номер заказа","Дата и время","Статус заказа","Способ получения","Время получения","Артикул товара","Наименование товара","Количество","Цена за единицу, ₽","Сумма позиции, ₽","Итого по заказу, ₽","Способ оплаты","Статус оплаты"];
+  const header = columns.map(googleCsvCell).join(",");
+  const rows = await env.HISTORY_DB.prepare("SELECT order_json FROM orders ORDER BY created_at ASC LIMIT 5000").all();
+  const candidates = (rows.results || []).map(row => { try { return JSON.parse(row.order_json || "{}"); } catch { return null; } }).filter(order => order && ["completed","cancelled"].includes(order.status));
+  for (const order of extraOrders || []) if (order && ["completed","cancelled"].includes(order.status)) candidates.push(order);
+  const unique = new Map();
+  for (const order of candidates) if (order.orderId) unique.set(String(order.orderId), order);
+  const orders = [...unique.values()];
+
+  const csvIdKey = "google-drive:archive-csv-file-id";
+  let csvFileId = await env.PHONE_BOOK.get(csvIdKey);
+  let csvText = "";
+  if (csvFileId) {
+    const response = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(csvFileId) + "?alt=media", { headers: { Authorization: "Bearer " + token } });
+    if (!response.ok) throw new Error("Не удалось прочитать CSV-архив (" + response.status + ").");
+    csvText = await response.text();
+  } else {
+    // Migrate the existing Excel archive into a persistent CSV master on Google Drive.
+    const oldXlsxId = await env.PHONE_BOOK.get("google-drive:xlsx-file-id");
+    if (oldXlsxId) {
+      const oldFile = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(oldXlsxId) + "?alt=media", { headers: { Authorization: "Bearer " + token } });
+      if (!oldFile.ok) throw new Error("Не удалось прочитать прежний Excel-архив (" + oldFile.status + ").");
+      const boundary = "broasted_migrate_" + crypto.randomUUID().replace(/-/g, "");
+      const metadata = JSON.stringify({ name: "BROASTED_orders_migration", mimeType: "application/vnd.google-apps.spreadsheet" });
+      const bytes = await oldFile.arrayBuffer();
+      const body = new Blob(["--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + metadata + "\r\n--" + boundary + "\r\nContent-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n", bytes, "\r\n--" + boundary + "--"]);
+      const importedResponse = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "multipart/related; boundary=" + boundary }, body });
+      const imported = await importedResponse.json().catch(() => ({}));
+      if (!importedResponse.ok || !imported.id) throw new Error("Не удалось перенести старый Excel в архив (" + String(imported.error?.message || importedResponse.status) + ").");
+      try {
+        const exported = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(imported.id) + "/export?mimeType=text/csv", { headers: { Authorization: "Bearer " + token } });
+        if (!exported.ok) throw new Error("Не удалось прочитать старые строки Excel (" + exported.status + ").");
+        csvText = await exported.text();
+      } finally {
+        await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(imported.id), { method: "DELETE", headers: { Authorization: "Bearer " + token } }).catch(() => {});
+      }
+    } else {
+      csvText = "\uFEFF" + header + "\r\n";
+    }
+  }
+
+  if (!csvText.trim()) csvText = "\uFEFF" + header + "\r\n";
+  const archivedIds = new Set(csvText.split(/\r?\n/).slice(1).map(line => {
+    const match = line.match(/^"((?:[^"]|"")*)"/);
+    return match ? match[1].replace(/""/g, '"') : "";
+  }).filter(Boolean));
+  const newOrders = orders.filter(order => !archivedIds.has(String(order.orderId)));
+  const newLines = [];
+  for (const order of newOrders) for (const item of Array.isArray(order.items) ? order.items : []) newLines.push([
+    order.orderId, order.createdAt, order.status, order.mode, order.pickupTime, item.id, item.name, item.qty, item.price,
+    (Number(item.qty) || 0) * (Number(item.price) || 0), order.total, order.paymentMode, order.paymentStatus
   ].map(googleCsvCell).join(","));
-  const boundary="broasted_"+crypto.randomUUID().replace(/-/g,"");
-  const metadata=JSON.stringify({name:"BROASTED_orders_import_"+Date.now(),mimeType:"application/vnd.google-apps.spreadsheet"});
-  const body=new Blob(["--"+boundary+"\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"+metadata+
-    "\r\n--"+boundary+"\r\nContent-Type: text/csv; charset=UTF-8\r\n\r\n\uFEFF"+lines.join("\r\n")+"\r\n--"+boundary+"--"]);
-  const importedResponse=await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id",{method:"POST",
-    headers:{Authorization:"Bearer "+token,"Content-Type":"multipart/related; boundary="+boundary},body});
-  const imported=await importedResponse.json().catch(()=>({}));
-  if(!importedResponse.ok||!imported.id) throw new Error("Не удалось создать таблицу Google: "+String(imported.error?.message||importedResponse.status));
+  if (newLines.length) csvText = csvText.replace(/\s*$/, "") + "\r\n" + newLines.join("\r\n") + "\r\n";
+
+  if (!csvFileId) {
+    const boundary = "broasted_csv_" + crypto.randomUUID().replace(/-/g, "");
+    const metadata = JSON.stringify({ name: "BROASTED_orders_archive.csv", mimeType: "text/csv" });
+    const body = new Blob(["--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + metadata + "\r\n--" + boundary + "\r\nContent-Type: text/csv; charset=UTF-8\r\n\r\n", csvText, "\r\n--" + boundary + "--"]);
+    const created = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "multipart/related; boundary=" + boundary }, body });
+    const result = await created.json().catch(() => ({}));
+    if (!created.ok || !result.id) throw new Error("Не удалось создать постоянный CSV-архив (" + String(result.error?.message || created.status) + ").");
+    csvFileId = result.id;
+    await env.PHONE_BOOK.put(csvIdKey, csvFileId);
+  } else if (newLines.length) {
+    const boundary = "broasted_csv_update_" + crypto.randomUUID().replace(/-/g, "");
+    const metadata = JSON.stringify({ name: "BROASTED_orders_archive.csv", mimeType: "text/csv" });
+    const body = new Blob(["--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + metadata + "\r\n--" + boundary + "\r\nContent-Type: text/csv; charset=UTF-8\r\n\r\n", csvText, "\r\n--" + boundary + "--"]);
+    const saved = await fetch("https://www.googleapis.com/upload/drive/v3/files/" + encodeURIComponent(csvFileId) + "?uploadType=multipart&fields=id", { method: "PATCH", headers: { Authorization: "Bearer " + token, "Content-Type": "multipart/related; boundary=" + boundary }, body });
+    const result = await saved.json().catch(() => ({}));
+    if (!saved.ok || !result.id) throw new Error("Не удалось обновить постоянный CSV-архив (" + String(result.error?.message || saved.status) + ").");
+  }
+
+  // Render the persistent CSV master as the downloadable XLSX file.
+  const boundary = "broasted_xlsx_import_" + crypto.randomUUID().replace(/-/g, "");
+  const metadata = JSON.stringify({ name: "BROASTED_orders_import_" + Date.now(), mimeType: "application/vnd.google-apps.spreadsheet" });
+  const body = new Blob(["--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + metadata + "\r\n--" + boundary + "\r\nContent-Type: text/csv; charset=UTF-8\r\n\r\n", csvText, "\r\n--" + boundary + "--"]);
+  const importedResponse = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "multipart/related; boundary=" + boundary }, body });
+  const imported = await importedResponse.json().catch(() => ({}));
+  if (!importedResponse.ok || !imported.id) throw new Error("Не удалось сформировать Excel (" + String(imported.error?.message || importedResponse.status) + ").");
   try {
-    const xlsx=await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(imported.id)+
-      "/export?mimeType=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",{headers:{Authorization:"Bearer "+token}});
-    if(!xlsx.ok) throw new Error("Не удалось преобразовать таблицу в Excel ("+xlsx.status+").");
-    const boundary2="broasted_xlsx_"+crypto.randomUUID().replace(/-/g,"");
-    const meta2=JSON.stringify({name:"BROASTED_orders.xlsx",mimeType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
-    const uploadBody=new Blob(["--"+boundary2+"\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"+meta2+
-      "\r\n--"+boundary2+"\r\nContent-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n",await xlsx.arrayBuffer(),"\r\n--"+boundary2+"--"]);
-    const fileId=await env.PHONE_BOOK.get("google-drive:xlsx-file-id");
-    const endpoint=fileId?"https://www.googleapis.com/upload/drive/v3/files/"+encodeURIComponent(fileId)+"?uploadType=multipart&fields=id":
-      "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id";
-    const saved=await fetch(endpoint,{method:fileId?"PATCH":"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"multipart/related; boundary="+boundary2},body:uploadBody});
-    const result=await saved.json().catch(()=>({}));
-    if(!saved.ok||!result.id) throw new Error("Не удалось сохранить Excel на Google Диске: "+String(result.error?.message||saved.status));
-    await env.PHONE_BOOK.put("google-drive:xlsx-file-id",result.id);
-    return {fileId:result.id,orders:orders.length,rows:lines.length-1};
+    const xlsx = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(imported.id) + "/export?mimeType=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", { headers: { Authorization: "Bearer " + token } });
+    if (!xlsx.ok) throw new Error("Не удалось преобразовать архив в Excel (" + xlsx.status + ").");
+    const boundary2 = "broasted_xlsx_" + crypto.randomUUID().replace(/-/g, "");
+    const meta2 = JSON.stringify({ name: "BROASTED_orders.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    const uploadBody = new Blob(["--" + boundary2 + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + meta2 + "\r\n--" + boundary2 + "\r\nContent-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n", await xlsx.arrayBuffer(), "\r\n--" + boundary2 + "--"]);
+    const fileId = await env.PHONE_BOOK.get("google-drive:xlsx-file-id");
+    const endpoint = fileId ? "https://www.googleapis.com/upload/drive/v3/files/" + encodeURIComponent(fileId) + "?uploadType=multipart&fields=id" : "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id";
+    const saved = await fetch(endpoint, { method: fileId ? "PATCH" : "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "multipart/related; boundary=" + boundary2 }, body: uploadBody });
+    const result = await saved.json().catch(() => ({}));
+    if (!saved.ok || !result.id) throw new Error("Не удалось сохранить Excel на Google Диске (" + String(result.error?.message || saved.status) + ").");
+    await env.PHONE_BOOK.put("google-drive:xlsx-file-id", result.id);
+    return { fileId: result.id, orders: archivedIds.size + newOrders.length, rows: csvText.split(/\r?\n/).filter(Boolean).length - 1, archivedOrderIds: newOrders.map(order => String(order.orderId)), archivedOrders: newOrders };
   } finally {
-    await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(imported.id),{method:"DELETE",headers:{Authorization:"Bearer "+token}}).catch(()=>{});
+    await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(imported.id), { method: "DELETE", headers: { Authorization: "Bearer " + token } }).catch(() => {});
   }
 }
 
@@ -1204,6 +1264,7 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
     }
     return { ok: false, error: "Не удалось сохранить статус заказа. Остатки не должны были измениться." };
   }
+  let archiveConfirmed = false;
   const customerNotificationsDelivered = await notifyCustomerStatus(env, order);
   const adminMessageDelivered = await updateTelegramOrderMessages(env, order);
   if (["completed", "cancelled"].includes(nextStatus)) {
@@ -1213,7 +1274,8 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
       try {
         const refreshToken = await env.PHONE_BOOK.get("google-drive:refresh-token");
         if (refreshToken) {
-          const archiveResult = await googleDriveArchiveOrders(env);
+          const archiveResult = await googleDriveArchiveOrders(env, [order]);
+          archiveConfirmed = archiveResult.archivedOrderIds.includes(String(order.orderId)) || !archiveResult.archivedOrderIds.length;
           await env.PHONE_BOOK.put("google-drive:last-sync-at", String(Date.now()), { expirationTtl: 86400 });
           await env.PHONE_BOOK.put("google-drive:last-sync-success", JSON.stringify({
             at: new Date().toISOString(), orders: archiveResult.orders, rows: archiveResult.rows,
@@ -1228,7 +1290,7 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
       try { await purgeExpiredCustomerPersonalData(env, String(order.telegramId), now); }
       catch (error) { console.error("BROASTED expired customer data cleanup failed:", String(error?.message || error).slice(0, 180)); }
     }
-    if (adminMessageDelivered && customerNotificationsDelivered) {
+    if (archiveConfirmed && adminMessageDelivered && customerNotificationsDelivered) {
       try { await deleteFinishedOrder(env, order); }
       catch (error) { console.error("BROASTED finished order cleanup deferred:", String(error?.message || error).slice(0, 180)); }
     }
@@ -2966,6 +3028,10 @@ export default {
         if (refreshToken && now - lastAttempt >= 15 * 60 * 1000) {
           await env.PHONE_BOOK.put("google-drive:last-sync-at", String(now), { expirationTtl: 86400 });
           const archiveResult = await googleDriveArchiveOrders(env);
+          for (const archivedOrder of (archiveResult.archivedOrders || [])) {
+            try { await deleteFinishedOrder(env, archivedOrder); }
+            catch (cleanupError) { console.error("BROASTED archived order cleanup deferred:", String(cleanupError?.message || cleanupError).slice(0, 180)); }
+          }
           await env.PHONE_BOOK.put("google-drive:last-sync-success", JSON.stringify({
             at: new Date().toISOString(), orders: archiveResult.orders, rows: archiveResult.rows
           }), { expirationTtl: 60 * 60 * 24 * 30 });
