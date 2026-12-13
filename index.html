@@ -578,6 +578,10 @@ header .work-status.closed{color:#ffd7dc;background:#2b171b;border-color:#66313b
   <div class="section">Заказы</div><p class="muted">Заказы покупателей отображаются здесь после отправки на сервер.</p>
   <div id="adminOrders"></div>
   <button class="admin-toggle" id="enableAlarm">Включить громкий сигнал заказов</button>
+  <div id="adminExportControls" class="hidden" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px">
+   <button class="admin-toggle" id="exportData" type="button">Скачать полный экспорт JSON</button>
+   <button class="admin-toggle" id="exportOrdersCsv" type="button">Скачать заказы CSV</button>
+  </div>
  </div>
  <div class="admin-screen hidden" data-admin-screen="products">
   <div class="section">Товары меню</div><p class="muted">Здесь можно изменить карточку, цену, описание, состав, КБЖУ и фотографию или удалить товар.</p>
