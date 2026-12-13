@@ -2926,6 +2926,22 @@ export default {
   async scheduled(controller, env, ctx) {
     if (!env.PHONE_BOOK || !env.BOT_TOKEN) return;
     const now = Date.now();
+    // Keep an off-site Excel snapshot every 15 minutes once the owner has connected Drive.
+    if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.HISTORY_DB) {
+      try {
+        const refreshToken = await env.PHONE_BOOK.get("google-drive:refresh-token");
+        const lastAttempt = Number(await env.PHONE_BOOK.get("google-drive:last-sync-at") || 0);
+        if (refreshToken && now - lastAttempt >= 15 * 60 * 1000) {
+          await env.PHONE_BOOK.put("google-drive:last-sync-at", String(now), { expirationTtl: 86400 });
+          const archiveResult = await googleDriveArchiveOrders(env);
+          await env.PHONE_BOOK.put("google-drive:last-sync-success", JSON.stringify({
+            at: new Date().toISOString(), orders: archiveResult.orders, rows: archiveResult.rows
+          }), { expirationTtl: 60 * 60 * 24 * 30 });
+        }
+      } catch (error) {
+        console.error("BROASTED scheduled Google Drive archive failed:", String(error?.message || error).slice(0, 180));
+      }
+    }
     await cleanupLegacyOrderStatusMarkers(env).catch(error => console.error("BROASTED legacy status-marker cleanup deferred:", String(error?.message || error).slice(0, 180)));
     await cleanupOldOrders(env, now).catch(() => {});
     await cleanupLegacyCustomerPhoneRecords(env).catch(() => {});
