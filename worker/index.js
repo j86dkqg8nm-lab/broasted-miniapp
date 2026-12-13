@@ -39,8 +39,16 @@ async function googleDriveArchiveOrders(env, extraOrders = []) {
   const token = await googleDriveAccessToken(env);
   const columns = ["Номер заказа","Дата и время","Статус заказа","Способ получения","Время получения","Артикул товара","Наименование товара","Количество","Цена за единицу, ₽","Сумма позиции, ₽","Итого по заказу, ₽","Способ оплаты","Статус оплаты"];
   const header = columns.map(googleCsvCell).join(",");
-  const rows = await env.HISTORY_DB.prepare("SELECT order_json FROM orders ORDER BY created_at ASC LIMIT 5000").all();
-  const candidates = (rows.results || []).map(row => { try { return JSON.parse(row.order_json || "{}"); } catch { return null; } }).filter(order => order && ["completed","cancelled"].includes(order.status));
+  let d1Rows = [];
+  try {
+    if (env.HISTORY_DB) {
+      const rows = await env.HISTORY_DB.prepare("SELECT order_json FROM orders ORDER BY created_at ASC LIMIT 5000").all();
+      d1Rows = rows.results || [];
+    }
+  } catch (error) {
+    console.warn("BROASTED archive D1 read failed; checking KV fallback queue:", String(error?.name || "D1Error"));
+  }
+  const candidates = d1Rows.map(row => { try { return JSON.parse(row.order_json || "{}"); } catch { return null; } }).filter(order => order && ["completed","cancelled"].includes(order.status));
   try {
     const listed = await env.PHONE_BOOK.list({ prefix: "order-fallback:", limit: 1000 });
     for (const entry of listed.keys || []) {
