@@ -161,6 +161,45 @@ async function adminApi(path,payload={}){
  }
  throw lastError||new Error("Не удалось связаться с сервером.");
 }
+function downloadAdminFile(filename,content,type){
+ const blob=new Blob([content],{type}),url=URL.createObjectURL(blob),link=document.createElement("a");
+ link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),1500);
+}
+let lastAdminExportData=null;
+async function getAdminExport(){
+ if(!currentAdminAccess?.owner)throw new Error("Экспорт доступен только владельцу.");
+ const result=await adminApi("/api/admin/export");
+ if(!result.export)throw new Error("Сервер не вернул данные экспорта.");
+ lastAdminExportData=result.export;
+ return lastAdminExportData;
+}
+document.getElementById("exportData")?.addEventListener("click",async event=>{
+ const button=event.currentTarget,original=button.textContent;button.disabled=true;button.textContent="Готовим экспорт…";
+ try{
+  const data=await getAdminExport(),stamp=new Date().toISOString().slice(0,10);
+  downloadAdminFile("broasted-export-"+stamp+".json",JSON.stringify(data,null,2),"application/json;charset=utf-8");
+  showToast("Экспорт готов","Меню, настройки, фотографии и обезличенная история заказов сохранены в JSON.");
+ }catch(error){alert(error.message||"Не удалось подготовить экспорт.");}
+ finally{button.disabled=false;button.textContent=original;}
+});
+document.getElementById("exportOrdersCsv")?.addEventListener("click",async event=>{
+ const button=event.currentTarget,original=button.textContent;button.disabled=true;button.textContent="Готовим CSV…";
+ try{
+  const data=lastAdminExportData||await getAdminExport();
+  const columns=["order_id","created_at","status","mode","pickup_time","product_id","product_name","quantity","unit_price","line_total","order_total","payment_mode","payment_status"];
+  const quote=value=>'"'+String(value??"").replace(/"/g,'""')+'"';
+  const rows=[columns.join(",")];
+  for(const order of data.orders||[]){
+   for(const item of order.items||[])rows.push([
+    order.orderId,order.createdAt,order.status,order.mode,order.pickupTime,item.id,item.name,item.qty,item.price,(Number(item.qty)||0)*(Number(item.price)||0),order.total,order.paymentMode,order.paymentStatus
+   ].map(quote).join(","));
+  }
+  downloadAdminFile("broasted-orders-"+new Date().toISOString().slice(0,10)+".csv","\uFEFF"+rows.join("\r\n"),"text/csv;charset=utf-8");
+  showToast("CSV готов","Таблица заказов сохранена без личных данных покупателей.");
+ }catch(error){alert(error.message||"Не удалось подготовить CSV.");}
+ finally{button.disabled=false;button.textContent=original;}
+});
 async function loadAdminContacts(){
  if(!currentAdminAccess?.allowed)return;
  const list=document.getElementById("adminContactsList");
@@ -181,6 +220,7 @@ async function initAdminAccess(){
  try{
   const result=await adminApi("/api/admin/access");
   currentAdminAccess=result;
+  document.getElementById("adminExportControls")?.classList.toggle("hidden",!result.owner);
   toggle.classList.remove("hidden");
   toggle.textContent=result.owner?"Панель владельца":result.role==="seller"?"Панель продавца":"Панель администратора";
   const seller=result.role==="seller";
@@ -252,6 +292,7 @@ async function openLinkedServerOrder(){
   if(!currentAdminAccess?.allowed){
    const access=await adminApi("/api/admin/access");
    currentAdminAccess=access;
+   document.getElementById("adminExportControls")?.classList.toggle("hidden",!access.owner);
    const toggle=document.getElementById("toggleAdmin");
    const canManageStaff=!!access.owner||String(access.telegramId||"")==="1141130113";
    enforceStaffTabAccess(canManageStaff);
