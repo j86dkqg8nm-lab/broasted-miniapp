@@ -192,7 +192,7 @@ async function googleDriveArchiveOrders(env, extraOrders = []) {
     const result = await saved.json().catch(()=>({}));
     if (!saved.ok || !result.id) throw new Error("Не удалось сохранить Excel ("+String(result.error?.message||saved.status)+").");
     await env.PHONE_BOOK.put("google-drive:xlsx-file-id",result.id);
-    return {fileId:result.id,orders:ordersById.size,rows:rows.length,confirmedOrderIds:[...new Set([...archivedIds,...newOrders.map(o=>String(o.orderId))])],archivedOrders:orders.length ? [...orders.keys()].map(id=>orders.get(id)).filter(Boolean) : []};
+    return {fileId:result.id,orders:ordersById.size,rows:rows.length,confirmedOrderIds:[...new Set([...archivedIds,...newOrders.map(o=>String(o.orderId))])],archivedOrders:orders};
   } finally {
     await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(sheet.spreadsheetId),{method:"DELETE",headers:{Authorization:"Bearer "+token}}).catch(()=>{});
   }
