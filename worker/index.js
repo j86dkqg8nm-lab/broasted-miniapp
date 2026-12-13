@@ -1040,8 +1040,23 @@ async function deleteFinishedOrder(env, order) {
   const orderId = String(order.orderId);
   const telegramId = String(order.telegramId || "");
   if (env.PHONE_BOOK) {
-    // Finished orders leave no order data or status-history markers in KV.
-    if (telegramId) await env.PHONE_BOOK.delete("order-status:" + telegramId + ":" + orderId);
+    // Keep a minimal, non-personal status receipt so the buyer's app can show
+    // the final state after the full order record is cleaned up.
+    if (telegramId) {
+      const statusReceipt = {
+        orderId,
+        status: order.status,
+        statusUpdatedAt: order.statusUpdatedAt || order.completedAt || order.cancelledAt || null,
+        statusHistory: Array.isArray(order.statusHistory)
+          ? order.statusHistory.map(event => ({ status: String(event.status || ""), at: event.at || null }))
+          : []
+      };
+      await env.PHONE_BOOK.put(
+        "order-status:" + telegramId + ":" + orderId,
+        JSON.stringify(statusReceipt),
+        { expirationTtl: 365 * 24 * 60 * 60 }
+      );
+    }
     // Remove every KV copy before deleting the D1 source; otherwise a fallback could resurrect the order.
     for (const key of ["order:" + orderId, "order-fallback:" + orderId, "accepted:" + orderId]) {
       await env.PHONE_BOOK.delete(key);
