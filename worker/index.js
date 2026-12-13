@@ -2798,7 +2798,7 @@ export default {
       return json({ ok: false, error: "Сначала подтвердите свой номер через Telegram" }, 403, allowedOrigin);
     }
     // The checkout phone is locked: orders always use the Telegram-verified contact.
-    const customer = String(body.customer || "").trim().slice(0, 80);
+    const customer = String(body.customer || customerProfile?.name || "").trim().slice(0, 80);
     const phone = verifiedPhone;
     const comment = String(body.comment || "").trim().slice(0, 500);
     const mode = body.mode === "delivery" ? "delivery" : (body.mode === "pickup" ? "pickup" : "");
