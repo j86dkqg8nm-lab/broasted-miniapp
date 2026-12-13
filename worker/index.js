@@ -2376,6 +2376,11 @@ export default {
     try { body = await request.json(); } catch {
       return json({ ok: false, error: "Некорректные данные заказа" }, 400, allowedOrigin);
     }
+    // BROASTED is currently in an explicit demo-payment phase. Never accept an order
+    // through the API unless the customer has passed the visible demo confirmation step.
+    if (body.demoPaymentConfirmed !== true || body.paymentMode !== "demo") {
+      return json({ ok: false, error: "Сначала завершите тестовую оплату. Деньги не списываются." }, 402, allowedOrigin);
+    }
     const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
     if (!user || !user.id) {
       return json({ ok: false, error: "Откройте приложение через Telegram и попробуйте снова" }, 401, allowedOrigin);
