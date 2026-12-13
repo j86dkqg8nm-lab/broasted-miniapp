@@ -128,7 +128,7 @@ async function googleDriveArchiveOrders(env, extraOrders = []) {
     const result = await saved.json().catch(() => ({}));
     if (!saved.ok || !result.id) throw new Error("Не удалось сохранить Excel на Google Диске (" + String(result.error?.message || saved.status) + ").");
     await env.PHONE_BOOK.put("google-drive:xlsx-file-id", result.id);
-    return { fileId: result.id, orders: archivedIds.size + newOrders.length, rows: csvText.split(/\r?\n/).filter(Boolean).length - 1, archivedOrderIds: newOrders.map(order => String(order.orderId)), archivedOrders: newOrders };
+    return { fileId: result.id, orders: archivedIds.size + newOrders.length, rows: csvText.split(/\r?\n/).filter(Boolean).length - 1, confirmedOrderIds: [...new Set([...archivedIds, ...newOrders.map(order => String(order.orderId))])], archivedOrders: orders.filter(order => archivedIds.has(String(order.orderId)) || newOrders.some(item => String(item.orderId) === String(order.orderId))) };
   } finally {
     await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(imported.id), { method: "DELETE", headers: { Authorization: "Bearer " + token } }).catch(() => {});
   }
@@ -1275,7 +1275,7 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
         const refreshToken = await env.PHONE_BOOK.get("google-drive:refresh-token");
         if (refreshToken) {
           const archiveResult = await googleDriveArchiveOrders(env, [order]);
-          archiveConfirmed = archiveResult.archivedOrderIds.includes(String(order.orderId)) || !archiveResult.archivedOrderIds.length;
+          archiveConfirmed = archiveResult.confirmedOrderIds.includes(String(order.orderId));
           await env.PHONE_BOOK.put("google-drive:last-sync-at", String(Date.now()), { expirationTtl: 86400 });
           await env.PHONE_BOOK.put("google-drive:last-sync-success", JSON.stringify({
             at: new Date().toISOString(), orders: archiveResult.orders, rows: archiveResult.rows,
