@@ -513,7 +513,8 @@ async function syncCustomerOrderStatuses(){const initData=window.Telegram?.WebAp
 function openAccount(){const profile=loadCustomerProfile()||{};document.getElementById("animationsToggle").checked=animationsEnabled();document.getElementById("accountName").value=profile.name||"";document.getElementById("accountPhone").value=profile.phone||"";renderAccountAvatar();renderAccountHistory();document.getElementById("accountModal").classList.remove("hidden");syncCustomerOrderStatuses();}
 renderAccountButton();
 document.getElementById("refreshCustomerOrders").onclick=()=>syncCustomerOrderStatuses();
-setInterval(()=>{if(!document.getElementById("accountModal").classList.contains("hidden"))syncCustomerOrderStatuses();},30000);
+syncCustomerOrderStatuses();
+setInterval(()=>syncCustomerOrderStatuses(),15000);
 document.getElementById("animationsToggle").addEventListener("change",event=>{const enabled=event.target.checked;try{localStorage.setItem(BROASTED_ANIMATIONS_KEY,String(enabled));}catch{}applyAnimationPreference(enabled);}); document.getElementById("openAccount").onclick=openAccount;
 document.getElementById("closeAccount").onclick=()=>document.getElementById("accountModal").classList.add("hidden");
 document.getElementById("accountModal").addEventListener("click",e=>{if(e.target.id==="accountModal")document.getElementById("accountModal").classList.add("hidden");});
