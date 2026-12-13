@@ -1207,6 +1207,23 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
   const customerNotificationsDelivered = await notifyCustomerStatus(env, order);
   const adminMessageDelivered = await updateTelegramOrderMessages(env, order);
   if (["completed", "cancelled"].includes(nextStatus)) {
+    // Push a fresh Excel snapshot immediately when an order reaches a terminal status.
+    // Keep the 15-minute scheduled sync as a retry/fallback if Drive is temporarily unavailable.
+    if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.PHONE_BOOK && env.HISTORY_DB) {
+      try {
+        const refreshToken = await env.PHONE_BOOK.get("google-drive:refresh-token");
+        if (refreshToken) {
+          const archiveResult = await googleDriveArchiveOrders(env);
+          await env.PHONE_BOOK.put("google-drive:last-sync-at", String(Date.now()), { expirationTtl: 86400 });
+          await env.PHONE_BOOK.put("google-drive:last-sync-success", JSON.stringify({
+            at: new Date().toISOString(), orders: archiveResult.orders, rows: archiveResult.rows,
+            trigger: "order-" + nextStatus
+          }), { expirationTtl: 60 * 60 * 24 * 30 });
+        }
+      } catch (error) {
+        console.error("BROASTED immediate Google Drive archive failed:", String(error?.message || error).slice(0, 180));
+      }
+    }
     if (order.telegramId) {
       try { await purgeExpiredCustomerPersonalData(env, String(order.telegramId), now); }
       catch (error) { console.error("BROASTED expired customer data cleanup failed:", String(error?.message || error).slice(0, 180)); }
