@@ -41,6 +41,15 @@ async function googleDriveArchiveOrders(env, extraOrders = []) {
   const header = columns.map(googleCsvCell).join(",");
   const rows = await env.HISTORY_DB.prepare("SELECT order_json FROM orders ORDER BY created_at ASC LIMIT 5000").all();
   const candidates = (rows.results || []).map(row => { try { return JSON.parse(row.order_json || "{}"); } catch { return null; } }).filter(order => order && ["completed","cancelled"].includes(order.status));
+  try {
+    const listed = await env.PHONE_BOOK.list({ prefix: "order-fallback:", limit: 1000 });
+    for (const entry of listed.keys || []) {
+      const fallback = await env.PHONE_BOOK.get(entry.name, "json");
+      if (fallback && ["completed","cancelled"].includes(fallback.status)) candidates.push(fallback);
+    }
+  } catch (error) {
+    console.warn("BROASTED archive fallback queue lookup failed:", String(error?.name || "KVError"));
+  }
   for (const order of extraOrders || []) if (order && ["completed","cancelled"].includes(order.status)) candidates.push(order);
   const unique = new Map();
   for (const order of candidates) if (order.orderId) unique.set(String(order.orderId), order);
@@ -3080,7 +3089,19 @@ export default {
       const customerNotificationsDelivered = !order.telegramId || await notifyCustomerStatus(env, order);
       const adminMessageDelivered = await updateTelegramOrderMessages(env, order);
       if (["completed", "cancelled"].includes(order.status)) {
-        if (adminMessageDelivered && customerNotificationsDelivered) {
+        let archived = false;
+        if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.HISTORY_DB) {
+          try {
+            const refreshToken = await env.PHONE_BOOK.get("google-drive:refresh-token");
+            if (refreshToken) {
+              const archiveResult = await googleDriveArchiveOrders(env, [order]);
+              archived = archiveResult.confirmedOrderIds.includes(String(order.orderId));
+            }
+          } catch (error) {
+            console.error("BROASTED scheduled final archive deferred:", String(error?.message || error).slice(0, 180));
+          }
+        }
+        if (archived && adminMessageDelivered && customerNotificationsDelivered) {
           try { await deleteFinishedOrder(env, order); } catch (error) { console.error("BROASTED scheduled final cleanup deferred:", String(error?.message || error).slice(0, 180)); }
         }
         continue;
