@@ -3084,6 +3084,7 @@ export default {
   async scheduled(controller, env, ctx) {
     if (!env.PHONE_BOOK || !env.BOT_TOKEN) return;
     const now = Date.now();
+    try { await env.PHONE_BOOK.put("google-drive:cron-last-run", JSON.stringify({at:new Date(now).toISOString(), cron:controller?.cron || ""}), {expirationTtl: 7 * 86400}); } catch {}
     // Keep an off-site Excel snapshot every 15 minutes once the owner has connected Drive.
     if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.HISTORY_DB) {
       try {
@@ -3097,7 +3098,9 @@ export default {
           }), { expirationTtl: 60 * 60 * 24 * 30 });
         }
       } catch (error) {
-        console.error("BROASTED scheduled Google Drive archive failed:", String(error?.message || error).slice(0, 180));
+        const message = String(error?.message || error).slice(0, 500);
+        console.error("BROASTED scheduled Google Drive archive failed:", message.slice(0, 180));
+        try { await env.PHONE_BOOK.put("google-drive:last-archive-error", JSON.stringify({at:new Date().toISOString(),stage:"scheduled-sync",message}), {expirationTtl: 7 * 86400}); } catch {}
       }
     }
     await cleanupLegacyOrderStatusMarkers(env).catch(error => console.error("BROASTED legacy status-marker cleanup deferred:", String(error?.message || error).slice(0, 180)));
@@ -3147,9 +3150,13 @@ export default {
             if (refreshToken) {
               const archiveResult = await googleDriveArchiveOrders(env, [order]);
               archived = archiveResult.confirmedOrderIds.includes(String(order.orderId));
+              if (archived) await env.PHONE_BOOK.put("google-drive:last-order-archive", JSON.stringify({at:new Date().toISOString(),orderId:String(order.orderId),orders:archiveResult.orders,rows:archiveResult.rows}), {expirationTtl: 7 * 86400});
+              else await env.PHONE_BOOK.put("google-drive:last-archive-error", JSON.stringify({at:new Date().toISOString(),stage:"scheduled-order",orderId:String(order.orderId),message:"Архив вернул ответ без подтверждения orderId"}), {expirationTtl: 7 * 86400});
             }
           } catch (error) {
-            console.error("BROASTED scheduled final archive deferred:", String(error?.message || error).slice(0, 180));
+            const message = String(error?.message || error).slice(0, 500);
+            console.error("BROASTED scheduled final archive deferred:", message.slice(0, 180));
+            try { await env.PHONE_BOOK.put("google-drive:last-archive-error", JSON.stringify({at:new Date().toISOString(),stage:"scheduled-order",orderId:String(order.orderId),message}), {expirationTtl: 7 * 86400}); } catch {}
           }
         }
         if (archived && adminMessageDelivered && customerNotificationsDelivered) {
