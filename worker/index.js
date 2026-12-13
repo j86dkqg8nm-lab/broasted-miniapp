@@ -39,7 +39,7 @@ async function googleDriveArchiveOrders(env) {
   const token=await googleDriveAccessToken(env);
   const rows=await env.HISTORY_DB.prepare("SELECT order_json FROM orders ORDER BY created_at DESC LIMIT 1000").all();
   const orders=(rows.results||[]).map(row=>{try{return JSON.parse(row.order_json||"{}")}catch{return null}}).filter(Boolean);
-  const columns=["order_id","created_at","status","mode","pickup_time","product_id","product_name","quantity","unit_price","line_total","order_total","payment_mode","payment_status"];
+  const columns=["Номер заказа","Дата и время","Статус заказа","Способ получения","Время получения","Артикул товара","Наименование товара","Количество","Цена за единицу, ₽","Сумма позиции, ₽","Итого по заказу, ₽","Способ оплаты","Статус оплаты"];
   const lines=[columns.map(googleCsvCell).join(",")];
   for(const order of orders) for(const item of Array.isArray(order.items)?order.items:[]) lines.push([
     order.orderId,order.createdAt,order.status,order.mode,order.pickupTime,item.id,item.name,item.qty,item.price,
