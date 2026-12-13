@@ -7,7 +7,7 @@ const app = read("app.js");
 const html = read("index.html");
 const payment = read("demo-payment.html");
 
-assert.ok(html.includes('src="app.js'), "index.html must load app.js");
+assert.ok(/src=["'][^"']*app\\.js/.test(html), "index.html must load app.js");
 assert.ok(worker.includes('url.pathname === "/api/admin/stock"'), "stock API route must be dispatched");
 assert.ok(worker.includes('url.pathname === "/api/admin/export"'), "owner export API route must be dispatched");
 assert.ok(worker.includes('if (pathname === "/api/admin/export")'), "export handler must exist");
