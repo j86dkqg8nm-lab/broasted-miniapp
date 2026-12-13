@@ -3041,7 +3041,7 @@ export default {
           text: message + "\n\n⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>",
           parse_mode: "HTML",
           disable_web_page_preview: true,
-          reply_markup: orderKeyboard(orderId, orderUrl)
+          reply_markup: orderKeyboard(orderId, orderUrl, "pending", mode)
         });
         messageTargets.push({ chatId: String(chatId), messageId: sentMessage.message_id });
       } catch (error) {
@@ -3237,7 +3237,7 @@ export default {
             text: reminder,
             parse_mode: "HTML",
             disable_web_page_preview: true,
-            reply_markup: orderKeyboard(orderId, order.orderUrl, order.status || "pending")
+            reply_markup: orderKeyboard(orderId, order.orderUrl, order.status || "pending", order.mode)
           });
           delivered = true;
         } catch (error) {
