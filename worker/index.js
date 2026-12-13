@@ -19,6 +19,61 @@ function json(data, status, origin) {
   });
 }
 
+async function googleDriveAccessToken(env) {
+  const saved = await env.PHONE_BOOK.get("google-drive:refresh-token", "json");
+  if (!saved?.iv || !saved?.data) throw new Error("Google Drive не подключён.");
+  const secretHash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.GOOGLE_CLIENT_SECRET || ""));
+  const key = await crypto.subtle.importKey("raw", secretHash, {name:"AES-GCM"}, false, ["decrypt"]);
+  const decode = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
+  const refreshToken = new TextDecoder().decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:decode(saved.iv)},key,decode(saved.data)));
+  const response = await fetch("https://oauth2.googleapis.com/token", {
+    method:"POST", headers:{"Content-Type":"application/x-www-form-urlencoded"},
+    body:new URLSearchParams({client_id:env.GOOGLE_CLIENT_ID,client_secret:env.GOOGLE_CLIENT_SECRET,refresh_token:refreshToken,grant_type:"refresh_token"})
+  });
+  const payload = await response.json().catch(()=>({}));
+  if (!response.ok || !payload.access_token) throw new Error("Google token refresh failed: "+String(payload.error||response.status));
+  return payload.access_token;
+}
+function googleCsvCell(value) { return '"'+String(value??"").replace(/"/g,'""')+'"'; }
+async function googleDriveArchiveOrders(env) {
+  const token=await googleDriveAccessToken(env);
+  const rows=await env.HISTORY_DB.prepare("SELECT order_json FROM orders ORDER BY created_at DESC LIMIT 1000").all();
+  const orders=(rows.results||[]).map(row=>{try{return JSON.parse(row.order_json||"{}")}catch{return null}}).filter(Boolean);
+  const columns=["order_id","created_at","status","mode","pickup_time","product_id","product_name","quantity","unit_price","line_total","order_total","payment_mode","payment_status"];
+  const lines=[columns.map(googleCsvCell).join(",")];
+  for(const order of orders) for(const item of Array.isArray(order.items)?order.items:[]) lines.push([
+    order.orderId,order.createdAt,order.status,order.mode,order.pickupTime,item.id,item.name,item.qty,item.price,
+    (Number(item.qty)||0)*(Number(item.price)||0),order.total,order.paymentMode,order.paymentStatus
+  ].map(googleCsvCell).join(","));
+  const boundary="broasted_"+crypto.randomUUID().replace(/-/g,"");
+  const metadata=JSON.stringify({name:"BROASTED_orders_import_"+Date.now(),mimeType:"application/vnd.google-apps.spreadsheet"});
+  const body=new Blob(["--"+boundary+"\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"+metadata+
+    "\r\n--"+boundary+"\r\nContent-Type: text/csv; charset=UTF-8\r\n\r\n\uFEFF"+lines.join("\r\n")+"\r\n--"+boundary+"--"]);
+  const importedResponse=await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id",{method:"POST",
+    headers:{Authorization:"Bearer "+token,"Content-Type":"multipart/related; boundary="+boundary},body});
+  const imported=await importedResponse.json().catch(()=>({}));
+  if(!importedResponse.ok||!imported.id) throw new Error("Не удалось создать таблицу Google: "+String(imported.error?.message||importedResponse.status));
+  try {
+    const xlsx=await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(imported.id)+
+      "/export?mimeType=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",{headers:{Authorization:"Bearer "+token}});
+    if(!xlsx.ok) throw new Error("Не удалось преобразовать таблицу в Excel ("+xlsx.status+").");
+    const boundary2="broasted_xlsx_"+crypto.randomUUID().replace(/-/g,"");
+    const meta2=JSON.stringify({name:"BROASTED_orders.xlsx",mimeType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+    const uploadBody=new Blob(["--"+boundary2+"\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"+meta2+
+      "\r\n--"+boundary2+"\r\nContent-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n",await xlsx.arrayBuffer(),"\r\n--"+boundary2+"--"]);
+    const fileId=await env.PHONE_BOOK.get("google-drive:xlsx-file-id");
+    const endpoint=fileId?"https://www.googleapis.com/upload/drive/v3/files/"+encodeURIComponent(fileId)+"?uploadType=multipart&fields=id":
+      "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id";
+    const saved=await fetch(endpoint,{method:fileId?"PATCH":"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"multipart/related; boundary="+boundary2},body:uploadBody});
+    const result=await saved.json().catch(()=>({}));
+    if(!saved.ok||!result.id) throw new Error("Не удалось сохранить Excel на Google Диске: "+String(result.error?.message||saved.status));
+    await env.PHONE_BOOK.put("google-drive:xlsx-file-id",result.id);
+    return {fileId:result.id,orders:orders.length,rows:lines.length-1};
+  } finally {
+    await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(imported.id),{method:"DELETE",headers:{Authorization:"Bearer "+token}}).catch(()=>{});
+  }
+}
+
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"]/g, ch => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"
@@ -1376,6 +1431,21 @@ async function handleAdminApi(request, env, pathname) {
   if (!access.owner && access.role === "seller" && !sellerAllowedPaths.includes(pathname)) {
     return { status: 403, data: { ok: false, error: "У продавца нет прав для этого действия." } };
   }
+  if (pathname === "/api/admin/google-drive/connect") {
+    if (!access.owner) return {status:403,data:{ok:false,error:"Только владелец может подключить Google Drive."}};
+    if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return {status:503,data:{ok:false,error:"OAuth Google не настроен."}};
+    const state=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
+    await env.PHONE_BOOK.put("google-drive:oauth-state:"+state,String(user.id),{expirationTtl:600});
+    const redirectUri="https://broasted-orders-api.j86dkqg8nm.workers.dev/api/google-drive/callback";
+    const params=new URLSearchParams({client_id:env.GOOGLE_CLIENT_ID,redirect_uri:redirectUri,response_type:"code",
+      scope:"https://www.googleapis.com/auth/drive.file",access_type:"offline",prompt:"consent",state});
+    return {status:200,data:{ok:true,authUrl:"https://accounts.google.com/o/oauth2/v2/auth?"+params.toString()}};
+  }
+  if (pathname === "/api/admin/google-drive/archive") {
+    if (!access.owner) return {status:403,data:{ok:false,error:"Только владелец может обновлять архив."}};
+    try { return {status:200,data:{ok:true,...await googleDriveArchiveOrders(env)}}; }
+    catch(error) { console.error("Google Drive archive failed:",String(error?.message||error).slice(0,180)); return {status:503,data:{ok:false,error:String(error?.message||"Ошибка архива").slice(0,180)}}; }
+  }
   if (pathname === "/api/admin/export") {
     // Full data export is owner-only. Customer-identifying data is deliberately excluded.
     if (!access.owner) return { status: 403, data: { ok: false, error: "Экспорт доступен только владельцу проекта." } };
@@ -2055,6 +2125,24 @@ export default {
       ? origin
       : (configuredOrigins[0] || "https://j86dkqg8nm-lab.github.io");
 
+    if (url.pathname === "/api/google-drive/callback" && request.method === "GET") {
+      const state=url.searchParams.get("state")||"",code=url.searchParams.get("code")||"";
+      const ownerId=state?await env.PHONE_BOOK.get("google-drive:oauth-state:"+state):null;
+      if(!ownerId||!code||url.searchParams.get("error")) return new Response("Google OAuth authorization failed.",{status:400});
+      await env.PHONE_BOOK.delete("google-drive:oauth-state:"+state);
+      const redirectUri="https://broasted-orders-api.j86dkqg8nm.workers.dev/api/google-drive/callback";
+      const response=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
+        body:new URLSearchParams({code,client_id:env.GOOGLE_CLIENT_ID,client_secret:env.GOOGLE_CLIENT_SECRET,redirect_uri:redirectUri,grant_type:"authorization_code"})});
+      const tokens=await response.json().catch(()=>({}));
+      if(!response.ok||!tokens.refresh_token) return new Response("Google did not return a refresh token. Reconnect and grant access.",{status:502});
+      const iv=crypto.getRandomValues(new Uint8Array(12));
+      const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(env.GOOGLE_CLIENT_SECRET));
+      const key=await crypto.subtle.importKey("raw",digest,{name:"AES-GCM"},false,["encrypt"]);
+      const encrypted=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(tokens.refresh_token));
+      const encode=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes)));
+      await env.PHONE_BOOK.put("google-drive:refresh-token",JSON.stringify({iv:encode(iv),data:encode(encrypted)}));
+      return new Response("<!doctype html><meta charset=utf-8><title>BROASTED</title><h2>Google Drive подключён</h2><p>Вернитесь в приложение BROASTED.</p><a href='https://broasted-miniapp-test.pages.dev/'>Открыть BROASTED</a>",{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store"}});
+    }
     if (url.pathname === "/api/delivery/zones" && request.method === "GET") {
       if (!env.HISTORY_DB) return json({ ok: false, error: "База зон доставки недоступна." }, 503, allowedOrigin);
       try {
@@ -2338,7 +2426,7 @@ export default {
       return response;
     }
 
-    if ((url.pathname === "/api/admin/work-mode" || url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/stock" || url.pathname === "/api/admin/export" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu" || url.pathname === "/api/admin/optimize-menu-images" || url.pathname === "/api/admin/cleanup-menu-images" || url.pathname === "/api/admin/delivery-zones" || url.pathname === "/api/admin/stoplist") && request.method === "POST") {
+    if ((url.pathname === "/api/admin/work-mode" || url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/stock" || url.pathname === "/api/admin/export" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu" || url.pathname === "/api/admin/optimize-menu-images" || url.pathname === "/api/admin/cleanup-menu-images" || url.pathname === "/api/admin/delivery-zones" || url.pathname === "/api/admin/stoplist" || url.pathname === "/api/admin/google-drive/connect" || url.pathname === "/api/admin/google-drive/archive") && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.ADMIN_CHAT_ID || !env.PHONE_BOOK) {
         return json({ ok: false, error: "Админ-сервис ещё не настроен" }, 503, allowedOrigin);
       }
