@@ -174,6 +174,17 @@ async function getAdminExport(){
  lastAdminExportData=result.export;
  return lastAdminExportData;
 }
+document.getElementById("connectGoogleDrive")?.addEventListener("click",async event=>{
+ const button=event.currentTarget,original=button.textContent;button.disabled=true;button.textContent="Открываем Google…";
+ try{const result=await adminApi("/api/admin/google-drive/connect");if(!result.authUrl)throw new Error("Google не вернул ссылку авторизации.");window.location.href=result.authUrl;}
+ catch(error){alert(error.message||"Не удалось подключить Google Drive.");button.disabled=false;button.textContent=original;}
+});
+document.getElementById("archiveGoogleDrive")?.addEventListener("click",async event=>{
+ const button=event.currentTarget,original=button.textContent;button.disabled=true;button.textContent="Обновляем Excel…";
+ try{const result=await adminApi("/api/admin/google-drive/archive");showToast("Excel-архив обновлён","Заказов: "+result.orders+" · строк: "+result.rows);}
+ catch(error){alert(error.message||"Не удалось обновить Excel-архив.");}
+ finally{button.disabled=false;button.textContent=original;}
+});
 document.getElementById("exportData")?.addEventListener("click",async event=>{
  const button=event.currentTarget,original=button.textContent;button.disabled=true;button.textContent="Готовим экспорт…";
  try{
