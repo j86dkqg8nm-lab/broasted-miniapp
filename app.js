@@ -72,9 +72,10 @@ placeOrderButton.addEventListener("click",async()=>{
  let serverOrderId="";
  const initData=window.Telegram?.WebApp?.initData;
  if(!initData){alert("Открой приложение через Telegram, чтобы отправить заказ.");return;}
+ if(!confirm("ТЕСТОВАЯ ОПЛАТА BROASTED\n\nЭто демонстрация: деньги НЕ списываются.\n\nНажмите OK, чтобы имитировать успешную оплату и отправить заказ администратору. Нажмите Отмена, чтобы вернуться без оформления."))return;
  orderSubmissionInProgress=true;placeOrderButton.disabled=true;
  try{
-  const response=await fetch(REGISTRATION_API+"/api/orders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData,customer:customer.value.trim(),phone:phone.value.trim(),address:orderAddress,deliveryAddress,deliveryPoint:selectedDeliveryPoint,comment:[comment.value.trim(),deliveryAddress?.comment||""].filter(Boolean).join(" · "),mode,pickupTime:requestedPickupTime,items:items.map(item=>({id:item.id,qty:item.qty}))})});
+  const response=await fetch(REGISTRATION_API+"/api/orders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData,customer:customer.value.trim(),phone:phone.value.trim(),address:orderAddress,deliveryAddress,deliveryPoint:selectedDeliveryPoint,comment:[comment.value.trim(),deliveryAddress?.comment||""].filter(Boolean).join(" · "),mode,pickupTime:requestedPickupTime,paymentMode:"demo",demoPaymentConfirmed:true,items:items.map(item=>({id:item.id,qty:item.qty}))})});
   const result=await response.json().catch(()=>({}));
   if(result.pendingNotification&&result.orderId){serverOrderId=result.orderId;window.__broastedOrderNotificationPending=true;}
   else if(!response.ok||!result.ok)throw new Error(result.error||"Сервер не смог отправить заказ.");
