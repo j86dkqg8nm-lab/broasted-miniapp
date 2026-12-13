@@ -2125,6 +2125,24 @@ export default {
       ? origin
       : (configuredOrigins[0] || "https://j86dkqg8nm-lab.github.io");
 
+    if (url.pathname === "/api/google-drive/callback" && request.method === "GET") {
+      const state=url.searchParams.get("state")||"",code=url.searchParams.get("code")||"";
+      const ownerId=state?await env.PHONE_BOOK.get("google-drive:oauth-state:"+state):null;
+      if(!ownerId||!code||url.searchParams.get("error")) return new Response("Google OAuth authorization failed.",{status:400});
+      await env.PHONE_BOOK.delete("google-drive:oauth-state:"+state);
+      const redirectUri="https://broasted-orders-api.j86dkqg8nm.workers.dev/api/google-drive/callback";
+      const response=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
+        body:new URLSearchParams({code,client_id:env.GOOGLE_CLIENT_ID,client_secret:env.GOOGLE_CLIENT_SECRET,redirect_uri:redirectUri,grant_type:"authorization_code"})});
+      const tokens=await response.json().catch(()=>({}));
+      if(!response.ok||!tokens.refresh_token) return new Response("Google did not return a refresh token. Reconnect and grant access.",{status:502});
+      const iv=crypto.getRandomValues(new Uint8Array(12));
+      const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(env.GOOGLE_CLIENT_SECRET));
+      const key=await crypto.subtle.importKey("raw",digest,{name:"AES-GCM"},false,["encrypt"]);
+      const encrypted=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(tokens.refresh_token));
+      const encode=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes)));
+      await env.PHONE_BOOK.put("google-drive:refresh-token",JSON.stringify({iv:encode(iv),data:encode(encrypted)}));
+      return new Response("<!doctype html><meta charset=utf-8><title>BROASTED</title><h2>Google Drive подключён</h2><p>Вернитесь в приложение BROASTED.</p><a href='https://broasted-miniapp-test.pages.dev/'>Открыть BROASTED</a>",{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store"}});
+    }
     if (url.pathname === "/api/delivery/zones" && request.method === "GET") {
       if (!env.HISTORY_DB) return json({ ok: false, error: "База зон доставки недоступна." }, 503, allowedOrigin);
       try {
