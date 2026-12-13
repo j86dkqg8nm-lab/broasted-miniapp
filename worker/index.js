@@ -1026,7 +1026,7 @@ async function adjustOrderStock(env, reservations, delta) {
     const whereBindings = [];
     for (const item of applicable) {
       const path = '$."' + item.productId + '"';
-      setParts.push("?, CAST(json_extract(product_stocks_json, ?) AS INTEGER) + ?");
+      setParts.push("?, CAST(CAST(json_extract(product_stocks_json, ?) AS INTEGER) + ? AS INTEGER)");
       setBindings.push(path, path, delta * item.qty);
       if (delta < 0) {
         whereParts.push("json_type(product_stocks_json, ?) = 'integer' AND CAST(json_extract(product_stocks_json, ?) AS INTEGER) >= ?");
