@@ -16,6 +16,9 @@ assert.ok(worker.includes("personalCustomerDataIncluded: false"), "export must d
 assert.ok(worker.includes("verifyTelegramInitData(body.initData"), "API must verify Telegram initData");
 assert.ok(worker.includes('request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET'), "webhook must validate Telegram secret");
 assert.ok(worker.includes("deliveryPointInGeometry(point"), "delivery must be checked server-side against the zone");
+assert.ok(worker.includes("async function adjustOrderStock"), "finite stock must be reserved atomically");
+assert.ok(worker.includes("stockReservations, stockReleased: false"), "orders must remember reserved stock");
+assert.ok(worker.includes('nextStatus === "cancelled" && !order.stockReleased'), "cancellation must restore reserved stock");
 assert.ok(worker.includes('body.demoPaymentConfirmed !== true || body.paymentMode !== "demo"'), "orders must remain demo-payment gated");
 assert.ok(app.includes('adminApi("/api/admin/export")'), "frontend must call the export API");
 assert.ok(html.includes('id="exportData"') && html.includes('id="exportOrdersCsv"'), "owner export controls must exist");
