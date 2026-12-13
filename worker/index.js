@@ -1302,6 +1302,87 @@ async function handleAdminApi(request, env, pathname) {
   if (!access.owner && access.role === "seller" && !sellerAllowedPaths.includes(pathname)) {
     return { status: 403, data: { ok: false, error: "У продавца нет прав для этого действия." } };
   }
+  if (pathname === "/api/admin/export") {
+    // Full data export is owner-only. Customer-identifying data is deliberately excluded.
+    if (!access.owner) return { status: 403, data: { ok: false, error: "Экспорт доступен только владельцу проекта." } };
+    if (!env.HISTORY_DB) return { status: 503, data: { ok: false, error: "Основная база данных недоступна для экспорта." } };
+    try {
+      const [menu, settingsResult, orderResult, imageResult, customerResult, staffResult] = await Promise.all([
+        getSharedMenu(env),
+        env.HISTORY_DB.prepare("SELECT setting_key, value_json, updated_at FROM app_settings WHERE setting_key IN ('work_mode', 'delivery_zones') ORDER BY setting_key").all(),
+        env.HISTORY_DB.prepare("SELECT order_json FROM orders ORDER BY created_at DESC LIMIT 1000").all(),
+        env.HISTORY_DB.prepare("SELECT product_id, image_data, content_type, updated_at FROM menu_product_images ORDER BY product_id").all(),
+        env.HISTORY_DB.prepare("SELECT COUNT(*) AS count FROM customer_profiles WHERE deleted_at IS NULL").first(),
+        env.HISTORY_DB.prepare("SELECT COUNT(*) AS count FROM admin_telegram_ids").first()
+      ]);
+      const rawOrders = (orderResult.results || []).map(row => {
+        try { return JSON.parse(row.order_json || "{}"); } catch { return null; }
+      }).filter(Boolean);
+      if (env.PHONE_BOOK) {
+        try {
+          const fallback = await env.PHONE_BOOK.list({ prefix: "order-fallback:", limit: 1000 });
+          const known = new Set(rawOrders.map(order => String(order.orderId || "")));
+          for (const entry of fallback.keys || []) {
+            const order = await env.PHONE_BOOK.get(entry.name, "json");
+            if (order && order.orderId && !known.has(String(order.orderId))) rawOrders.push(order);
+          }
+        } catch (error) {
+          console.warn("BROASTED export fallback order lookup unavailable:", String(error?.message || error).slice(0, 160));
+        }
+      }
+      const orders = rawOrders.slice(0, 1000).map(order => ({
+        orderId: String(order.orderId || ""),
+        createdAt: order.createdAt || null,
+        status: String(order.status || "unknown"),
+        total: Number(order.total) || 0,
+        mode: order.mode === "delivery" ? "delivery" : "pickup",
+        pickupTime: String(order.pickupTime || "ASAP"),
+        paymentMode: String(order.paymentMode || "demo"),
+        paymentStatus: String(order.paymentStatus || "demo_paid"),
+        items: (Array.isArray(order.items) ? order.items : []).map(item => ({
+          id: String(item.id || ""),
+          name: String(item.name || ""),
+          price: Number(item.price) || 0,
+          qty: Number(item.qty) || 0
+        }))
+      }));
+      const settings = (settingsResult.results || []).map(row => {
+        let value = null;
+        try { value = JSON.parse(row.value_json || "null"); } catch {}
+        return { key: row.setting_key, value, updatedAt: row.updated_at || null };
+      });
+      const products = (menu?.products || []).map(product => ({
+        id: String(product.id || ""), category: String(product.c || ""),
+        name: String(product.n || ""), description: String(product.d || ""),
+        price: Number(product.p) || 0, composition: String(product.composition || ""),
+        kbju: String(product.kbju || ""), weight: String(product.w || ""),
+        weightUnit: String(product.wu || "г")
+      }));
+      const exportData = {
+        format: "BROASTED_EXPORT",
+        schemaVersion: 1,
+        exportedAt: new Date().toISOString(),
+        privacy: { personalCustomerDataIncluded: false, note: "Имена, телефоны, Telegram ID, адреса и комментарии покупателей исключены." },
+        menu: { categories: Array.isArray(menu?.categories) ? menu.categories : [], products, productStocks: menu?.productStocks || {} },
+        productImages: (imageResult.results || []).map(row => ({
+          productId: String(row.product_id), data: String(row.image_data || ""),
+          contentType: String(row.content_type || "image/webp"), updatedAt: row.updated_at || null
+        })),
+        settings,
+        orders,
+        statistics: {
+          orders: orders.length,
+          customersWithProfiles: Number(customerResult?.count) || 0,
+          staffAccounts: Number(staffResult?.count) || 0,
+          orderTotalsByStatus: orders.reduce((acc, order) => { acc[order.status] = (acc[order.status] || 0) + 1; return acc; }, {})
+        }
+      };
+      return { status: 200, data: { ok: true, export: exportData } };
+    } catch (error) {
+      console.error("BROASTED owner export failed:", String(error?.message || error).slice(0, 200));
+      return { status: 503, data: { ok: false, error: "Не удалось подготовить экспорт. Повторите попытку позже." } };
+    }
+  }
   if (pathname === "/api/admin/delivery-zones") {
     const zones = Array.isArray(body.zones) ? body.zones : [];
     if (zones.length > 50) return { status: 400, data: { ok: false, error: "Можно сохранить не более 50 зон." } };
@@ -2179,7 +2260,7 @@ export default {
       return response;
     }
 
-    if ((url.pathname === "/api/admin/work-mode" || url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu" || url.pathname === "/api/admin/optimize-menu-images" || url.pathname === "/api/admin/cleanup-menu-images" || url.pathname === "/api/admin/delivery-zones" || url.pathname === "/api/admin/stoplist") && request.method === "POST") {
+    if ((url.pathname === "/api/admin/work-mode" || url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/stock" || url.pathname === "/api/admin/export" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu" || url.pathname === "/api/admin/optimize-menu-images" || url.pathname === "/api/admin/cleanup-menu-images" || url.pathname === "/api/admin/delivery-zones" || url.pathname === "/api/admin/stoplist") && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.ADMIN_CHAT_ID || !env.PHONE_BOOK) {
         return json({ ok: false, error: "Админ-сервис ещё не настроен" }, 503, allowedOrigin);
       }
@@ -2195,7 +2276,7 @@ export default {
             : "Не удалось выполнить действие. Повторите попытку."
         }, 503, allowedOrigin);
       }
-      if (result.status === 200 && ["/api/admin/menu", "/api/admin/stoplist", "/api/admin/work-mode"].includes(url.pathname)) {
+      if (result.status === 200 && ["/api/admin/menu", "/api/admin/stoplist", "/api/admin/work-mode", "/api/admin/stock"].includes(url.pathname)) {
         // Cache invalidation must never turn a successfully saved admin change into a network error.
         try {
           const cacheKey = new Request(url.origin + "/api/menu?edge-cache=v6", { method: "GET" });
