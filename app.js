@@ -58,6 +58,22 @@ const REGISTRATION_API="https://broasted-orders-api.j86dkqg8nm.workers.dev";
 /* Checkout handler is registered early so later UI initialization cannot leave the button inert. */
 let orderSubmissionInProgress=false;
 const placeOrderButton=document.getElementById("placeOrder");
+let demoPaymentResolver=null;
+function openDemoPayment(amount){
+ const modal=document.getElementById("demoPaymentModal");
+ document.getElementById("demoPaymentTotal").textContent=Number(amount||0).toLocaleString("ru-RU")+" ₽";
+ modal.classList.remove("hidden");
+ return new Promise(resolve=>{demoPaymentResolver=resolve;});
+}
+function closeDemoPayment(success){
+ document.getElementById("demoPaymentModal").classList.add("hidden");
+ const resolve=demoPaymentResolver;
+ demoPaymentResolver=null;
+ if(resolve)resolve(Boolean(success));
+}
+document.getElementById("demoPaymentCancel")?.addEventListener("click",()=>closeDemoPayment(false));
+document.getElementById("demoPaymentCancelText")?.addEventListener("click",()=>closeDemoPayment(false));
+document.getElementById("demoPaymentSuccess")?.addEventListener("click",()=>closeDemoPayment(true));
 placeOrderButton.addEventListener("click",async()=>{
  try {
 
@@ -72,7 +88,7 @@ placeOrderButton.addEventListener("click",async()=>{
  let serverOrderId="";
  const initData=window.Telegram?.WebApp?.initData;
  if(!initData){alert("Открой приложение через Telegram, чтобы отправить заказ.");return;}
- if(!confirm("ТЕСТОВАЯ ОПЛАТА BROASTED\n\nЭто демонстрация: деньги НЕ списываются.\n\nНажмите OK, чтобы имитировать успешную оплату и отправить заказ администратору. Нажмите Отмена, чтобы вернуться без оформления."))return;
+ if(!(await openDemoPayment(total)))return;
  orderSubmissionInProgress=true;placeOrderButton.disabled=true;
  try{
   const response=await fetch(REGISTRATION_API+"/api/orders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData,customer:customer.value.trim(),phone:phone.value.trim(),address:orderAddress,deliveryAddress,deliveryPoint:selectedDeliveryPoint,comment:[comment.value.trim(),deliveryAddress?.comment||""].filter(Boolean).join(" · "),mode,pickupTime:requestedPickupTime,paymentMode:"demo",demoPaymentConfirmed:true,items:items.map(item=>({id:item.id,qty:item.qty}))})});
