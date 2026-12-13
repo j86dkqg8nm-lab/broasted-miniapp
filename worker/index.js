@@ -176,7 +176,7 @@ async function googleDriveArchiveOrders(env, extraOrders = []) {
       method:"POST", headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
       body:JSON.stringify({valueInputOption:"RAW",data:[
         {range:"'Покупатели'!A1",values:customerRows},
-        {range:"'Заказы'!A1",values:[["Номер заказа","Дата и время","Телефон покупателя","Имя покупателя","Telegram ID","Статус","Способ получения","Время получения","Сумма заказа, ₽","Способ оплаты","Статус оплаты"],...orders.values()]},
+        {range:"'Заказы'!A1",values:orderRows},
         {range:"'Позиции заказов'!A1",values:positions}
       ]})
     });
