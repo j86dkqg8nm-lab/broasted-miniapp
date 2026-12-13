@@ -1007,7 +1007,7 @@ async function deleteFinishedOrder(env, order) {
 async function adjustOrderStock(env, reservations, delta) {
   const entries = (Array.isArray(reservations) ? reservations : [])
     .map(item => ({ productId: String(item?.productId || ""), qty: Number(item?.qty) }))
-    .filter(item => /^\\d+$/.test(item.productId) && Number.isInteger(item.qty) && item.qty > 0);
+    .filter(item => /^\d+$/.test(item.productId) && Number.isInteger(item.qty) && item.qty > 0);
   if (!entries.length) return [];
   if (delta !== -1 && delta !== 1) throw new Error("Invalid stock adjustment");
 
@@ -2682,23 +2682,6 @@ export default {
       total += product.price * qty;
     }
 
-    let stockReservations = [];
-    const stockToReserve = Object.entries(requestedQuantities)
-      .filter(([id]) => Number.isInteger(liveStocks[id]))
-      .map(([productId, qty]) => ({ productId, qty }));
-    if (stockToReserve.length) {
-      try {
-        const reserved = await adjustOrderStock(env, stockToReserve, -1);
-        if (reserved === null) {
-          return json({ ok: false, error: "Остаток одной из позиций уже изменился. Обновите меню и повторите заказ." }, 409, allowedOrigin);
-        }
-        stockReservations = reserved;
-      } catch (error) {
-        console.error("BROASTED stock reservation failed:", String(error?.message || error).slice(0, 180));
-        return json({ ok: false, error: "Не удалось проверить и зарезервировать остатки. Попробуйте ещё раз." }, 503, allowedOrigin);
-      }
-    }
-
     const orderId = "BR-" + crypto.randomUUID().replace(/-/g, "").slice(0, 8).toUpperCase();
     const lines = items.map(item =>
       "• " + escapeHtml(item.name) + " × " + item.qty + " — " + (item.price * item.qty).toLocaleString("ru-RU") + " ₽"
@@ -2737,6 +2720,23 @@ export default {
     const orderUrl = "https://t.me/BroastedZakaz_bot?startapp=order_" + orderId;
     const adminChatIds = await getAdminChatIds(env);
     const messageTargets = [];
+    let stockReservations = [];
+    const stockToReserve = Object.entries(requestedQuantities)
+      .filter(([id]) => Number.isInteger(liveStocks[id]))
+      .map(([productId, qty]) => ({ productId, qty }));
+    if (stockToReserve.length) {
+      try {
+        const reserved = await adjustOrderStock(env, stockToReserve, -1);
+        if (reserved === null) {
+          return json({ ok: false, error: "Остаток одной из позиций уже изменился. Обновите меню и повторите заказ." }, 409, allowedOrigin);
+        }
+        stockReservations = reserved;
+      } catch (error) {
+        console.error("BROASTED stock reservation failed:", String(error?.message || error).slice(0, 180));
+        return json({ ok: false, error: "Не удалось проверить и зарезервировать остатки. Попробуйте ещё раз." }, 503, allowedOrigin);
+      }
+    }
+
     const orderRecord = {
       orderId, status: "pending", createdAt: new Date().toISOString(),
       telegramId: String(user.id), statusHistory: [],
