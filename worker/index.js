@@ -1044,18 +1044,20 @@ async function monitorOrderHistory(env, now) {
   await env.PHONE_BOOK.put("orders:storage:checked-date", today);
 }
 
-function orderKeyboard(orderId, orderUrl, status = "pending") {
+function orderKeyboard(orderId, orderUrl, status = "pending", mode = "pickup") {
+  const delivery = mode === "delivery";
   const actions = {
     pending: ["accepted", "✅ Принять заказ"],
     accepted: ["preparing", "👨‍🍳 Начать готовить"],
     preparing: ["ready", "🎉 Заказ готов"],
-    ready: ["completed", "📦 Заказ выдан"]
+    ready: delivery ? ["courier", "🚴 Передан курьеру"] : ["completed", "📦 Заказ выдан"],
+    courier: ["completed", "🏁 Заказ доставлен"]
   };
   const action = actions[status];
   return { inline_keyboard: [
     [{ text: "📲 Открыть заказ", url: orderUrl }],
     ...(action ? [[{ text: action[1], callback_data: "status:" + orderId + ":" + action[0] }]] : []),
-    ...(status !== "completed" && status !== "cancelled" ? [[{ text: "❌ Отменить заказ", callback_data: "status:" + orderId + ":cancelled" }]] : [])
+    ...(!["completed", "cancelled"].includes(status) ? [[{ text: "❌ Отменить заказ", callback_data: "status:" + orderId + ":cancelled" }]] : [])
   ] };
 }
 
@@ -1064,8 +1066,9 @@ async function notifyCustomerStatus(env, order) {
   const labels = {
     accepted: ["✅ Заказ принят!", "Заведение подтвердило ваш заказ. Скоро начнём приготовление."],
     preparing: ["👨‍🍳 Ваш заказ готовится!", "Кухня уже занимается вашим заказом."],
-    ready: ["🎉 Ваш заказ готов!", "Можно забирать заказ из BROASTED."],
-    completed: ["✅ Заказ завершён", "Спасибо, что выбрали BROASTED!"],
+    ready: ["🎉 Ваш заказ готов!", "Заказ готовится к выдаче или передаче курьеру."],
+    courier: ["🚴 Заказ передан курьеру!", "Курьер забрал ваш заказ и направляется к вам."],
+    completed: ["✅ Заказ завершён", order.mode === "delivery" ? "Заказ доставлен. Спасибо, что выбрали BROASTED!" : "Спасибо, что выбрали BROASTED!"],
     cancelled: ["❌ Заказ отменён", "Если у вас есть вопросы, свяжитесь с BROASTED по телефону: +7 (911) 922-63-36."]
   };
   let changed = false;
@@ -1112,7 +1115,8 @@ async function updateTelegramOrderMessages(env, order) {
     accepted: "✅ <b>ЗАКАЗ ПРИНЯТ</b>",
     preparing: "👨‍🍳 <b>ЗАКАЗ ГОТОВИТСЯ</b>",
     ready: "🎉 <b>ЗАКАЗ ГОТОВ</b>",
-    completed: "📦 <b>ЗАКАЗ ВЫДАН</b>",
+    courier: "🚴 <b>ПЕРЕДАН КУРЬЕРУ</b>",
+    completed: order.mode === "delivery" ? "🏁 <b>ЗАКАЗ ДОСТАВЛЕН</b>" : "📦 <b>ЗАКАЗ ВЫДАН</b>",
     cancelled: "❌ <b>ЗАКАЗ ОТМЕНЁН</b>"
   };
   const targets = Array.isArray(order.messageTargets) && order.messageTargets.length
@@ -1131,7 +1135,7 @@ async function updateTelegramOrderMessages(env, order) {
         text: order.message + "\n\n" + (labels[order.status] || "Статус заказа обновлён"),
         parse_mode: "HTML",
         disable_web_page_preview: true,
-        reply_markup: orderKeyboard(order.orderId, order.orderUrl, order.status)
+        reply_markup: orderKeyboard(order.orderId, order.orderUrl, order.status, order.mode)
       });
     } catch (error) {
       const message = String(error?.message || error);
@@ -1253,7 +1257,7 @@ async function adjustOrderStock(env, reservations, delta) {
 }
 
 async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget = null) {
-  const allowedStatuses = ["pending", "accepted", "preparing", "ready", "completed", "cancelled"];
+  const allowedStatuses = ["pending", "accepted", "preparing", "ready", "courier", "completed", "cancelled"];
   if (!allowedStatuses.includes(nextStatus)) return { ok: false, error: "Неизвестный статус заказа." };
   const key = "order:" + orderId;
   const order = await getOrder(env, orderId);
@@ -1263,7 +1267,8 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
     pending: ["accepted", "cancelled"],
     accepted: ["preparing", "cancelled"],
     preparing: ["ready", "cancelled"],
-    ready: ["completed", "cancelled"],
+    ready: order.mode === "delivery" ? ["courier", "cancelled"] : ["completed", "cancelled"],
+    courier: order.mode === "delivery" ? ["completed", "cancelled"] : [],
     completed: [],
     cancelled: []
   };
@@ -1295,6 +1300,7 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
     accepted: "acceptedAt",
     preparing: "preparingAt",
     ready: "readyAt",
+    courier: "courierAt",
     completed: "completedAt",
     cancelled: "cancelledAt"
   };
@@ -2011,7 +2017,7 @@ async function handleTelegramWebhook(request, env) {
     const callbackChatId = String(callback.message?.chat?.id || "");
     const callbackUserId = String(callback.from?.id || "");
     const callbackData = String(callback.data || "");
-    const statusMatch = /^status:(BR-[A-Za-z0-9-]{4,24}):(accepted|preparing|ready|completed|cancelled)$/.exec(callbackData);
+    const statusMatch = /^status:(BR-[A-Za-z0-9-]{4,24}):(accepted|preparing|ready|courier|completed|cancelled)$/.exec(callbackData);
     const legacyAcceptMatch = /^accept:(BR-[A-Za-z0-9-]{4,24})$/.exec(callbackData);
     const orderId = statusMatch?.[1] || legacyAcceptMatch?.[1];
     const nextStatus = statusMatch?.[2] || (legacyAcceptMatch ? "accepted" : null);
@@ -2036,7 +2042,8 @@ async function handleTelegramWebhook(request, env) {
       accepted: "Заказ принят.",
       preparing: "Заказ переведён в приготовление.",
       ready: "Заказ отмечен готовым.",
-      completed: "Заказ отмечен как выданный.",
+      courier: "Заказ передан курьеру.",
+      completed: result.order?.mode === "delivery" ? "Заказ отмечен как доставленный." : "Заказ отмечен как выданный.",
       cancelled: "Заказ отменён."
     };
     await telegramCall(env, "answerCallbackQuery", {
@@ -3170,7 +3177,8 @@ export default {
           accepted: "✅ <b>ЗАКАЗ ПРИНЯТ</b>",
           preparing: "👨‍🍳 <b>ЗАКАЗ ГОТОВИТСЯ</b>",
           ready: "🎉 <b>ЗАКАЗ ГОТОВ</b>",
-          completed: "📦 <b>ЗАКАЗ ВЫДАН</b>",
+          courier: "🚴 <b>ПЕРЕДАН КУРЬЕРУ</b>",
+          completed: order.mode === "delivery" ? "🏁 <b>ЗАКАЗ ДОСТАВЛЕН</b>" : "📦 <b>ЗАКАЗ ВЫДАН</b>",
           cancelled: "❌ <b>ЗАКАЗ ОТМЕНЁН</b>"
         };
         const recipients = Array.isArray(order.adminChatIds) && order.adminChatIds.length ? order.adminChatIds : await getAdminChatIds(env);
@@ -3185,7 +3193,7 @@ export default {
               text: order.message + "\n\n" + (orderStatusLabels[order.status] || orderStatusLabels.pending),
               parse_mode: "HTML",
               disable_web_page_preview: true,
-              reply_markup: orderKeyboard(order.orderId, order.orderUrl, order.status || "pending")
+              reply_markup: orderKeyboard(order.orderId, order.orderUrl, order.status || "pending", order.mode)
             });
             targets.push({ chatId: String(chatId), messageId: sentMessage.message_id });
             alreadyDelivered.add(String(chatId));
