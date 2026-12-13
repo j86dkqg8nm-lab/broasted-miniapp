@@ -84,8 +84,11 @@ JSON/CSV из панели — прикладной экспорт, а не по
 - D1 размер: около 1.54 MB.
 - За 12.12.2026 D1 usage: 9,293 rows read, 318 rows written.
 - В D1 было 10 пользовательских таблиц плюс служебная таблица Cloudflare KV.
-- В момент аудита таблица orders содержала 0 записей; это не доказывает отсутствие записей в KV fallback или старых служебных копиях.
+- В момент аудита таблица orders содержала 0 записей; KV-префиксы order:, order-fallback:, orders:archive:, order-status: и customer:orders: также были пустыми.
+- В D1: 18 товаров, 18 изображений, 2 профиля покупателей, 1 запись сотрудника.
 - Worker cron: * * * * *.
-- Production Pages deployment: 45f71414, commit db888013, deploy status success.
+- Последний Worker deployment: 4819c21d6235448489dfa8534848b300, compatibility date 2026-12-11.
+- Последний production Pages deployment: 86e77a9e-8216-4b29-a1cb-a1440bb54a9f, commit d25e55a84877de4b16200d132572d48a923dfc41, status success.
+- Две старые группы KV quota errors от 09.12.2026 переведены в resolved; на момент проверки новых активных issues не было.
 
 Показатели usage относятся к указанному окну времени и не являются гарантией будущей нагрузки.
