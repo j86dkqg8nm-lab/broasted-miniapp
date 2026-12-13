@@ -1004,6 +1004,60 @@ async function deleteFinishedOrder(env, order) {
   return true;
 }
 
+async function adjustOrderStock(env, reservations, delta) {
+  const entries = (Array.isArray(reservations) ? reservations : [])
+    .map(item => ({ productId: String(item?.productId || ""), qty: Number(item?.qty) }))
+    .filter(item => /^\\d+$/.test(item.productId) && Number.isInteger(item.qty) && item.qty > 0);
+  if (!entries.length) return [];
+  if (delta !== -1 && delta !== 1) throw new Error("Invalid stock adjustment");
+
+  if (env.HISTORY_DB) {
+    const row = await env.HISTORY_DB.prepare(
+      "SELECT product_stocks_json FROM menu_metadata WHERE menu_id = 'shared'"
+    ).first();
+    let stocks = {};
+    try { stocks = JSON.parse(row?.product_stocks_json || "{}"); } catch {}
+    const applicable = entries.filter(item => Number.isInteger(stocks[item.productId]));
+    if (!applicable.length) return [];
+
+    const setParts = [];
+    const setBindings = [];
+    const whereParts = [];
+    const whereBindings = [];
+    for (const item of applicable) {
+      const path = '$."' + item.productId + '"';
+      setParts.push("?, CAST(json_extract(product_stocks_json, ?) AS INTEGER) + ?");
+      setBindings.push(path, path, delta * item.qty);
+      if (delta < 0) {
+        whereParts.push("json_type(product_stocks_json, ?) = 'integer' AND CAST(json_extract(product_stocks_json, ?) AS INTEGER) >= ?");
+        whereBindings.push(path, path, item.qty);
+      } else {
+        whereParts.push("json_type(product_stocks_json, ?) = 'integer'");
+        whereBindings.push(path);
+      }
+    }
+    const sql = "UPDATE menu_metadata SET product_stocks_json = json_set(product_stocks_json, " +
+      setParts.join(", ") + "), updated_at = ? WHERE menu_id = 'shared' AND " + whereParts.join(" AND ");
+    const result = await env.HISTORY_DB.prepare(sql)
+      .bind(...setBindings, new Date().toISOString(), ...whereBindings)
+      .run();
+    if (!Number(result?.meta?.changes)) return null;
+    return applicable;
+  }
+
+  const menu = await getSharedMenu(env);
+  if (!menu) throw new Error("Menu storage is unavailable");
+  const stocks = { ...(menu.productStocks || {}) };
+  const applicable = entries.filter(item => Number.isInteger(stocks[item.productId]));
+  if (!applicable.length) return [];
+  for (const item of applicable) {
+    if (delta < 0 && stocks[item.productId] < item.qty) return null;
+  }
+  for (const item of applicable) stocks[item.productId] += delta * item.qty;
+  await saveSharedMenu(env, { ...menu, productStocks: stocks });
+  return applicable;
+}
+
 async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget = null) {
   const allowedStatuses = ["pending", "accepted", "preparing", "ready", "completed", "cancelled"];
   if (!allowedStatuses.includes(nextStatus)) return { ok: false, error: "Неизвестный статус заказа." };
@@ -1024,6 +1078,18 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
     return { ok: false, error: "Недопустимый переход статуса: " + current + " → " + nextStatus };
   }
   const now = new Date().toISOString();
+  let releasedStock = [];
+  if (nextStatus === "cancelled" && !order.stockReleased && Array.isArray(order.stockReservations) && order.stockReservations.length) {
+    try {
+      const released = await adjustOrderStock(env, order.stockReservations, 1);
+      if (released === null) return { ok: false, error: "Не удалось вернуть остатки после отмены. Повторите попытку." };
+      releasedStock = released;
+      order.stockReleased = true;
+    } catch (error) {
+      console.error("BROASTED stock release failed:", String(error?.message || error).slice(0, 180));
+      return { ok: false, error: "Не удалось обновить остатки товара. Повторите попытку." };
+    }
+  }
   order.status = nextStatus;
   order.statusUpdatedAt = now;
   if (["completed", "cancelled"].includes(nextStatus) && !order.piiExpiresAt) {
@@ -1059,7 +1125,15 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
       console.warn("BROASTED accepted marker skipped:", String(error?.name || "Error"));
     }
   }
-  await saveOrder(env, order);
+  try {
+    await saveOrder(env, order);
+  } catch (error) {
+    if (releasedStock.length) {
+      try { await adjustOrderStock(env, releasedStock, -1); }
+      catch (rollbackError) { console.error("BROASTED stock rollback after failed cancellation save:", String(rollbackError?.message || rollbackError).slice(0, 180)); }
+    }
+    return { ok: false, error: "Не удалось сохранить статус заказа. Остатки не должны были измениться." };
+  }
   const customerNotificationsDelivered = await notifyCustomerStatus(env, order);
   const adminMessageDelivered = await updateTelegramOrderMessages(env, order);
   if (["completed", "cancelled"].includes(nextStatus)) {
@@ -2608,6 +2682,23 @@ export default {
       total += product.price * qty;
     }
 
+    let stockReservations = [];
+    const stockToReserve = Object.entries(requestedQuantities)
+      .filter(([id]) => Number.isInteger(liveStocks[id]))
+      .map(([productId, qty]) => ({ productId, qty }));
+    if (stockToReserve.length) {
+      try {
+        const reserved = await adjustOrderStock(env, stockToReserve, -1);
+        if (reserved === null) {
+          return json({ ok: false, error: "Остаток одной из позиций уже изменился. Обновите меню и повторите заказ." }, 409, allowedOrigin);
+        }
+        stockReservations = reserved;
+      } catch (error) {
+        console.error("BROASTED stock reservation failed:", String(error?.message || error).slice(0, 180));
+        return json({ ok: false, error: "Не удалось проверить и зарезервировать остатки. Попробуйте ещё раз." }, 503, allowedOrigin);
+      }
+    }
+
     const orderId = "BR-" + crypto.randomUUID().replace(/-/g, "").slice(0, 8).toUpperCase();
     const lines = items.map(item =>
       "• " + escapeHtml(item.name) + " × " + item.qty + " — " + (item.price * item.qty).toLocaleString("ru-RU") + " ₽"
@@ -2651,12 +2742,21 @@ export default {
       telegramId: String(user.id), statusHistory: [],
       chatId: null, messageId: null, messageTargets,
       adminChatIds, message, orderUrl, customer, phone, address, comment, mode, pickupTime, deliveryPoint, deliveryDetails, items, total,
+      stockReservations, stockReleased: false,
       adminNotificationSentAt: null, adminNotificationAttempts: 0,
       lastReminderAt: Date.now(), reminderCount: 0,
       expiresAt: isAdminTestOrder ? new Date(Date.now() + 60 * 60 * 1000).toISOString() : null
     };
     // Persist the order before any Telegram send. If delivery fails, cron retries from this durable outbox record.
-    await saveOrder(env, orderRecord);
+    try {
+      await saveOrder(env, orderRecord);
+    } catch (error) {
+      if (stockReservations.length) {
+        try { await adjustOrderStock(env, stockReservations, 1); }
+        catch (rollbackError) { console.error("BROASTED stock rollback after failed order save:", String(rollbackError?.message || rollbackError).slice(0, 180)); }
+      }
+      throw error;
+    }
 
     const customerOrderMessage = [
       "🍗 <b>ЗАКАЗ BROASTED ОФОРМЛЕН!</b>",
