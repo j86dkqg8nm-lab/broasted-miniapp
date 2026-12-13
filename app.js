@@ -59,21 +59,28 @@ const REGISTRATION_API="https://broasted-orders-api.j86dkqg8nm.workers.dev";
 let orderSubmissionInProgress=false;
 const placeOrderButton=document.getElementById("placeOrder");
 let demoPaymentResolver=null;
+const demoPaymentFrame=document.getElementById("demoPaymentFrame");
 function openDemoPayment(amount){
  const modal=document.getElementById("demoPaymentModal");
- document.getElementById("demoPaymentTotal").textContent=Number(amount||0).toLocaleString("ru-RU")+" ₽";
+ const total=Math.max(0,Number(amount)||0);
+ demoPaymentFrame.src="./demo-payment.html?amount="+encodeURIComponent(String(total));
  modal.classList.remove("hidden");
  return new Promise(resolve=>{demoPaymentResolver=resolve;});
 }
 function closeDemoPayment(success){
  document.getElementById("demoPaymentModal").classList.add("hidden");
+ demoPaymentFrame.src="about:blank";
  const resolve=demoPaymentResolver;
  demoPaymentResolver=null;
  if(resolve)resolve(Boolean(success));
 }
+window.addEventListener("message",event=>{
+ if(event.origin!==window.location.origin||event.source!==demoPaymentFrame.contentWindow)return;
+ if(event.data?.type!=="BROASTED_DEMO_PAYMENT")return;
+ if(event.data.status==="success")closeDemoPayment(true);
+ else if(event.data.status==="failed"||event.data.status==="cancelled")closeDemoPayment(false);
+});
 document.getElementById("demoPaymentCancel")?.addEventListener("click",()=>closeDemoPayment(false));
-document.getElementById("demoPaymentCancelText")?.addEventListener("click",()=>closeDemoPayment(false));
-document.getElementById("demoPaymentSuccess")?.addEventListener("click",()=>closeDemoPayment(true));
 placeOrderButton.addEventListener("click",async()=>{
  try {
 
