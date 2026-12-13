@@ -1,56 +1,66 @@
-# Сервер BROASTED: заказы и подтверждение телефона
+# BROASTED — текущая конфигурация Cloudflare
 
-Сервер размещается отдельно от GitHub Pages. В проекте подготовлен Cloudflare Worker. Он проверяет подпись Telegram Mini App, отправляет тестовые уведомления о заказах и подтверждает номер телефона через контакт, которым пользователь делится с ботом.
+Этот документ описывает уже существующую конфигурацию проекта. Не создавай новые Worker, D1 или KV namespace поверх production и не меняй Telegram webhook без проверки текущего состояния.
 
-## Важно
-- Настройку Cloudflare, токена бота и вебхука должен выполнять совершеннолетний владелец/уполномоченный представитель. Не используйте чужие данные и не отправляйте токен бота в переписку.
-- До запуска на реальных клиентах владелец ресторана должен утвердить обработку имени, телефона и адреса, текст политики конфиденциальности и порядок доступа сотрудников к заказам.
-- Номер телефона хранится в Cloudflare KV, привязанный к Telegram ID. Сервер принимает только контакт, у которого `contact.user_id` совпадает с отправителем сообщения.
-- У Telegram-бота может быть только один активный webhook. Если бот уже подключён к конструктору/другому сервису, переключение webhook на этот Worker прекратит получение обновлений тем сервисом. Сначала нужно согласовать перенос всей логики бота.
-- Оплата, курьерская доставка и постоянная база заказов пока не реализованы.
-- Каталог и цены в Worker демонстрационные.
+## Production
 
-## 1. Развернуть Worker
-1. Взрослый владелец аккаунта открывает Cloudflare Dashboard → Workers & Pages.
-2. Подключает GitHub-репозиторий `j86dkqg8nm-lab/broasted-miniapp`.
-3. Имя Worker: `broasted-orders-api`. Файл запуска: `worker/index.js`.
-4. После публикации Cloudflare покажет адрес вида `https://broasted-orders-api.<subdomain>.workers.dev`.
+- Mini App: https://broasted-miniapp-test.pages.dev/
+- Worker API: https://broasted-orders-api.j86dkqg8nm.workers.dev/
+- Telegram bot: https://t.me/BroastedZakaz_bot
+- GitHub: https://github.com/j86dkqg8nm-lab/broasted-miniapp
+- Pages project: broasted-miniapp-test
+- Worker: broasted-orders-api
+- D1 database: BROASTED_HISTORY
+- KV namespace binding: PHONE_BOOK
 
-## 2. Создать хранилище телефонов
-1. В Cloudflare Dashboard открыть Storage & Databases → KV.
-2. Создать namespace, например `broasted-phone-book`.
-3. Открыть Worker → Settings → Bindings → Add → KV Namespace.
-4. Variable name указать строго `PHONE_BOOK`, выбрать созданный namespace.
-5. Сохранить и повторно развернуть Worker.
+## Назначение хранилищ
 
-## 3. Добавить переменные и секреты
-В Worker → Settings → Variables and Secrets добавьте:
-- Secret `BOT_TOKEN`: токен из BotFather. Хранить только в Cloudflare.
-- Secret `WEBHOOK_SECRET`: случайная строка из латинских букв, цифр, дефисов или подчёркиваний; не публиковать.
-- Variable `ADMIN_CHAT_ID`: Telegram ID сотрудника для уведомлений о тестовых заказах.
-- Variable `ALLOWED_ORIGIN`: `https://j86dkqg8nm-lab.github.io,https://broasted-miniapp-test.pages.dev` (comma-separated allowlist; both the legacy GitHub Pages site and the Cloudflare Pages site remain accepted during migration).
-- Variable `MINI_APP_URL`: `https://broasted-miniapp-test.pages.dev/` (Cloudflare Pages URL used in Telegram messages that open the BROASTED Mini App; update the BotFather menu-button URL separately if it is configured there).
+- D1 / HISTORY_DB — основное хранилище меню, изображений, настроек, ролей, заказов и профилей.
+- KV / PHONE_BOOK — временные данные, служебные маркеры и fallback-записи на случай недоступности D1.
+- Не считай KV основным хранилищем телефонных номеров или заказов: текущий код сначала использует D1.
 
-## 4. Подключить Telegram webhook — только после проверки текущей настройки бота
-Webhook принимает сообщения с контактами. Telegram отправляет обновления только на один активный webhook для бота. Если бот уже использует сторонний конструктор или сервис автоответов, сначала нужно перенести/объединить его функции, иначе они перестанут работать.
+## Worker bindings
 
-Когда владелец подтвердит, что текущий webhook можно заменить, установите адрес:
-`https://<worker-host>/api/telegram-webhook`
+В Cloudflare Worker должны существовать:
+- Secret BOT_TOKEN.
+- Secret WEBHOOK_SECRET.
+- Secret ADMIN_CHAT_ID.
+- Variable ALLOWED_ORIGIN = https://broasted-miniapp-test.pages.dev,https://j86dkqg8nm-lab.github.io
+- Variable MINI_APP_URL = https://broasted-miniapp-test.pages.dev/
+- D1 binding HISTORY_DB с database_id из wrangler.toml.
+- KV binding PHONE_BOOK с namespace id из wrangler.toml.
 
-Для установки используется метод Telegram Bot API `setWebhook` с параметрами:
-- `url`: адрес выше;
-- `secret_token`: то же значение, что сохранено в Cloudflare как `WEBHOOK_SECRET`;
-- `allowed_updates`: `["message"]`.
+Секреты доступны только в Cloudflare Secrets. Не помещай их в GitHub, файлы проекта или сообщения. После передачи проекта новому владельцу нужно установить собственные секреты в его Cloudflare account.
 
-Не вставляйте токен бота или секрет в публичные чаты, скриншоты или GitHub.
+## Публикация
 
-## 5. Проверка
-- `GET /api/health` должен вернуть `ok: true` и `phoneVerification: true`.
-- Запрос телефона доступен по `POST /api/request-phone`, проверка статуса — `POST /api/phone-status`. Оба запроса требуют действительный Telegram Mini App `initData`.
-- Вебхук принимает только обновления с правильным `X-Telegram-Bot-Api-Secret-Token`.
-- После подтверждения контакта номер сохраняется в KV по Telegram ID.
+### Frontend
+Cloudflare Pages публикует ветку main из GitHub автоматически. После push проверь deployment в Pages project broasted-miniapp-test. Не меняй production URL без одновременного обновления MINI_APP_URL, ALLOWED_ORIGIN и настроек Telegram Mini App.
 
-## 6. Подключить адрес Worker к Mini App
-После развёртывания укажем реальный адрес Worker в настройках фронтенда. Не подставляйте примерный адрес.
+### Worker
+Worker публикуется отдельно из файла worker/index.js. Конфигурация привязок и cron находится в wrangler.toml. Перед wrangler deploy проверь аккаунт, имя Worker и все IDs ресурсов: Wrangler синхронизирует конфигурацию с production.
 
-До завершения настройки проверяйте только на тестовом профиле. Не принимайте реальные заказы.
+Cron настроен на каждую минуту: * * * * *. После deploy проверь Worker settings, secrets, bindings и schedules. Не удаляй и не перевыпускай webhook secret без обновления webhook в Telegram.
+
+## Telegram webhook
+
+У бота один активный webhook. Не запускай setWebhook вслепую: сначала проверь текущий URL и наличие secret_token. Если Worker меняется, сохрани тот же endpoint и передай secret_token, соответствующий WEBHOOK_SECRET. Секрет не показывай в логах или переписке.
+
+## Тестовый режим и ограничения
+
+- Оплата остаётся демонстрационной: подтверждение не списывает реальные деньги и не принимает реквизиты карты.
+- Реальный эквайринг, фискализация и платёжные webhooks не подключены.
+- Интеграция внешней курьерской службы не подключена.
+- Доставка ограничена зонами, которые задаются в админ-панели; координаты проверяются сервером.
+- Геокодирование зависит от доступности бесплатного внешнего сервиса.
+- Не запускай приложение для реального коммерческого приёма платежей до отдельной интеграции и проверки правовых требований.
+
+## Приёмка и передача
+
+- Подробная инструкция: docs/HANDOFF.md.
+- Ручная приёмка: docs/QA-CHECKLIST.md.
+- Автоматические проверки: GitHub Actions workflow Validate BROASTED.
+- JSON/CSV экспорт доступен только владельцу из админ-панели.
+- Полный SQL backup D1 нужно делать отдельно и проверять восстановлением на тестовой базе.
+
+Перед передачей не отдавай личный пароль аккаунта. Используй официальное приглашение участника или перенос ресурсов в аккаунт нового владельца.
