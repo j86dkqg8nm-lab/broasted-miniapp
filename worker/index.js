@@ -647,6 +647,52 @@ async function listFallbackOrderIds(env, limit = 1000) {
   return ids;
 }
 
+async function listScheduledD1OrderIds(env, limit = 1000) {
+  const cursorKey = "scheduler:order-d1-cursor";
+  let cursor = { priority: -1, orderId: "" };
+  try {
+    const saved = await env.PHONE_BOOK.get(cursorKey, "json");
+    if (saved && [0, 1].includes(Number(saved.priority)) && typeof saved.orderId === "string") {
+      cursor = { priority: Number(saved.priority), orderId: saved.orderId };
+    }
+  } catch (error) {
+    console.warn("BROASTED D1 scheduler cursor read failed; starting at queue head:", String(error?.message || error).slice(0, 160));
+  }
+
+  const queryPage = async (after) => env.HISTORY_DB.prepare(
+    "SELECT order_id, CASE WHEN status IN ('pending', 'accepted', 'preparing', 'ready', 'courier') THEN 0 ELSE 1 END AS queue_priority " +
+    "FROM orders WHERE status IN ('pending', 'accepted', 'preparing', 'ready', 'courier', 'completed', 'cancelled') " +
+    "AND ((CASE WHEN status IN ('pending', 'accepted', 'preparing', 'ready', 'courier') THEN 0 ELSE 1 END) > ? " +
+    "OR ((CASE WHEN status IN ('pending', 'accepted', 'preparing', 'ready', 'courier') THEN 0 ELSE 1 END) = ? AND order_id > ?)) " +
+    "ORDER BY queue_priority ASC, order_id ASC LIMIT ?"
+  ).bind(after.priority, after.priority, after.orderId, limit).all();
+
+  let result = await queryPage(cursor);
+  let rows = result.results || [];
+  if (!rows.length && (cursor.priority !== -1 || cursor.orderId)) {
+    cursor = { priority: -1, orderId: "" };
+    result = await queryPage(cursor);
+    rows = result.results || [];
+  }
+
+  if (!rows.length) {
+    try { await env.PHONE_BOOK.delete(cursorKey); } catch (error) {
+      console.warn("BROASTED D1 scheduler cursor reset deferred:", String(error?.message || error).slice(0, 160));
+    }
+    return [];
+  }
+
+  const last = rows[rows.length - 1];
+  const nextCursor = { priority: Number(last.queue_priority), orderId: String(last.order_id) };
+  try {
+    if (rows.length < limit) await env.PHONE_BOOK.delete(cursorKey);
+    else await env.PHONE_BOOK.put(cursorKey, JSON.stringify(nextCursor), { expirationTtl: 7 * 86400 });
+  } catch (error) {
+    console.warn("BROASTED D1 scheduler cursor update deferred:", String(error?.message || error).slice(0, 160));
+  }
+  return rows.map(row => String(row.order_id));
+}
+
 async function getOrder(env, orderId, reconcileFallback = false) {
   let d1Readable = false;
   if (env.HISTORY_DB) {
@@ -3537,11 +3583,7 @@ export default {
     const fallbackOrderIds = new Set();
     if (env.HISTORY_DB) {
       try {
-        const pending = await env.HISTORY_DB.prepare(
-          "SELECT order_id FROM orders WHERE status IN ('pending', 'accepted', 'preparing', 'ready', 'courier', 'completed', 'cancelled') " +
-          "ORDER BY CASE WHEN status IN ('pending', 'accepted', 'preparing', 'ready', 'courier') THEN 0 ELSE 1 END, created_at DESC LIMIT 1000"
-        ).all();
-        orderIds = (pending.results || []).map(row => String(row.order_id));
+        orderIds = await listScheduledD1OrderIds(env);
       } catch (d1Error) {
         console.warn("BROASTED reminder index falling back from D1:", String(d1Error?.name || "D1Error"));
       }

@@ -307,12 +307,19 @@ test("initial Telegram notification metadata cannot overwrite a fast admin statu
 });
 
 
-test("scheduled processing prioritizes active orders before terminal history", () => {
-  const activeFirst = source.indexOf("ORDER BY CASE WHEN status IN ('pending', 'accepted', 'preparing', 'ready', 'courier') THEN 0 ELSE 1 END, created_at DESC LIMIT 1000");
+test("scheduled processing prioritizes active orders and rotates through all D1 pages", () => {
+  const pagerStart = source.indexOf("async function listScheduledD1OrderIds(env, limit = 1000)");
+  const pagerEnd = source.indexOf("async function getOrder(", pagerStart);
   const scanStart = source.indexOf("let orderIds = [];", source.indexOf("async scheduled"));
   const scanEnd = source.indexOf("for (const orderIdFromIndex of orderIds)", scanStart);
-  assert.ok(activeFirst >= 0);
+  assert.ok(pagerStart >= 0 && pagerEnd > pagerStart);
+  const pager = source.slice(pagerStart, pagerEnd);
+  assert.ok(pager.includes("scheduler:order-d1-cursor"));
+  assert.ok(pager.includes("queue_priority ASC, order_id ASC"));
+  assert.ok(pager.includes("priority: -1, orderId:"));
+  assert.ok(pager.includes("rows.length < limit"));
   assert.ok(scanStart >= 0 && scanEnd > scanStart);
+  assert.ok(source.includes("orderIds = await listScheduledD1OrderIds(env)"));
   assert.ok(source.includes("status IN ('pending', 'accepted', 'preparing', 'ready', 'courier', 'completed', 'cancelled')"));
   assert.ok(source.includes("for (const orderIdFromIndex of orderIds) {"));
   assert.ok(!source.includes("for (const orderIdFromIndex of orderIds.slice(-1000)"));
