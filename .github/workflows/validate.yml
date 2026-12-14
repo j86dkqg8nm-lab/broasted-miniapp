@@ -24,3 +24,5 @@ jobs:
         run: node scripts/validate.mjs
       - name: Run Worker runtime security regression tests
         run: node --test scripts/runtime-security.test.mjs
+      - name: Run order fallback recovery simulations
+        run: node --test scripts/order-fallback-recovery.test.mjs

@@ -630,6 +630,23 @@ async function saveOrderNotificationState(env, orderId, updates, clearFields = [
   throw new Error("Order status kept changing while saving Telegram notification state");
 }
 
+async function listFallbackOrderIds(env, limit = 1000) {
+  const cursorKey = "scheduler:order-fallback-cursor";
+  const cursor = await env.PHONE_BOOK.get(cursorKey);
+  const listed = await env.PHONE_BOOK.list({
+    prefix: "order-fallback:",
+    limit,
+    ...(cursor ? { cursor } : {})
+  });
+  const ids = (listed.keys || []).map(entry => entry.name.slice("order-fallback:".length));
+  if (listed.list_complete || !listed.cursor) {
+    await env.PHONE_BOOK.delete(cursorKey);
+  } else {
+    await env.PHONE_BOOK.put(cursorKey, listed.cursor, { expirationTtl: 7 * 86400 });
+  }
+  return ids;
+}
+
 async function getOrder(env, orderId, reconcileFallback = false) {
   let d1Readable = false;
   if (env.HISTORY_DB) {
@@ -663,18 +680,21 @@ async function getOrder(env, orderId, reconcileFallback = false) {
     }
   }
   if (!env.PHONE_BOOK) return null;
+  let fallbackOrder;
   try {
-    const fallbackOrder = await env.PHONE_BOOK.get("order-fallback:" + String(orderId), "json");
-    if (fallbackOrder && d1Readable && env.HISTORY_DB) {
-      // D1 is responsive again: replay this fallback record into the primary store.
-      await saveOrder(env, fallbackOrder);
-      await env.PHONE_BOOK.delete("order-fallback:" + String(orderId)).catch(() => {});
-    }
-    return fallbackOrder;
+    fallbackOrder = await env.PHONE_BOOK.get("order-fallback:" + String(orderId), "json");
   } catch (kvError) {
     console.error("BROASTED order read failed in KV:", String(kvError?.name || "KVError"));
     throw new Error("Не удалось прочитать заказ из доступных хранилищ.");
   }
+  if (fallbackOrder && d1Readable && env.HISTORY_DB) {
+    // D1 is responsive again: replay this fallback record into the primary store.
+    // Keep persistence errors distinct from KV read errors; saveOrder only clears
+    // the fallback after D1 confirms the write.
+    await saveOrder(env, fallbackOrder);
+    await env.PHONE_BOOK.delete("order-fallback:" + String(orderId)).catch(() => {});
+  }
+  return fallbackOrder;
 }
 
 async function cleanupLegacyCustomerPhoneRecords(env) {
@@ -3498,16 +3518,11 @@ export default {
         console.warn("BROASTED reminder index falling back from D1:", String(d1Error?.name || "D1Error"));
       }
       try {
-        const cursorKey = "scheduler:order-fallback-cursor";
-        const cursor = await env.PHONE_BOOK.get(cursorKey);
-        const listed = await env.PHONE_BOOK.list({ prefix: "order-fallback:", limit: 1000, ...(cursor ? { cursor } : {}) });
-        for (const entry of listed.keys || []) {
-          const id = entry.name.slice("order-fallback:".length);
+        const fallbackIds = await listFallbackOrderIds(env);
+        for (const id of fallbackIds) {
           fallbackOrderIds.add(id);
           if (!orderIds.includes(id)) orderIds.push(id);
         }
-        if (listed.list_complete || !listed.cursor) await env.PHONE_BOOK.delete(cursorKey);
-        else await env.PHONE_BOOK.put(cursorKey, listed.cursor, { expirationTtl: 7 * 86400 });
       } catch (kvError) {
         console.warn("BROASTED fallback reminder index unavailable:", String(kvError?.name || "KVError"));
       }

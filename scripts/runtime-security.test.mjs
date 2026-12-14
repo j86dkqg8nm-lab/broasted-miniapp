@@ -320,14 +320,17 @@ test("scheduled processing prioritizes active orders before terminal history", (
 
 
 test("scheduled fallback order queue paginates KV results across cron runs", () => {
-  const start = source.indexOf("async scheduled");
-  const end = source.indexOf("\n  },\n};", start);
-  const scheduled = source.slice(start, end > start ? end : undefined);
-  assert.ok(start >= 0);
-  assert.match(scheduled, /const cursorKey = "scheduler:order-fallback-cursor"/);
-  assert.match(scheduled, /PHONE_BOOK\.list\(\{ prefix: "order-fallback:", limit: 1000, \...\(cursor \? \{ cursor \} : \{\}\) \}\)/);
-  assert.match(scheduled, /listed\.list_complete \|\| !listed\.cursor/);
-  assert.match(scheduled, /PHONE_BOOK\.put\(cursorKey, listed\.cursor/);
+  const helperStart = source.indexOf("async function listFallbackOrderIds(env, limit = 1000)");
+  const helperEnd = source.indexOf("async function getOrder(", helperStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const helper = source.slice(helperStart, helperEnd);
+  assert.ok(helper.includes('const cursorKey = "scheduler:order-fallback-cursor"'));
+  assert.ok(helper.includes("PHONE_BOOK.list("));
+  assert.ok(helper.includes("listed.list_complete || !listed.cursor"));
+  assert.ok(helper.includes("PHONE_BOOK.put(cursorKey, listed.cursor"));
+  const scheduledStart = source.indexOf("async scheduled");
+  const scheduled = source.slice(scheduledStart);
+  assert.ok(scheduled.includes("listFallbackOrderIds(env)"));
 });
 test("order persistence timestamps and reconciles a newer KV fallback after D1 recovery", () => {
   const saveStart = source.indexOf("async function saveOrder(env, order, expectedStatus = null)");
