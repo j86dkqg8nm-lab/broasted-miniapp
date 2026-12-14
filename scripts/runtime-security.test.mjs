@@ -434,3 +434,57 @@ test("Telegram webhook rejects a contact without a matching sender user_id", asy
     }
   }
 });
+
+
+test("Google Drive source backups pin the current main commit and use unique names", async () => {
+  const start = source.indexOf("async function googleDriveSourceBackup(env)");
+  const end = source.indexOf("\nfunction googleCsvCell", start);
+  assert.ok(start >= 0 && end > start, "source backup function should exist");
+  const backupSource = source.slice(start, end);
+  const backup = new Function(
+    "googleDriveAccessToken",
+    backupSource + "; return googleDriveSourceBackup;"
+  )(async () => "test-access-token");
+
+  const sourceCommitSha = "a".repeat(40);
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    const target = String(url);
+    calls.push({url:target,method:options.method || "GET"});
+    if (target.endsWith("/commits/main")) {
+      return new Response(JSON.stringify({sha:sourceCommitSha}), {status:200});
+    }
+    if (target.endsWith("/zipball/" + sourceCommitSha)) {
+      return new Response(new Uint8Array([1,2,3]), {status:200});
+    }
+    if (target.includes("www.googleapis.com/upload/drive/v3/files")) {
+      return new Response(JSON.stringify({id:"drive-source-backup"}), {status:200});
+    }
+    if (target.includes("/drive/v3/files/drive-source-backup?fields=")) {
+      const bodyText = await options.body.text();
+      const name = /"name":"([^"]+)"/.exec(bodyText)?.[1];
+      return new Response(JSON.stringify({
+        id:"drive-source-backup",
+        name,
+        mimeType:"application/zip",
+        size:"3",
+        webViewLink:"https://drive.example.test/file"
+      }), {status:200});
+    }
+    throw new Error("Unexpected fetch in source backup test: " + target);
+  };
+
+  try {
+    const result = await backup({});
+    assert.equal(result.verified, true);
+    assert.equal(result.sourceBranch, "main");
+    assert.equal(result.sourceCommitSha, sourceCommitSha);
+    assert.match(result.name, /^BROASTED_source_.*\.zip$/);
+    assert.ok(calls.some(call => call.url.endsWith("/commits/main")));
+    assert.ok(calls.some(call => call.url.endsWith("/zipball/" + sourceCommitSha)));
+    assert.equal(calls.some(call => call.url.includes("backup%2Fproduction-2026-12-14")), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
