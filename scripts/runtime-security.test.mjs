@@ -844,7 +844,8 @@ test("stop-list writes and checkout availability checks are serialized in D1", (
   assert.match(saveOrder, /UPDATE order_idempotency SET order_saved=2[\s\S]*stoplistCheck/);
   assert.match(saveOrder, /await env\.HISTORY_DB\.batch\(statements\)/);
 
-  const checkout = source.slice(source.indexOf('if (url.pathname === "/api/orders"'), source.indexOf('if (url.pathname === "/api/order-status"'));
+  const checkoutStart = source.indexOf('const idempotencyKey = String(body.idempotencyKey || "").trim();');
+  const checkout = source.slice(checkoutStart, source.indexOf("await notifyCustomerOrderCreated", checkoutStart));
   assert.match(checkout, /SELECT stopped_products_json FROM menu_metadata/);
   assert.match(checkout, /stockReservations, user\.id, idempotencyKey, Object\.keys\(requestedQuantities\)/);
   assert.doesNotMatch(checkout, /if \(stockReservations\.length\)[\s\S]*saveOrder\(env, orderRecord\)/);
