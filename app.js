@@ -1055,10 +1055,10 @@ streetInput.addEventListener("input",()=>{
  clearTimeout(streetSearchTimer);if(query.length<2){hideGarSuggestions(streetSuggestions);return;}
  streetSearchTimer=setTimeout(async()=>{try{const results=await searchGarStreets(query);renderGarSuggestions(streetSuggestions,results.map(x=>({...x,label:x.label||x.name+" "+x.type})),item=>{selectedStreetId=item.id;selectedStreet=item.name+" "+item.type;streetInput.value=item.label||selectedStreet;houseInput.value="";selectedHouse="";selectedHouseId="";selectedDeliveryPoint=null;saveDeliveryAddress();houseInput.focus();},"Улица не найдена.");}catch(error){if(error.name!=="AbortError")showToast("Поиск улиц",error.message||"Не удалось выполнить поиск.");}},220);
 });
-houseInput.addEventListener("focus",()=>{if(!selectedStreetId&&streetInput.value.trim())showToast("Выбери улицу","Нужно выбрать вариант из подсказок.");});
+houseInput.addEventListener("focus",()=>{if(addressMode!=="manual"&&!selectedStreetId&&streetInput.value.trim())showToast("Выбери улицу","В режиме карты сначала выбери улицу из подсказок.");});
 houseInput.addEventListener("input",()=>{
  const query=houseInput.value.trim();selectedHouse="";selectedHouseId="";selectedDeliveryPoint=null;saveDeliveryAddress();
- clearTimeout(houseSearchTimer);if(!selectedStreetId||!query){hideGarSuggestions(houseSuggestions);return;}
+ clearTimeout(houseSearchTimer);if(!query||!selectedStreetId){hideGarSuggestions(houseSuggestions);return;}
  houseSearchTimer=setTimeout(async()=>{try{const results=await searchGarHouses(query);renderGarSuggestions(houseSuggestions,results.map(x=>({...x,label:x.label||"д. "+x.number})),item=>{selectedHouse=item.label||"д. "+item.number;selectedHouseId=item.id;houseInput.value=selectedHouse;selectedDeliveryPoint=null;selectedDeliveryProof="";saveDeliveryAddress();if(addressMode==="manual")verifyManualDeliveryAddress();},"Дом не найден.");}catch(error){if(error.name!=="AbortError")showToast("Поиск домов",error.message||"Не удалось выполнить поиск.");}},180);
 });
 document.addEventListener("click",event=>{if(!streetSuggestions.contains(event.target)&&event.target!==streetInput)hideGarSuggestions(streetSuggestions);if(!houseSuggestions.contains(event.target)&&event.target!==houseInput)hideGarSuggestions(houseSuggestions);});
