@@ -385,3 +385,52 @@ test("tracked-stock checkout atomically reserves stock and persists the order in
   assert.match(checkout, /saveOrderWithStockReservation\(env, orderRecord, stockReservations, user\.id, idempotencyKey\)/);
   assert.doesNotMatch(checkout, /adjustOrderStock\(env, stockToReserve, -1\)/);
 });
+
+
+test("Telegram webhook rejects a contact without a matching sender user_id", async () => {
+  const cases = [
+    { phone_number: "+79990000000" },
+    { user_id: 456, phone_number: "+79990000000" }
+  ];
+  for (const contact of cases) {
+    const writes = [];
+    const testEnv = {
+      ...env,
+      PHONE_BOOK: {
+        async get() { return null; },
+        async put(key) { writes.push(String(key)); },
+        async delete() {}
+      }
+    };
+    const originalFetch = globalThis.fetch;
+    let telegramMessage = null;
+    globalThis.fetch = async (_url, options) => {
+      telegramMessage = JSON.parse(options.body || "{}");
+      return new Response(JSON.stringify({ok:true,result:{message_id:1}}), {
+        status:200,
+        headers:{"Content-Type":"application/json"}
+      });
+    };
+    try {
+      const response = await worker.fetch(new Request("https://api.example.test/api/telegram-webhook", {
+        method:"POST",
+        headers:{
+          "X-Telegram-Bot-Api-Secret-Token":env.WEBHOOK_SECRET,
+          "Content-Type":"application/json"
+        },
+        body:JSON.stringify({
+          message:{
+            from:{id:123456789},
+            chat:{id:123456789,type:"private"},
+            contact
+          }
+        })
+      }), testEnv, ctx);
+      assert.equal(response.status, 200);
+      assert.match(String(telegramMessage?.text || ""), /именно свой контакт/i);
+      assert.equal(writes.some(key => key === "telegram:123456789" || key === "customer:profile:123456789"), false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
