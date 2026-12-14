@@ -278,6 +278,28 @@ document.getElementById("inspectGarFolder")?.addEventListener("click",async even
   alert(error.message||"Не удалось прочитать папку Google Drive.");
  }finally{button.disabled=false;button.textContent=original;}
 });
+document.getElementById("inspectGarHeaders")?.addEventListener("click",async event=>{
+ const button=event.currentTarget,original=button.textContent,output=document.getElementById("garFolderResults");
+ button.disabled=true;button.textContent="Читаем первые 4 КБ…";
+ if(output){output.classList.remove("hidden");output.textContent="Получаем только начальные байты таблиц ГАР…";}
+ try{
+  const result=await adminApi("/api/admin/google-drive/inspect-gar-headers",{folderId:"129nv0pbL59gws8NyPVNqsBSZKLkxtMKL"});
+  const lines=[];
+  for(const sample of (result.samples||[])){
+   lines.push("=== "+sample.name+" ===");
+   lines.push("Размер: "+(Number(sample.sizeBytes||0)/1024/1024).toFixed(2)+" МБ; прочитано: "+sample.sampleBytes+" байт");
+   lines.push("HEX: "+sample.hex);
+   lines.push("ТЕКСТОВЫЙ ФРАГМЕНТ:");
+   lines.push(sample.textPreview||"(нет читаемого текста)");
+   lines.push("");
+  }
+  if(output)output.textContent=lines.join("\n")||"Нет результатов диагностики.";
+  showToast("Структура ГАР получена","Изучено таблиц: "+(result.inspected||0));
+ }catch(error){
+  if(output)output.textContent="Ошибка: "+(error.message||"Не удалось прочитать структуру ГАР.");
+  alert(error.message||"Не удалось прочитать структуру ГАР.");
+ }finally{button.disabled=false;button.textContent=original;}
+});
 document.getElementById("archiveGoogleDrive")?.addEventListener("click",async event=>{
  const button=event.currentTarget,original=button.textContent;button.disabled=true;button.textContent="Обновляем Excel…";
  try{const result=await adminApi("/api/admin/google-drive/archive");showToast("Excel-архив обновлён","Заказов: "+result.orders+" · строк: "+result.rows);}
