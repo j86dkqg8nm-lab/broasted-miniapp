@@ -344,3 +344,16 @@ test("order persistence timestamps and reconciles a newer KV fallback after D1 r
   assert.match(read, /await saveOrder\(env, fallback\)/);
   assert.ok(read.includes('env.PHONE_BOOK.delete("order-fallback:" + String(orderId))'));
 });
+
+test("D1 order reads avoid KV fallback probes unless reconciliation is requested", () => {
+  const readStart = source.indexOf("async function getOrder(env, orderId, reconcileFallback = false)");
+  const readEnd = source.indexOf("\nasync function cleanupLegacyCustomerPhoneRecords", readStart);
+  const read = source.slice(readStart, readEnd);
+  assert.match(read, /if \(reconcileFallback && env\.PHONE_BOOK\)/);
+  assert.match(read, /PHONE_BOOK\.get\("order-fallback:" \+ String\(orderId\), "json"\)/);
+  const scheduledStart = source.indexOf("async scheduled(controller, env, ctx)");
+  const scheduled = source.slice(scheduledStart);
+  assert.match(scheduled, /const fallbackOrderIds = new Set\(\)/);
+  assert.match(scheduled, /fallbackOrderIds\.add\(id\)/);
+  assert.match(scheduled, /getOrder\(env, currentOrderId, fallbackOrderIds\.has\(currentOrderId\)\)/);
+});
