@@ -577,6 +577,8 @@ test("cancelled tracked-stock orders recover inventory atomically and scheduler 
   assert.match(helper, /UPDATE menu_metadata SET product_stocks_json=json_set/);
   assert.match(helper, /COALESCE\(json_extract\(order_json,'\$\.stockReleased'\),0\)=0/);
   assert.match(helper, /updated_at=\?/);
+  assert.match(helper, /const token = new Date\(\)\.toISOString\(\)/);
+  assert.doesNotMatch(helper, /crypto\.randomUUID/);
   assert.match(helper, /stockReleased: true/);
 
   const updateStart = source.indexOf("async function updateOrderStatus");
@@ -593,7 +595,12 @@ test("cancelled tracked-stock orders recover inventory atomically and scheduler 
 });
 
 test("per-customer order rate-limit counters are periodically pruned", () => {
+  assert.match(source, /CREATE TABLE IF NOT EXISTS order_creation_limits/);
   assert.match(source, /DELETE FROM order_creation_limits WHERE window_start < \?/);
+  const cleanupStart = source.indexOf('if (await env.PHONE_BOOK.get("orders:rate-limit-cleanup-date")');
+  const cleanupEnd = source.indexOf('} catch (error) {', cleanupStart);
+  const cleanup = source.slice(cleanupStart, cleanupEnd);
+  assert.ok(cleanup.indexOf("CREATE TABLE IF NOT EXISTS order_creation_limits") < cleanup.indexOf("DELETE FROM order_creation_limits"));
   assert.match(source, /orders:rate-limit-cleanup-date/);
   assert.match(source, /now - 24 \* 60 \* 60 \* 1000/);
 });

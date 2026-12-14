@@ -1719,7 +1719,7 @@ async function releaseCancelledOrderStock(env, order) {
     return updated;
   }
 
-  const token = new Date().toISOString() + "#" + crypto.randomUUID();
+  const token = new Date().toISOString();
   const setParts = [];
   const setBindings = [];
   const whereParts = [];
@@ -3758,6 +3758,7 @@ export default {
       try {
         const cleanupDay = new Date(now).toISOString().slice(0, 10);
         if (await env.PHONE_BOOK.get("orders:rate-limit-cleanup-date") !== cleanupDay) {
+          await env.HISTORY_DB.prepare("CREATE TABLE IF NOT EXISTS order_creation_limits (telegram_id TEXT PRIMARY KEY NOT NULL, window_start INTEGER NOT NULL, order_count INTEGER NOT NULL DEFAULT 0)").run();
           await env.HISTORY_DB.prepare("DELETE FROM order_creation_limits WHERE window_start < ?")
             .bind(now - 24 * 60 * 60 * 1000).run();
           await env.PHONE_BOOK.put("orders:rate-limit-cleanup-date", cleanupDay, { expirationTtl: 3 * 86400 });
