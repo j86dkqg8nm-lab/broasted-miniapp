@@ -135,6 +135,15 @@ test("admin menu rejects unsafe product IDs and invalid prices", () => {
   assert.ok(source.includes('!Number.isFinite(Number(p?.p)) || Number(p.p) < 1'));
 });
 
+test("scheduled worker runs expired order PII redaction after expiry migration", () => {
+  const migration = source.indexOf("await migrateOrderPiiRetention(env)");
+  const cleanup = source.indexOf("await cleanupExpiredOrderPii(env, now)", migration);
+  const nextTask = source.indexOf("await cleanupUnusedArchiveCopies(env)", migration);
+  assert.ok(migration >= 0);
+  assert.ok(cleanup > migration);
+  assert.ok(nextTask > cleanup);
+});
+
 test("scheduled order scan includes courier status for delivery notifications", () => {
   assert.ok(source.includes("status IN ('pending', 'accepted', 'preparing', 'ready', 'courier', 'completed', 'cancelled')"));
   assert.ok(source.includes('telegram-order-status:'));

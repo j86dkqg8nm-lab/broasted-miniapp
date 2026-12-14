@@ -3308,6 +3308,8 @@ export default {
     await cleanupExpiredCustomerPhones(env).catch(() => {});
     await cleanupExpiredTestOrders(env, now).catch(() => {});
     await migrateOrderPiiRetention(env).catch(() => {});
+    // Actually run the 24-hour order PII redaction routine after its expiry migration.
+    await cleanupExpiredOrderPii(env, now).catch(error => console.error("BROASTED order PII cleanup deferred:", String(error?.message || error).slice(0, 180)));
     await cleanupUnusedArchiveCopies(env);
     await monitorOrderHistory(env, now).catch(error => console.error('BROASTED history monitor failed', String(error?.message || error).slice(0, 200)));
     let orderIds = [];
