@@ -3692,7 +3692,7 @@ export default {
             completed: order.mode === "delivery" ? "🏁 <b>ЗАКАЗ ДОСТАВЛЕН</b>" : "📦 <b>ЗАКАЗ ВЫДАН</b>",
             cancelled: "❌ <b>ЗАКАЗ ОТМЕНЁН</b>"
           };
-          const recipients = Array.isArray(order.adminNotificationPendingChatIds)
+          const recipients = Array.isArray(order.adminNotificationPendingChatIds) && order.adminNotificationPendingChatIds.length
             ? order.adminNotificationPendingChatIds
             : (Array.isArray(order.adminChatIds) && order.adminChatIds.length ? order.adminChatIds : await getAdminChatIds(env));
           const targets = Array.isArray(order.messageTargets) ? [...order.messageTargets] : [];
@@ -3727,18 +3727,22 @@ export default {
             order = await saveOrderNotificationState(env, order.orderId, updates,
               String(chatId) === String(env.ADMIN_CHAT_ID) ? ["lastAdminNotificationError"] : []);
           }
-          order.messageTargets = targets;
-          order.adminNotificationPendingChatIds = [...pendingIds];
           const ownerTarget = targets.find(target => target.chatId === String(env.ADMIN_CHAT_ID));
+          const finalUpdates = {
+            messageTargets: targets,
+            adminNotificationPendingChatIds: [...pendingIds],
+            adminNotificationAttempts: Number(order.adminNotificationAttempts || 0) + 1
+          };
           if (ownerDelivered && ownerTarget) {
-            order.chatId = ownerTarget.chatId; order.messageId = ownerTarget.messageId;
-            order.adminNotificationSentAt = order.adminNotificationSentAt || new Date().toISOString();
-            order.lastReminderAt = order.lastReminderAt || now;
-            delete order.lastAdminNotificationError;
+            finalUpdates.chatId = ownerTarget.chatId;
+            finalUpdates.messageId = ownerTarget.messageId;
+            finalUpdates.adminNotificationSentAt = order.adminNotificationSentAt || new Date().toISOString();
+            finalUpdates.lastReminderAt = order.lastReminderAt || now;
           } else {
-            order.lastAdminNotificationError = "Telegram пока не подтвердил доставку уведомления владельцу";
+            finalUpdates.lastAdminNotificationError = "Telegram пока не подтвердил доставку уведомления владельцу";
           }
-          await saveOrder(env, order);
+          order = await saveOrderNotificationState(env, order.orderId, finalUpdates,
+            ownerDelivered ? ["lastAdminNotificationError"] : []);
           if (!ownerDelivered) return;
         }
         if (["completed", "cancelled"].includes(order.status)) {
