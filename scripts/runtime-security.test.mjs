@@ -329,3 +329,18 @@ test("scheduled fallback order queue paginates KV results across cron runs", () 
   assert.match(scheduled, /listed\.list_complete \|\| !listed\.cursor/);
   assert.match(scheduled, /PHONE_BOOK\.put\(cursorKey, listed\.cursor/);
 });
+test("order persistence timestamps and reconciles a newer KV fallback after D1 recovery", () => {
+  const saveStart = source.indexOf("async function saveOrder(env, order, expectedStatus = null)");
+  const saveEnd = source.indexOf("\n\n// Merge initial Telegram", saveStart);
+  const save = source.slice(saveStart, saveEnd);
+  assert.match(save, /_storageUpdatedAt: new Date\(\)\.toISOString\(\)/);
+  assert.match(save, /if \(changed\) await clearFallback\(\)/);
+  assert.match(save, /await clearFallback\(\);\s*return true;/);
+  const readStart = source.indexOf("async function getOrder(env, orderId)");
+  const readEnd = source.indexOf("\nasync function cleanupLegacyCustomerPhoneRecords", readStart);
+  const read = source.slice(readStart, readEnd);
+  assert.match(read, /PHONE_BOOK\.get\("order-fallback:" \+ String\(orderId\), "json"\)/);
+  assert.match(read, /fallbackTime > primaryTime/);
+  assert.match(read, /await saveOrder\(env, fallback\)/);
+  assert.match(read, /order-fallback:" \+ String\(orderId\).*delete/);
+});
