@@ -604,6 +604,25 @@ async function saveOrder(env, order, expectedStatus = null) {
   return true;
 }
 
+
+// Merge initial Telegram delivery metadata into the latest durable order snapshot.
+// A fast admin callback may change the status while the original checkout request
+// is still sending messages; an unconditional stale save would revert that status.
+async function saveOrderNotificationState(env, orderId, updates, clearFields = []) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const current = await getOrder(env, orderId);
+    if (!current) throw new Error("Order disappeared while saving Telegram notification state");
+    const next = { ...current, ...updates };
+    for (const field of clearFields) delete next[field];
+    if (!env.HISTORY_DB) {
+      await saveOrder(env, next);
+      return next;
+    }
+    if (await saveOrder(env, next, current.status)) return next;
+  }
+  throw new Error("Order status kept changing while saving Telegram notification state");
+}
+
 async function getOrder(env, orderId) {
   let d1Readable = false;
   if (env.HISTORY_DB) {
@@ -3287,19 +3306,20 @@ export default {
     }
     const ownerTarget = messageTargets.find(target => target.chatId === String(env.ADMIN_CHAT_ID));
     if (!ownerTarget) {
-      orderRecord.messageTargets = messageTargets;
-      orderRecord.adminNotificationAttempts = 1;
-      orderRecord.lastAdminNotificationError = "Telegram пока не подтвердил доставку уведомления владельцу";
-      await saveOrder(env, orderRecord);
+      await saveOrderNotificationState(env, orderId, {
+        messageTargets,
+        adminNotificationAttempts: 1,
+        lastAdminNotificationError: "Telegram пока не подтвердил доставку уведомления владельцу"
+      });
       return json({ ok: false, pendingNotification: true, orderId, error: "Заказ сохранён, но Telegram пока не подтвердил доставку уведомления владельцу. Не отправляйте заказ повторно: бот повторит попытку автоматически." }, 502, allowedOrigin);
     }
-    orderRecord.chatId = ownerTarget.chatId;
-    orderRecord.messageId = ownerTarget.messageId;
-    orderRecord.messageTargets = messageTargets;
-    orderRecord.adminNotificationSentAt = new Date().toISOString();
-    orderRecord.adminNotificationAttempts = 1;
-    delete orderRecord.lastAdminNotificationError;
-    await saveOrder(env, orderRecord);
+    await saveOrderNotificationState(env, orderId, {
+      chatId: ownerTarget.chatId,
+      messageId: ownerTarget.messageId,
+      messageTargets,
+      adminNotificationSentAt: new Date().toISOString(),
+      adminNotificationAttempts: 1
+    }, ["lastAdminNotificationError"]);
     if (!env.HISTORY_DB) {
       try {
         const orderIndex = await env.PHONE_BOOK.get("orders:index", "json");
