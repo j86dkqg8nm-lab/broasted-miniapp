@@ -1107,8 +1107,8 @@ async function cleanupExpiredTestOrders(env, now) {
 
 async function cleanupUnusedArchiveCopies(env) {
   if (!env.PHONE_BOOK) return;
-  if (await env.PHONE_BOOK.get("orders:archive-cleanup:done")) return;
   try {
+    if (await env.PHONE_BOOK.get("orders:archive-cleanup:done")) return;
     let cursor = await env.PHONE_BOOK.get("orders:archive-cleanup:cursor");
     const page = await env.PHONE_BOOK.list({
       prefix: "orders:archive:",
