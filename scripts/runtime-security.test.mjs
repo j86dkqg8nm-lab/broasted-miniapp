@@ -143,6 +143,17 @@ test("delivery zone validation checks GeoJSON ring structure and coordinate boun
   assert.ok(source.includes("!isValidDeliveryGeometry(geometry)"));
 });
 
+test("Google Drive order archive strips PII from existing and newly exported rows", () => {
+  const start = source.indexOf("async function googleDriveArchiveOrders(env, extraOrders = [])");
+  const end = source.indexOf("\nasync function ", start + 10);
+  const archive = source.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  assert.match(archive, /for \(const index of \[13, 14, 15\]\)/);
+  assert.match(archive, /row\[index\] = ""/);
+  assert.match(archive, /order\.paymentStatus, "", "", ""/);
+  assert.doesNotMatch(archive, /order\.phone, order\.customer, order\.telegramId/);
+});
+
 test("expired order PII cleanup removes precise delivery coordinates and address components", () => {
   const start = source.indexOf("async function cleanupExpiredOrderPii(env, now)");
   const end = source.indexOf("async function cleanupExpiredTestOrders", start);
