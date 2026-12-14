@@ -417,3 +417,113 @@ test("source backup flag KV read failure does not abort scheduled processing", a
   assert.match(errors.join(" "), /scheduled order processing will continue/);
   assert.match(errors.join(" "), /simulated source flag KV outage/);
 });
+
+const scheduledD1PagerSource = extractBetween(
+  "async function listScheduledD1OrderIds(env, limit = 1000)",
+  "\nasync function getOrder("
+);
+
+test("D1 scheduler pager rotates through more than 1,000 orders without skipping IDs", async () => {
+  const listScheduledD1OrderIds = new Function(
+    scheduledD1PagerSource + "; return listScheduledD1OrderIds;"
+  )();
+  const rows = Array.from({ length: 1505 }, (_, i) => ({
+    order_id: "BR-" + String(i + 1).padStart(4, "0"),
+    queue_priority: 0
+  }));
+  const kv = makeKv();
+  const db = {
+    prepare() {
+      let afterPriority, afterOrderId, limit;
+      return {
+        bind(priority, _samePriority, orderId, pageLimit) {
+          afterPriority = priority;
+          afterOrderId = orderId;
+          limit = pageLimit;
+          return this;
+        },
+        async all() {
+          const filtered = rows.filter(row =>
+            row.queue_priority > afterPriority ||
+            (row.queue_priority === afterPriority && row.order_id > afterOrderId)
+          );
+          return { results: filtered.slice(0, limit) };
+        }
+      };
+    }
+  };
+  const env = { PHONE_BOOK: kv, HISTORY_DB: db };
+  const first = await listScheduledD1OrderIds(env);
+  const second = await listScheduledD1OrderIds(env);
+  assert.equal(first.length, 1000);
+  assert.equal(second.length, 505);
+  assert.equal(new Set([...first, ...second]).size, 1505);
+  assert.equal(first[0], "BR-0001");
+  assert.equal(second[504], "BR-1505");
+  assert.equal(kv.values.has("scheduler:order-d1-cursor"), false, "cursor resets after the final partial page");
+  const third = await listScheduledD1OrderIds(env);
+  assert.equal(third[0], "BR-0001", "next cycle starts from the head");
+});
+
+test("D1 scheduler pager wraps to the head when the saved cursor reaches the end exactly", async () => {
+  const listScheduledD1OrderIds = new Function(
+    scheduledD1PagerSource + "; return listScheduledD1OrderIds;"
+  )();
+  const rows = Array.from({ length: 2 }, (_, i) => ({
+    order_id: "BR-" + (i + 1),
+    queue_priority: 0
+  }));
+  const kv = makeKv(new Map([["scheduler:order-d1-cursor", JSON.stringify({priority:0,orderId:"BR-2"})]]));
+  const db = {
+    prepare() {
+      let afterPriority, afterOrderId, limit;
+      return {
+        bind(priority, _samePriority, orderId, pageLimit) {
+          afterPriority = priority;
+          afterOrderId = orderId;
+          limit = pageLimit;
+          return this;
+        },
+        async all() {
+          return { results: rows.filter(row =>
+            row.queue_priority > afterPriority ||
+            (row.queue_priority === afterPriority && row.order_id > afterOrderId)
+          ).slice(0, limit) };
+        }
+      };
+    }
+  };
+  const ids = await listScheduledD1OrderIds({PHONE_BOOK:kv,HISTORY_DB:db},1);
+  assert.deepEqual(ids, ["BR-1"]);
+});
+
+test("D1 scheduler cursor KV outage does not prevent returning a D1 page", async () => {
+  const listScheduledD1OrderIds = new Function(
+    scheduledD1PagerSource + "; return listScheduledD1OrderIds;"
+  )();
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(" "));
+  try {
+    const ids = await listScheduledD1OrderIds({
+      PHONE_BOOK: {
+        async get() { throw new Error("simulated cursor KV outage"); },
+        async put() { throw new Error("simulated cursor KV outage"); },
+        async delete() { throw new Error("simulated cursor KV outage"); }
+      },
+      HISTORY_DB: {
+        prepare() {
+          return {
+            bind() { return this; },
+            async all() { return {results:[{order_id:"BR-1",queue_priority:0}]}; }
+          };
+        }
+      }
+    });
+    assert.deepEqual(ids, ["BR-1"]);
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.match(warnings.join(" "), /scheduler cursor read failed/);
+  assert.match(warnings.join(" "), /scheduler cursor update deferred/);
+});
