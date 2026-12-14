@@ -547,3 +547,22 @@ test("server-side staff permissions remain limited to owner and administrator 11
   const ownerOrStaffOnly = 'if (!access.owner && String(user.id) !== "1141130113")';
   assert.ok((adminApi.split(ownerOrStaffOnly).length - 1)  >= 4, "each staff-management action must enforce the owner/1141130113 restriction");
 });
+
+
+test("new-order burst protection allows normal repeat purchases and caps only new keys per customer", () => {
+  assert.match(source, /const MAX_NEW_ORDERS_PER_MINUTE = 20/);
+  assert.match(source, /CREATE TABLE IF NOT EXISTS order_creation_limits/);
+  assert.match(source, /order_creation_limits\.window_start=excluded\.window_start/);
+  assert.match(source, /order_creation_limits\.order_count\+1/);
+  assert.match(source, /order_creation_limits\.order_count<\?/);
+  assert.match(source, /RETURNING order_count/);
+  assert.match(source, /status: 429|}, 429, allowedOrigin/);
+  const checkoutStart = source.indexOf('const claimNow = Date.now();');
+  const checkoutEnd = source.indexOf('const releaseIdempotencyClaim = async () =>', checkoutStart);
+  const checkout = source.slice(checkoutStart, checkoutEnd);
+  const duplicateReturn = checkout.indexOf('if (existingOrder) return json({ ok: true, duplicate: true');
+  const rateCheck = checkout.indexOf('const rateLimit = await env.HISTORY_DB.prepare');
+  assert.ok(duplicateReturn >= 0 && rateCheck > duplicateReturn);
+  assert.match(checkout, /Math\.floor\(claimNow \/ 60000\) \* 60000/);
+  assert.match(checkout, /DELETE FROM order_idempotency WHERE telegram_id=\? AND idempotency_key=\? AND order_id=\?/);
+});
