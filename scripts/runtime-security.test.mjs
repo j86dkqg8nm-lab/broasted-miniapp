@@ -597,3 +597,84 @@ test("per-customer order rate-limit counters are periodically pruned", () => {
   assert.match(source, /orders:rate-limit-cleanup-date/);
   assert.match(source, /now - 24 \* 60 \* 60 \* 1000/);
 });
+
+
+test("cancelled-order stock release marks inventory and order together in a D1 batch", async () => {
+  const helperStart = source.indexOf("async function releaseCancelledOrderStock(env, order)");
+  const helperEnd = source.indexOf("\nasync function updateOrderStatus", helperStart);
+  const helperSource = source.slice(helperStart, helperEnd);
+  let batchCalls = 0;
+  let statements = [];
+  const db = {
+    prepare(sql) {
+      return {
+        sql,
+        bind(...bindings) { this.bindings = bindings; return this; },
+        async first() {
+          assert.match(sql, /SELECT product_stocks_json FROM menu_metadata/);
+          return { product_stocks_json: JSON.stringify({ "12": 4 }) };
+        }
+      };
+    },
+    async batch(batchStatements) {
+      batchCalls++;
+      statements = batchStatements;
+      return [{meta:{changes:1}},{meta:{changes:1}}];
+    }
+  };
+  const release = new Function(
+    "crypto",
+    "getOrder",
+    "saveOrder",
+    "adjustOrderStock",
+    helperSource + "; return releaseCancelledOrderStock;"
+  )(globalThis.crypto, async () => null, async () => true, async () => []);
+  const order = {
+    orderId:"BR-CANCEL-ATOMIC",
+    status:"cancelled",
+    stockReleased:false,
+    stockReservations:[{productId:"12",qty:2}],
+    createdAt:"2026-12-14T10:00:00.000Z",
+    total:100
+  };
+  const result = await release({HISTORY_DB:db}, order);
+  assert.equal(result.stockReleased, true);
+  assert.equal(batchCalls, 1);
+  assert.equal(statements.length, 2);
+  assert.match(statements[0].sql, /UPDATE menu_metadata SET product_stocks_json=json_set/);
+  assert.match(statements[0].sql, /COALESCE\(json_extract\(order_json,'\$\.stockReleased'\),0\)=0/);
+  assert.match(statements[1].sql, /UPDATE orders SET/);
+  assert.match(statements[1].sql, /updated_at=\?/);
+});
+
+test("cancelled-order stock release treats a concurrent successful retry as already complete", async () => {
+  const helperStart = source.indexOf("async function releaseCancelledOrderStock(env, order)");
+  const helperEnd = source.indexOf("\nasync function updateOrderStatus", helperStart);
+  const helperSource = source.slice(helperStart, helperEnd);
+  let getCalls = 0;
+  const db = {
+    prepare(sql) {
+      return {
+        bind() { return this; },
+        async first() { return {product_stocks_json:JSON.stringify({"12":4})}; }
+      };
+    },
+    async batch() { return [{meta:{changes:0}},{meta:{changes:0}}]; }
+  };
+  const release = new Function(
+    "crypto",
+    "getOrder",
+    "saveOrder",
+    "adjustOrderStock",
+    helperSource + "; return releaseCancelledOrderStock;"
+  )(globalThis.crypto, async () => {
+    getCalls++;
+    return {orderId:"BR-CANCEL-ATOMIC",status:"cancelled",stockReleased:true};
+  }, async () => true, async () => []);
+  const result = await release({HISTORY_DB:db}, {
+    orderId:"BR-CANCEL-ATOMIC",status:"cancelled",stockReleased:false,
+    stockReservations:[{productId:"12",qty:2}]
+  });
+  assert.equal(result.stockReleased,true);
+  assert.equal(getCalls,1);
+});
