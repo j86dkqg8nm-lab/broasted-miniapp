@@ -1,11 +1,11 @@
 name = "broasted-orders-api"
 main = "worker/index.js"
-compatibility_date = "2026-12-11"
+compatibility_date = "2026-12-01"
 workers_dev = true
 
 [vars]
-ALLOWED_ORIGIN = "https://broasted-miniapp-test.pages.dev,https://j86dkqg8nm-lab.github.io"
-MINI_APP_URL = "https://broasted-miniapp-test.pages.dev/"
+ALLOWED_ORIGIN = "https://broasted-miniapp-test.pages.dev"
+MINI_APP_URL = "https://broasted-miniapp-test.pages.dev"
 
 [[kv_namespaces]]
 binding = "PHONE_BOOK"
@@ -24,8 +24,8 @@ database_id = "95778d98-ff3a-446b-826d-77e9c27428d5"
 
 [observability]
 enabled = true
-head_sampling_rate = 0.1
-redact_query_string = true
+head_sampling_rate = 1.0
+redact_query_string = false
 
 [observability.logs]
 enabled = true
@@ -35,5 +35,5 @@ persist = true
 
 [observability.traces]
 enabled = true
-head_sampling_rate = 0.05
+head_sampling_rate = 1.0
 persist = true
