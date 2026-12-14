@@ -1000,8 +1000,7 @@ async function migrateOrderPiiRetention(env) {
 async function cleanupExpiredOrderPii(env, now) {
   if (!env.HISTORY_DB || !env.PHONE_BOOK) return;
   const rows = await env.HISTORY_DB.prepare(
-    "SELECT order_id, order_json FROM orders WHERE pii_expires_at IS NOT NULL AND pii_expires_at <= ? " +
-    "AND NOT EXISTS (SELECT 1 FROM orders active WHERE active.telegram_id = orders.telegram_id AND active.status NOT IN ('completed', 'cancelled')) LIMIT 100"
+    "SELECT order_id, order_json FROM orders WHERE pii_expires_at IS NOT NULL AND pii_expires_at <= ? LIMIT 100"
   ).bind(new Date(now).toISOString()).all();
   for (const row of rows.results || []) {
     let order;
