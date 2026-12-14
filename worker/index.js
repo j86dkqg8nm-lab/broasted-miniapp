@@ -75,6 +75,42 @@ async function googleDriveAccessToken(env) {
   if (!response.ok || !payload.access_token) throw new Error("Google token refresh failed: "+String(payload.error||response.status));
   return payload.access_token;
 }
+async function googleDriveListFolder(env, folderId) {
+  const id = String(folderId || "").trim();
+  if (!/^[A-Za-z0-9_-]{10,}$/.test(id)) throw new Error("Некорректный ID папки Google Drive.");
+  const token = await googleDriveAccessToken(env);
+  const files = [];
+  let pageToken = "";
+  for (let page = 0; page < 5; page++) {
+    const params = new URLSearchParams({
+      q: "'" + id + "' in parents and trashed = false",
+      pageSize: "1000",
+      orderBy: "name",
+      fields: "nextPageToken,files(id,name,mimeType,size,modifiedTime)"
+    });
+    if (pageToken) params.set("pageToken", pageToken);
+    const response = await fetch("https://www.googleapis.com/drive/v3/files?" + params.toString(), {
+      headers: { Authorization: "Bearer " + token }
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const reason = payload?.error?.message || payload?.error?.status || response.status;
+      throw new Error("Google Drive API: " + String(reason).slice(0, 180));
+    }
+    for (const file of payload.files || []) {
+      files.push({
+        id: String(file.id || ""),
+        name: String(file.name || ""),
+        mimeType: String(file.mimeType || ""),
+        size: file.size == null ? null : Number(file.size),
+        modifiedTime: file.modifiedTime || null
+      });
+    }
+    pageToken = String(payload.nextPageToken || "");
+    if (!pageToken) break;
+  }
+  return { folderId: id, count: files.length, files, truncated: Boolean(pageToken) };
+}
 async function googleDriveSourceBackup(env) {
   const token = await googleDriveAccessToken(env);
   const branch = "main";
@@ -2314,6 +2350,16 @@ async function handleAdminApi(request, env, pathname) {
       scope:"https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/spreadsheets",access_type:"offline",prompt:"consent",state});
     return {status:200,data:{ok:true,authUrl:"https://accounts.google.com/o/oauth2/v2/auth?"+params.toString()}};
   }
+  if (pathname === "/api/admin/google-drive/list-folder") {
+    if (!access.owner) return {status:403,data:{ok:false,error:"Просмотр папки Google Drive доступен только владельцу."}};
+    try {
+      const folderId = String(body.folderId || "");
+      return {status:200,data:{ok:true,...await googleDriveListFolder(env, folderId)}};
+    } catch(error) {
+      console.error("Google Drive folder listing failed:",String(error?.message||error).slice(0,240));
+      return {status:503,data:{ok:false,error:String(error?.message||"Не удалось прочитать папку Google Drive").slice(0,240)}};
+    }
+  }
   if (pathname === "/api/admin/google-drive/gar-spb") {
     if (!access.owner) return {status:403,data:{ok:false,error:"Загрузка архива ФИАС доступна только владельцу."}};
     try { return {status:200,data:{ok:true,...await googleDriveUploadSaintPetersburgGar(env)}}; }
@@ -3420,7 +3466,7 @@ export default {
       return response;
     }
 
-    if ((url.pathname === "/api/admin/work-mode" || url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/stock" || url.pathname === "/api/admin/export" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu" || url.pathname === "/api/admin/optimize-menu-images" || url.pathname === "/api/admin/cleanup-menu-images" || url.pathname === "/api/admin/delivery-zones" || url.pathname === "/api/admin/stoplist" || url.pathname === "/api/admin/google-drive/connect" || url.pathname === "/api/admin/google-drive/archive" || url.pathname === "/api/admin/google-drive/source-backup" || url.pathname === "/api/admin/google-drive/gar-spb") && request.method === "POST") {
+    if ((url.pathname === "/api/admin/work-mode" || url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/stock" || url.pathname === "/api/admin/export" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu" || url.pathname === "/api/admin/optimize-menu-images" || url.pathname === "/api/admin/cleanup-menu-images" || url.pathname === "/api/admin/delivery-zones" || url.pathname === "/api/admin/stoplist" || url.pathname === "/api/admin/google-drive/connect" || url.pathname === "/api/admin/google-drive/archive" || url.pathname === "/api/admin/google-drive/source-backup" || url.pathname === "/api/admin/google-drive/gar-spb" || url.pathname === "/api/admin/google-drive/list-folder") && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.ADMIN_CHAT_ID || !env.PHONE_BOOK) {
         return json({ ok: false, error: "Админ-сервис ещё не настроен" }, 503, allowedOrigin);
       }
