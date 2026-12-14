@@ -201,6 +201,7 @@ test("scheduler consumes the extracted fallback pager and keeps the existing D1/
   assert.ok(scheduler.includes("const fallbackIds = await listFallbackOrderIds(env)"));
   assert.ok(scheduler.includes("fallbackOrderIds.add(id)"));
   assert.ok(scheduler.includes("getOrder(env, currentOrderId, fallbackOrderIds.has(currentOrderId))"));
+  assert.ok(scheduler.includes("await runScheduledOrderSafely(currentOrderId, async () => {"));
 });
 
 
@@ -318,4 +319,31 @@ test("customer notification does not misclassify a persistence failure as Telegr
   assert.ok(order.statusHistory[0].notifiedAt, "successful Telegram response is recorded in memory");
   assert.equal(order.statusHistory[0].notificationError, undefined,
     "storage failure must not be reported as a Telegram send failure");
+});
+
+const safeOrderSource = extractBetween(
+  "async function runScheduledOrderSafely(orderId, processOrder)",
+  "\nexport default"
+);
+
+test("one scheduled order failure does not stop processing later orders", async () => {
+  const runScheduledOrderSafely = new Function(
+    safeOrderSource + "; return runScheduledOrderSafely;"
+  )();
+  const processed = [];
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    await runScheduledOrderSafely("BR-FAIL", async () => {
+      processed.push("BR-FAIL");
+      throw new Error("simulated D1 outage");
+    });
+    const result = await runScheduledOrderSafely("BR-NEXT", async () => {
+      processed.push("BR-NEXT");
+    });
+    assert.equal(result, true);
+    assert.deepEqual(processed, ["BR-FAIL", "BR-NEXT"]);
+  } finally {
+    console.error = originalError;
+  }
 });
