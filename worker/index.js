@@ -111,6 +111,45 @@ async function googleDriveListFolder(env, folderId) {
   }
   return { folderId: id, count: files.length, files, truncated: Boolean(pageToken) };
 }
+async function googleDriveInspectGarHeaders(env, folderId) {
+  const token = await googleDriveAccessToken(env);
+  const listing = await googleDriveListFolder(env, folderId);
+  const wanted = new Set(["78_ADDROBJ.FI", "78_HOUSE.FI", "78_APARTMENT.FI", "SOCRBASE.FI"]);
+  const targets = listing.files.filter(file => wanted.has(String(file.name || "").toUpperCase()));
+  if (!targets.length) throw new Error("В указанной папке не найдены таблицы ADDROBJ, HOUSE и APARTMENT.");
+  const samples = [];
+  for (const file of targets) {
+    const response = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(file.id) + "?alt=media", {
+      headers: { Authorization: "Bearer " + token, Range: "bytes=0-4095" }
+    });
+    if (response.status !== 206) {
+      try { await response.body?.cancel(); } catch {}
+      throw new Error("Google Drive не вернул частичный ответ для " + file.name + " (HTTP " + response.status + "). Полный файл не скачивался.");
+    }
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    while (total < 4096) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      const take = value.subarray(0, Math.min(value.length, 4096 - total));
+      chunks.push(take); total += take.length;
+      if (take.length < value.length || total >= 4096) { try { await reader.cancel(); } catch {} break; }
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+    const preview = new TextDecoder("utf-8", {fatal:false}).decode(bytes);
+    samples.push({
+      name: file.name,
+      sizeBytes: file.size,
+      sampleBytes: total,
+      hex: Array.from(bytes.subarray(0, Math.min(64, bytes.length)), b => b.toString(16).padStart(2, "0")).join(" "),
+      textPreview: preview.replace(/[^\\x20-\\x7E\\x0A\\x0D\\x09\\u0400-\\u04FF]/g, "·").slice(0, 1200)
+    });
+  }
+  return { folderId: String(folderId), inspected: samples.length, samples };
+}
 async function googleDriveSourceBackup(env) {
   const token = await googleDriveAccessToken(env);
   const branch = "main";
@@ -2358,6 +2397,16 @@ async function handleAdminApi(request, env, pathname) {
     } catch(error) {
       console.error("Google Drive folder listing failed:",String(error?.message||error).slice(0,240));
       return {status:503,data:{ok:false,error:String(error?.message||"Не удалось прочитать папку Google Drive").slice(0,240)}};
+    }
+  }
+  if (pathname === "/api/admin/google-drive/inspect-gar-headers") {
+    if (!access.owner) return {status:403,data:{ok:false,error:"Диагностика ГАР доступна только владельцу."}};
+    try {
+      const folderId = String(body.folderId || "");
+      return {status:200,data:{ok:true,...await googleDriveInspectGarHeaders(env, folderId)}};
+    } catch(error) {
+      console.error("GAR header inspection failed:",String(error?.message||error).slice(0,240));
+      return {status:503,data:{ok:false,error:String(error?.message||"Не удалось прочитать структуру ГАР").slice(0,240)}};
     }
   }
   if (pathname === "/api/admin/google-drive/gar-spb") {
