@@ -448,6 +448,7 @@ test("Google Drive source backups pin the current main commit and use unique nam
 
   const sourceCommitSha = "a".repeat(40);
   const calls = [];
+  let uploadedName = "";
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, options = {}) => {
     const target = String(url);
@@ -459,14 +460,14 @@ test("Google Drive source backups pin the current main commit and use unique nam
       return new Response(new Uint8Array([1,2,3]), {status:200});
     }
     if (target.includes("www.googleapis.com/upload/drive/v3/files")) {
+      const bodyText = await options.body.text();
+      uploadedName = /"name":"([^"]+)"/.exec(bodyText)?.[1] || "";
       return new Response(JSON.stringify({id:"drive-source-backup"}), {status:200});
     }
     if (target.includes("/drive/v3/files/drive-source-backup?fields=")) {
-      const bodyText = await options.body.text();
-      const name = /"name":"([^"]+)"/.exec(bodyText)?.[1];
       return new Response(JSON.stringify({
         id:"drive-source-backup",
-        name,
+        name:uploadedName,
         mimeType:"application/zip",
         size:"3",
         webViewLink:"https://drive.example.test/file"
