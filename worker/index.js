@@ -34,6 +34,47 @@ async function googleDriveAccessToken(env) {
   if (!response.ok || !payload.access_token) throw new Error("Google token refresh failed: "+String(payload.error||response.status));
   return payload.access_token;
 }
+async function googleDriveSourceBackup(env) {
+  const token = await googleDriveAccessToken(env);
+  const branch = "backup/production-2026-12-14";
+  const archiveUrl = "https://api.github.com/repos/j86dkqg8nm-lab/broasted-miniapp/zipball/" + encodeURIComponent(branch);
+  const archiveResponse = await fetch(archiveUrl, {
+    headers: { "Accept": "application/vnd.github+json", "User-Agent": "BROASTED-source-backup" }
+  });
+  if (!archiveResponse.ok) throw new Error("GitHub archive download failed: " + archiveResponse.status);
+  const archive = await archiveResponse.arrayBuffer();
+  if (!archive.byteLength || archive.byteLength > 20 * 1024 * 1024) throw new Error("Архив исходников пустой или превышает лимит 20 МБ.");
+  const name = "BROASTED_backup_2026-12-14.zip";
+  const boundary = "broasted_source_" + crypto.randomUUID().replace(/-/g, "");
+  const metadata = JSON.stringify({
+    name,
+    mimeType: "application/zip",
+    description: "Исходный код BROASTED. GitHub branch: " + branch + ". Без секретов и персональных данных покупателей."
+  });
+  const body = new Blob([
+    "--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n",
+    metadata,
+    "\r\n--" + boundary + "\r\nContent-Type: application/zip\r\n\r\n",
+    archive,
+    "\r\n--" + boundary + "--"
+  ]);
+  const uploaded = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,size,webViewLink", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "multipart/related; boundary=" + boundary },
+    body
+  });
+  const result = await uploaded.json().catch(() => ({}));
+  if (!uploaded.ok || !result.id) throw new Error("Google Drive upload failed: " + String(result.error?.message || uploaded.status).slice(0, 180));
+  const check = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(result.id) + "?fields=id,name,mimeType,size,webViewLink", {
+    headers: { Authorization: "Bearer " + token }
+  });
+  const verified = await check.json().catch(() => ({}));
+  if (!check.ok || verified.id !== result.id || verified.name !== name || verified.mimeType !== "application/zip") {
+    throw new Error("Google Drive не подтвердил сохранение ZIP-архива.");
+  }
+  return { name: verified.name, fileId: verified.id, mimeType: verified.mimeType, sizeBytes: Number(verified.size || archive.byteLength), webViewLink: verified.webViewLink || null, verified: true, sourceBranch: branch };
+}
+
 function googleCsvCell(value) { return '"'+String(value??"").replace(/"/g,'""')+'"'; }
 async function googleDriveArchiveOrders(env, extraOrders = []) {
   const token = await googleDriveAccessToken(env);
@@ -1623,6 +1664,11 @@ async function handleAdminApi(request, env, pathname) {
     try { return {status:200,data:{ok:true,...await googleDriveArchiveOrders(env)}}; }
     catch(error) { console.error("Google Drive archive failed:",String(error?.message||error).slice(0,180)); return {status:503,data:{ok:false,error:String(error?.message||"Ошибка архива").slice(0,180)}}; }
   }
+  if (pathname === "/api/admin/google-drive/source-backup") {
+    if (!access.owner) return {status:403,data:{ok:false,error:"Резервная копия исходников доступна только владельцу."}};
+    try { return {status:200,data:{ok:true,...await googleDriveSourceBackup(env)}}; }
+    catch(error) { console.error("Google Drive source backup failed:",String(error?.message||error).slice(0,180)); return {status:503,data:{ok:false,error:String(error?.message||"Ошибка резервного копирования").slice(0,180)}}; }
+  }
   if (pathname === "/api/admin/export") {
     // Full data export is owner-only. Customer-identifying data is deliberately excluded.
     if (!access.owner) return { status: 403, data: { ok: false, error: "Экспорт доступен только владельцу проекта." } };
@@ -2604,7 +2650,7 @@ export default {
       return response;
     }
 
-    if ((url.pathname === "/api/admin/work-mode" || url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/stock" || url.pathname === "/api/admin/export" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu" || url.pathname === "/api/admin/optimize-menu-images" || url.pathname === "/api/admin/cleanup-menu-images" || url.pathname === "/api/admin/delivery-zones" || url.pathname === "/api/admin/stoplist" || url.pathname === "/api/admin/google-drive/connect" || url.pathname === "/api/admin/google-drive/archive") && request.method === "POST") {
+    if ((url.pathname === "/api/admin/work-mode" || url.pathname === "/api/admin/order" || url.pathname === "/api/admin/accept" || url.pathname === "/api/admin/status" || url.pathname === "/api/admin/orders" || url.pathname === "/api/admin/access" || url.pathname === "/api/admin/stock" || url.pathname === "/api/admin/export" || url.pathname === "/api/admin/contacts" || url.pathname === "/api/admin/menu" || url.pathname === "/api/admin/optimize-menu-images" || url.pathname === "/api/admin/cleanup-menu-images" || url.pathname === "/api/admin/delivery-zones" || url.pathname === "/api/admin/stoplist" || url.pathname === "/api/admin/google-drive/connect" || url.pathname === "/api/admin/google-drive/archive" || url.pathname === "/api/admin/google-drive/source-backup") && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.ADMIN_CHAT_ID || !env.PHONE_BOOK) {
         return json({ ok: false, error: "Админ-сервис ещё не настроен" }, 503, allowedOrigin);
       }
