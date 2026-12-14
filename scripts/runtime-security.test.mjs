@@ -570,7 +570,7 @@ test("new-order burst protection allows normal repeat purchases and caps only ne
 
 test("cancelled tracked-stock orders recover inventory atomically and scheduler retries interrupted releases", () => {
   const helperStart = source.indexOf("async function releaseCancelledOrderStock(env, order)");
-  const helperEnd = source.indexOf("\\nasync function updateOrderStatus", helperStart);
+  const helperEnd = source.indexOf("\nasync function updateOrderStatus", helperStart);
   assert.ok(helperStart >= 0 && helperEnd > helperStart, "atomic cancellation stock helper should exist");
   const helper = source.slice(helperStart, helperEnd);
   assert.match(helper, /HISTORY_DB\.batch\(statements\)/);
@@ -580,7 +580,7 @@ test("cancelled tracked-stock orders recover inventory atomically and scheduler 
   assert.match(helper, /stockReleased: true/);
 
   const updateStart = source.indexOf("async function updateOrderStatus");
-  const updateEnd = source.indexOf("\\nasync function getAdminChatIds", updateStart);
+  const updateEnd = source.indexOf("\nasync function getAdminChatIds", updateStart);
   const update = source.slice(updateStart, updateEnd);
   assert.match(update, /releaseCancelledOrderStock\(env, order\)/);
   assert.match(update, /current === nextStatus/);
