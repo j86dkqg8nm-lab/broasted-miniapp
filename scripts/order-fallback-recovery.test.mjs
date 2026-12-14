@@ -206,11 +206,11 @@ test("scheduler consumes the extracted fallback pager and keeps the existing D1/
 
 const notifySource = extractBetween(
   "async function notifyCustomerStatus(env, order)",
-  "\\n\\n\\nasync function updateTelegramOrderMessages"
+  "\n\n\nasync function updateTelegramOrderMessages"
 );
 const updateMessagesSource = extractBetween(
   "async function updateTelegramOrderMessages(env, order)",
-  "\\nasync function cleanupLegacyOrderStatusMarkers"
+  "\nasync function cleanupLegacyOrderStatusMarkers"
 );
 
 test("customer status notification remains retryable after Telegram send failure", async () => {
