@@ -23,9 +23,16 @@ const getSource = extractBetween(
   "async function getOrder(env, orderId, reconcileFallback = false)",
   "\nasync function cleanupLegacyCustomerPhoneRecords"
 );
+const archiveDeleteSource = extractBetween(
+  "async function archiveAndDeleteOrders(env, rows)",
+  "\nasync function migrateCustomerPhoneRetention"
+);
 const listFallbackOrderIds = new Function(listSource + "; return listFallbackOrderIds;")();
 const { saveOrder, getOrder } = new Function(
   saveSource + "\n" + getSource + "; return { saveOrder, getOrder };"
+)();
+const archiveAndDeleteOrders = new Function(
+  archiveDeleteSource + "; return archiveAndDeleteOrders;"
 )();
 
 function makeKv(initial = new Map(), options = {}) {
@@ -526,4 +533,88 @@ test("D1 scheduler cursor KV outage does not prevent returning a D1 page", async
   }
   assert.match(warnings.join(" "), /scheduler cursor read failed/);
   assert.match(warnings.join(" "), /scheduler cursor update deferred/);
+});
+
+
+test("a redacted D1 order cannot be overwritten by a newer KV fallback", async () => {
+  const redacted = order("BR-REDACTED", "2026-12-14T10:00:00.000Z", {
+    piiRedactedAt: "2026-12-14T12:00:00.000Z"
+  });
+  const stalePiiFallback = order("BR-REDACTED", "2026-12-14T13:00:00.000Z", {
+    phone: "+79990000000",
+    address: "Private address"
+  });
+  const kv = makeKv(new Map([["order-fallback:BR-REDACTED", JSON.stringify(stalePiiFallback)]]));
+  const db = makeD1(new Map([["BR-REDACTED", JSON.stringify(redacted)]]));
+  const result = await getOrder({ HISTORY_DB: db, PHONE_BOOK: kv }, "BR-REDACTED", true);
+
+  assert.deepEqual(result, redacted);
+  assert.equal(await kv.get("order-fallback:BR-REDACTED"), null);
+  assert.equal(db.calls.writes, 0);
+});
+
+test("retention removes all KV copies before deleting the canonical D1 order", async () => {
+  const orderId = "BR-RETENTION";
+  const events = [];
+  const initial = new Map([
+    ["order:" + orderId, JSON.stringify({orderId})],
+    ["order-fallback:" + orderId, JSON.stringify({orderId})],
+    ["accepted:" + orderId, "1"],
+    ["orders:archive:" + orderId, JSON.stringify({orderId})],
+    ["orders:index", JSON.stringify([orderId])],
+    ["customer:orders:123", JSON.stringify([orderId])]
+  ]);
+  const kv = makeKv(initial);
+  const originalDelete = kv.delete.bind(kv);
+  kv.delete = async key => { events.push("kv:" + key); await originalDelete(key); };
+  const db = {
+    prepare(sql) {
+      assert.match(sql, /^DELETE FROM orders WHERE order_id IN/);
+      return {
+        bind(...ids) { assert.deepEqual(ids, [orderId]); return this; },
+        async run() { events.push("d1:delete"); return {meta:{size_after:123}}; }
+      };
+    }
+  };
+
+  const result = await archiveAndDeleteOrders({HISTORY_DB:db,PHONE_BOOK:kv}, [
+    {order_id:orderId,telegram_id:"123",order_json:JSON.stringify({orderId})}
+  ]);
+
+  assert.equal(result.deleted, 1);
+  assert.ok(events.indexOf("kv:order-fallback:" + orderId) < events.indexOf("d1:delete"));
+  assert.ok(events.indexOf("kv:orders:archive:" + orderId) < events.indexOf("d1:delete"));
+  for (const key of ["order:" + orderId, "order-fallback:" + orderId, "accepted:" + orderId, "orders:archive:" + orderId]) {
+    assert.equal(await kv.get(key), null, key + " should be deleted");
+  }
+  assert.deepEqual(await kv.get("orders:index", "json"), []);
+  assert.deepEqual(await kv.get("customer:orders:123", "json"), []);
+});
+
+test("KV retention cleanup failure leaves the canonical D1 order intact for retry", async () => {
+  const orderId = "BR-RETENTION-RETRY";
+  const kv = makeKv(new Map([["order-fallback:" + orderId, JSON.stringify({orderId})]]));
+  const originalDelete = kv.delete.bind(kv);
+  kv.delete = async key => {
+    if (key === "order-fallback:" + orderId) throw new Error("simulated KV delete outage");
+    await originalDelete(key);
+  };
+  let d1Deleted = false;
+  const db = {
+    prepare() {
+      return {
+        bind() { return this; },
+        async run() { d1Deleted = true; return {meta:{size_after:0}}; }
+      };
+    }
+  };
+
+  await assert.rejects(
+    () => archiveAndDeleteOrders({HISTORY_DB:db,PHONE_BOOK:kv}, [
+      {order_id:orderId,telegram_id:"123",order_json:JSON.stringify({orderId})}
+    ]),
+    /simulated KV delete outage/
+  );
+  assert.equal(d1Deleted, false);
+  assert.ok(await kv.get("order-fallback:" + orderId, "json"));
 });
