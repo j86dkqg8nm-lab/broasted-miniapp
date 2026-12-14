@@ -1046,7 +1046,8 @@ async function searchGarHouses(query){
  const response=await fetch(REGISTRATION_API+"/api/address/search?"+params.toString(),{headers:{"Accept":"application/json"},cache:"no-store",signal:houseSearchAbort.signal});
  const data=await response.json().catch(()=>({}));if(!response.ok||!data.ok)throw new Error(data.error||"Поиск домов временно недоступен.");return Array.isArray(data.results)?data.results:[];
 }
-streetInput.removeAttribute("readonly");houseInput.removeAttribute("readonly");
+streetInput.disabled=false;streetInput.readOnly=false;streetInput.removeAttribute("disabled");streetInput.removeAttribute("readonly");streetInput.setAttribute("aria-disabled","false");
+houseInput.disabled=false;houseInput.readOnly=false;houseInput.removeAttribute("disabled");houseInput.removeAttribute("readonly");houseInput.setAttribute("aria-disabled","false");
 streetInput.placeholder="Начни вводить улицу";
 houseInput.placeholder="Сначала выбери улицу";
 streetInput.addEventListener("input",()=>{
@@ -1081,6 +1082,7 @@ function restoreCheckoutDraft(){
   if(draft.address&&typeof draft.address==="object"){
    addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el&&typeof draft.address[id]==="string")el.value=draft.address[id];});
    selectedStreet=typeof draft.address.selectedStreet==="string"?draft.address.selectedStreet:streetInput.value.trim();
+   selectedStreetId=typeof draft.address.selectedStreetId==="string"?draft.address.selectedStreetId:"";
    selectedHouse=houseInput.value.trim();
    const point=draft.address.deliveryPoint;
    selectedDeliveryPoint=point&&Number.isFinite(Number(point.lat))&&Number.isFinite(Number(point.lon))?{lat:Number(point.lat),lon:Number(point.lon)}:null;
