@@ -259,6 +259,25 @@ document.getElementById("uploadGarSpb")?.addEventListener("click",async event=>{
  }catch(error){alert(error.message||"Не удалось загрузить архив ГАР.");}
  finally{button.disabled=false;button.textContent=original;}
 });
+document.getElementById("inspectGarFolder")?.addEventListener("click",async event=>{
+ const button=event.currentTarget,original=button.textContent,output=document.getElementById("garFolderResults");
+ button.disabled=true;button.textContent="Читаем список файлов…";
+ if(output){output.classList.remove("hidden");output.textContent="Запрашиваем метаданные папки Google Drive…";}
+ try{
+  const result=await adminApi("/api/admin/google-drive/list-folder",{folderId:"129nv0pbL59gws8NyPVNqsBSZKLkxtMKL"});
+  const files=Array.isArray(result.files)?result.files:[];
+  const lines=files.map(file=>{
+   const size=file.size==null?"размер не указан":(Number(file.size)/1024/1024).toFixed(2)+" МБ";
+   return (file.name||"(без имени)")+" · "+(file.mimeType||"тип неизвестен")+" · "+size;
+  });
+  const report="Файлов в папке: "+files.length+(result.truncated?" (список обрезан после лимита)":"")+"\n\n"+(lines.join("\n")||"Папка пуста или файлы не найдены.");
+  if(output)output.textContent=report;
+  showToast("Список файлов получен","Найдено файлов: "+files.length);
+ }catch(error){
+  if(output)output.textContent="Ошибка: "+(error.message||"Не удалось прочитать папку.");
+  alert(error.message||"Не удалось прочитать папку Google Drive.");
+ }finally{button.disabled=false;button.textContent=original;}
+});
 document.getElementById("archiveGoogleDrive")?.addEventListener("click",async event=>{
  const button=event.currentTarget,original=button.textContent;button.disabled=true;button.textContent="Обновляем Excel…";
  try{const result=await adminApi("/api/admin/google-drive/archive");showToast("Excel-архив обновлён","Заказов: "+result.orders+" · строк: "+result.rows);}
