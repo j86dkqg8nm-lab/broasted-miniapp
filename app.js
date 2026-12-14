@@ -153,7 +153,7 @@ placeOrderButton.addEventListener("click",async()=>{
  const items=Object.entries(cart).filter(([id,qty])=>qty>0).map(([id,qty])=>{const product=products.find(x=>String(x.id)===String(id));if(!product)return null;return {id:Number(id),name:product.n||"Товар",price:Number(product.p)||0,qty};}).filter(Boolean);if(!items.length){alert("Не удалось найти товары из корзины. Обновите меню и добавьте товары заново.");cart={};updateCart();return;}
  const total=items.reduce((sum,item)=>sum+item.price*item.qty,0);
  const deliveryAddress=mode==="delivery"?{street:streetInput.value.trim(),house:houseInput.value.trim(),entrance:entranceInput.value.trim(),floor:floorInput.value.trim(),apartment:apartmentInput.value.trim(),comment:deliveryCommentInput.value.trim()}:null;
- const orderAddress=mode==="delivery"?[deliveryAddress.street,"дом "+deliveryAddress.house,deliveryAddress.corpus?"корпус "+deliveryAddress.corpus:"",deliveryAddress.entrance?"парадная "+deliveryAddress.entrance:"",deliveryAddress.floor?"этаж "+deliveryAddress.floor:"",deliveryAddress.apartment?"кв. "+deliveryAddress.apartment:""].filter(Boolean).join(", "):"";
+ const orderAddress=mode==="delivery"?[deliveryAddress.street,"дом "+deliveryAddress.house,deliveryAddress.entrance?"парадная "+deliveryAddress.entrance:"",deliveryAddress.floor?"этаж "+deliveryAddress.floor:"",deliveryAddress.apartment?"кв. "+deliveryAddress.apartment:""].filter(Boolean).join(", "):"";
  let serverOrderId="";
  const initData=window.Telegram?.WebApp?.initData;
  if(!initData){alert("Открой приложение через Telegram, чтобы отправить заказ.");return;}
