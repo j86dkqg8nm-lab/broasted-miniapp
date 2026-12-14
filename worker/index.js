@@ -717,6 +717,36 @@ function hasBotBearer(request, env) {
     constantTimeEqual(request.headers.get("Authorization") || "", "Bearer " + env.BOT_TOKEN);
 }
 
+
+function base64UrlEncodeText(value) {
+ const bytes=new TextEncoder().encode(value);let binary="";
+ for(const byte of bytes)binary+=String.fromCharCode(byte);
+ return btoa(binary).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/g,"");
+}
+function base64UrlDecodeText(value) {
+ const normalized=String(value||"").replace(/-/g,"+").replace(/_/g,"/");
+ const binary=atob(normalized+"=".repeat((4-normalized.length%4)%4));
+ return new TextDecoder().decode(Uint8Array.from(binary,char=>char.charCodeAt(0)));
+}
+async function signDeliveryProof(payload,botToken) {
+ const key=await crypto.subtle.digest("SHA-256",new TextEncoder().encode("BROASTED_DELIVERY_PROOF_V1:"+botToken));
+ return base64UrlEncodeText(payload)+"."+base64UrlEncodeText(hex(await hmac(new Uint8Array(key),payload)));
+}
+async function verifyDeliveryProof(token,botToken,userId,streetId,houseId) {
+ if(!token||!botToken)return null;const parts=String(token).split(".");if(parts.length!==2)return null;
+ let payload;try{payload=base64UrlDecodeText(parts[0]);}catch{return null;}
+ const key=await crypto.subtle.digest("SHA-256",new TextEncoder().encode("BROASTED_DELIVERY_PROOF_V1:"+botToken));
+ const expected=base64UrlEncodeText(hex(await hmac(new Uint8Array(key),payload)));
+ if(!constantTimeEqual(expected,parts[1]))return null;
+ let data;try{data=JSON.parse(payload);}catch{return null;}
+ const now=Math.floor(Date.now()/1000);
+ if(data.v!==1||!Number.isFinite(data.exp)||data.exp<now||data.exp>now+20*60)return null;
+ if(String(data.uid)!==String(userId)||String(data.sid)!==String(streetId)||String(data.hid)!==String(houseId))return null;
+ const lat=Number(data.lat),lon=Number(data.lon);
+ if(!Number.isFinite(lat)||!Number.isFinite(lon)||lat<59.5||lat>60.5||lon<29||lon>31)return null;
+ return {lat,lon};
+}
+
 async function verifyTelegramInitData(initData, botToken) {
   if (!initData || !botToken) return null;
   const params = new URLSearchParams(initData);
@@ -3370,7 +3400,9 @@ export default {
         if(!validZones.some(zone=>deliveryPointInGeometry(point,zone?.geometry||zone))) {
           return json({ok:false,verified:false,insideZone:false,error:"Этот дом существует, но находится за пределами зоны доставки.",matchedAddress:verified.matchedAddress},422,allowedOrigin);
         }
-        return json({ok:true,verified:true,insideZone:true,street:verified.street,house:verified.house,point:verified.point,matchedAddress:verified.matchedAddress},200,allowedOrigin);
+        const proofPayload=JSON.stringify({v:1,uid:String(user.id),sid:String(body.streetId),hid:String(body.houseId),lat:verified.point.lat,lon:verified.point.lon,exp:Math.floor(Date.now()/1000)+15*60});
+        const proof=await signDeliveryProof(proofPayload,env.BOT_TOKEN);
+        return json({ok:true,verified:true,insideZone:true,street:verified.street,house:verified.house,point:verified.point,matchedAddress:verified.matchedAddress,proof,proofExpiresIn:900},200,allowedOrigin);
       } catch(error) {
         const status=Number(error?.status)||503;
         return json({ok:false,verified:false,error:error?.message||"Не удалось подтвердить адрес."},status,allowedOrigin);
@@ -3933,17 +3965,9 @@ export default {
       let verifiedManualAddress = null;
       if (!street || !house) return json({ ok: false, error: "Укажите улицу и номер дома." }, 400, allowedOrigin);
       if (input.addressMode === "manual") {
-        try {
-          verifiedManualAddress = await resolveGarManualAddress(env,input.streetId,input.houseId);
-          lat = verifiedManualAddress.point.lat;
-          lon = verifiedManualAddress.point.lon;
-          if (normalizeAddressPart(street) !== normalizeAddressPart(verifiedManualAddress.street.name+" "+verifiedManualAddress.street.type) ||
-              !normalizeAddressPart(house).includes(normalizeAddressPart(verifiedManualAddress.house.number))) {
-            return json({ok:false,error:"Адрес изменился после выбора. Выберите улицу и дом из подсказок заново."},422,allowedOrigin);
-          }
-        } catch(error) {
-          return json({ok:false,error:error?.message||"Не удалось подтвердить адрес."},Number(error?.status)||503,allowedOrigin);
-        }
+        const proofPoint=await verifyDeliveryProof(input.deliveryProof,env.BOT_TOKEN,user.id,input.streetId,input.houseId);
+        if(!proofPoint)return json({ok:false,error:"Подтверждение адреса истекло или адрес изменился. Проверьте адрес ещё раз."},422,allowedOrigin);
+        lat=proofPoint.lat;lon=proofPoint.lon;
       } else if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
         return json({ ok: false, error: "Выберите точку доставки на карте." }, 400, allowedOrigin);
       }
