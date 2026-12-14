@@ -2033,6 +2033,14 @@ async function handleAdminApi(request, env, pathname) {
   if (pathname === "/api/admin/menu") {
     const products = Array.isArray(body.products) ? body.products : [];
     const categories = Array.isArray(body.categories) ? body.categories : [];
+    // Product IDs are embedded in HTML data attributes throughout the Mini App.
+    // Keep them numeric so malformed/admin-imported IDs cannot inject markup.
+    if (products.some(p => !/^\\d{1,24}$/.test(String(p?.id ?? "")))) {
+      return { status: 400, data: { ok: false, error: "У товара некорректный идентификатор. Обнови меню и попробуй снова." } };
+    }
+    if (products.some(p => !Number.isFinite(Number(p?.p)) || Number(p.p) < 1)) {
+      return { status: 400, data: { ok: false, error: "Цена каждого товара должна быть положительным числом." } };
+    }
     if (products.some(p => typeof p?.image === "string" && p.image.startsWith("data:image/"))) return { status: 400, data: { ok: false, error: "Фотография должна быть отправлена отдельно и только в формате WebP." } };
     if (products.length > 200 || categories.length > 80) return { status: 400, data: { ok: false, error: "Слишком много товаров или категорий." } };
     const cleanProducts = products.map(p => ({
