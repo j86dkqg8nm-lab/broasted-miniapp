@@ -174,7 +174,7 @@ test("small customer and phone endpoints reject oversized JSON before Telegram v
       method: "POST",
       headers: { Origin: allowedOrigin, "Content-Type": "application/json" },
       body: JSON.stringify({ initData: "", padding: "x".repeat(17 * 1024) })
-    }), env, ctx);
+    }), { ...env, HISTORY_DB: {} }, ctx);
     assert.equal(response.status, 413, path);
   }
 });
