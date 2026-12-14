@@ -547,9 +547,13 @@ async function getVerifiedPhoneRecord(env, userId) {
 async function saveOrder(env, order, expectedStatus = null) {
   if (!order?.orderId) return false;
   if (!env.HISTORY_DB && expectedStatus !== null) throw new Error("Conditional status update requires D1 availability.");
-  const savedOrder = { ...order };
+  const savedOrder = { ...order, _storageUpdatedAt: new Date().toISOString() };
   delete savedOrder.retentionMs;
   const serialized = JSON.stringify(savedOrder);
+  const clearFallback = async () => {
+    try { await env.PHONE_BOOK?.delete("order-fallback:" + String(savedOrder.orderId)); }
+    catch (error) { console.warn("BROASTED stale order fallback cleanup deferred:", String(error?.name || "KVError")); }
+  };
   const orderId = String(savedOrder.orderId);
   const kvOptions = (() => {
     const expiresAt = savedOrder.expiresAt || savedOrder.piiExpiresAt;
@@ -570,7 +574,9 @@ async function saveOrder(env, order, expectedStatus = null) {
           savedOrder.piiExpiresAt ? String(savedOrder.piiExpiresAt) : null,
           orderId, String(expectedStatus)
         ).run();
-        return Number(result.meta?.changes || 0) === 1;
+        const changed = Number(result.meta?.changes || 0) === 1;
+        if (changed) await clearFallback();
+        return changed;
       }
       await env.HISTORY_DB.prepare(
         "INSERT INTO orders (order_id, telegram_id, created_at, status, total, order_json, expires_at, pii_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
@@ -581,6 +587,7 @@ async function saveOrder(env, order, expectedStatus = null) {
         savedOrder.expiresAt ? String(savedOrder.expiresAt) : null,
         savedOrder.piiExpiresAt ? String(savedOrder.piiExpiresAt) : null
       ).run();
+      await clearFallback();
       return true;
     } catch (d1Error) {
       // Compare-and-swap updates must never fall back to an unconditional KV write.
@@ -632,7 +639,24 @@ async function getOrder(env, orderId) {
       ).bind(String(orderId)).first();
       d1Readable = true;
       if (row?.order_json) {
-        try { return JSON.parse(row.order_json); } catch { return null; }
+        let primary;
+        try { primary = JSON.parse(row.order_json); } catch { return null; }
+        // A D1 row may predate a newer KV write made while D1 was unavailable.
+        // Reconcile only when the fallback carries a provably newer storage/status timestamp.
+        if (env.PHONE_BOOK) {
+          const fallback = await env.PHONE_BOOK.get("order-fallback:" + String(orderId), "json");
+          if (fallback) {
+            const primaryTime = Date.parse(primary?._storageUpdatedAt || primary?.statusUpdatedAt || "");
+            const fallbackTime = Date.parse(fallback?._storageUpdatedAt || fallback?.statusUpdatedAt || "");
+            if (Number.isFinite(fallbackTime) && (!Number.isFinite(primaryTime) || fallbackTime > primaryTime)) {
+              await saveOrder(env, fallback);
+              return fallback;
+            }
+            // D1 is at least as recent; its successful copy is authoritative.
+            await env.PHONE_BOOK.delete("order-fallback:" + String(orderId)).catch(() => {});
+          }
+        }
+        return primary;
       }
     } catch (d1Error) {
       console.warn("BROASTED order read falling back from D1:", String(d1Error?.name || "D1Error"));
