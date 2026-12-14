@@ -850,3 +850,36 @@ test("stop-list writes and checkout availability checks are serialized in D1", (
   assert.match(checkout, /stockReservations, user\.id, idempotencyKey, Object\.keys\(requestedQuantities\)/);
   assert.doesNotMatch(checkout, /if \(stockReservations\.length\)[\s\S]*saveOrder\(env, orderRecord\)/);
 });
+
+
+test("orders without tracked inventory still validate stop-list inside the D1 save batch", async () => {
+  const helperStart = source.indexOf("async function saveOrderWithStockReservation(");
+  const helperEnd = source.indexOf("\nasync function releaseCancelledOrderStock", helperStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const helperSource = source.slice(helperStart, helperEnd);
+  let captured = [];
+  const db = {
+    prepare(sql) {
+      return { sql, bindings: [], bind(...bindings) { this.bindings = bindings; return this; } };
+    },
+    async batch(statements) {
+      captured = statements;
+      return statements.map(() => ({ meta: { changes: 1 } }));
+    }
+  };
+  const save = new Function(helperSource + "; return saveOrderWithStockReservation;")();
+  const result = await save(
+    { HISTORY_DB: db },
+    { orderId: "BR-UNTRACKED-STOP", createdAt: "2026-12-14T10:00:00.000Z", status: "pending", total: 100 },
+    [],
+    "12345",
+    "idempotency-key-123456",
+    ["12"]
+  );
+  assert.deepEqual(result, []);
+  assert.equal(captured.length, 3);
+  assert.match(captured[0].sql, /stopped_products_json/);
+  assert.match(captured[0].sql, /order_saved=2/);
+  assert.doesNotMatch(captured.map(statement => statement.sql).join("\\n"), /UPDATE menu_metadata SET product_stocks_json/);
+  assert.match(captured[2].sql, /INSERT INTO orders/);
+});
