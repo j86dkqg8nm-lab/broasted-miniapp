@@ -67,6 +67,12 @@ test("admin access endpoint denies a request without valid Telegram initData", a
   assert.match(body.error, /доступ|доступа/i);
 });
 
+test("order status callbacks require the clicking Telegram user to be an authorized admin", () => {
+  assert.ok(source.includes("if (!orderId || !nextStatus || !access.allowed)"));
+  assert.ok(source.includes("Authorize the person who clicked, not merely the chat containing the button."));
+  assert.ok(!source.includes("const isConfiguredAdminChat = callbackChatId"));
+});
+
 test("Telegram webhook rejects a missing or incorrect secret token", async () => {
   const response = await worker.fetch(new Request("https://api.example.test/api/telegram-webhook", {
     method: "POST",
