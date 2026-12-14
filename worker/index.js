@@ -111,6 +111,99 @@ async function googleDriveListFolder(env, folderId) {
   }
   return { folderId: id, count: files.length, files, truncated: Boolean(pageToken) };
 }
+
+const SPB_GAR_DRIVE_FOLDER_ID = "129nv0pbL59gws8NyPVNqsBSZKLkxtMKL";
+const SPB_GAR_INDEX_NAME = "spb_gar_index.json.gz";
+
+async function loadSaintPetersburgGarIndex(env) {
+  const cacheKey = new Request("https://broasted-orders-api.j86dkqg8nm.workers.dev/__cache/spb-gar-index-v1");
+  const cache = caches.default;
+  const cached = await cache.match(cacheKey);
+  if (cached) return cached.json();
+
+  const token = await googleDriveAccessToken(env);
+  const listing = await googleDriveListFolder(env, SPB_GAR_DRIVE_FOLDER_ID);
+  const file = listing.files.find(item => item.name === SPB_GAR_INDEX_NAME);
+  if (!file) {
+    const error = new Error("Индекс spb_gar_index.json.gz не найден в папке Google Drive. Загрузите файл индекса в папку GAR.");
+    error.code = "INDEX_NOT_FOUND";
+    throw error;
+  }
+  if (file.size != null && (file.size < 100 || file.size > 10 * 1024 * 1024)) {
+    throw new Error("Размер файла индекса Google Drive не соответствует ожидаемому.");
+  }
+  const response = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(file.id) + "?alt=media", {
+    headers: { Authorization: "Bearer " + token }
+  });
+  if (!response.ok) throw new Error("Не удалось скачать индекс из Google Drive (HTTP " + response.status + ").");
+  const compressed = await response.arrayBuffer();
+  if (compressed.byteLength < 100 || compressed.byteLength > 10 * 1024 * 1024) {
+    throw new Error("Скачанный индекс имеет недопустимый размер.");
+  }
+  if (typeof DecompressionStream !== "function") throw new Error("В Worker недоступна распаковка gzip.");
+  const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const text = await new Response(stream).text();
+  const index = JSON.parse(text);
+  if (!index || index.region !== "78" || !Array.isArray(index.streets)) {
+    throw new Error("Файл Google Drive не является корректным индексом ГАР Санкт-Петербурга.");
+  }
+  const cacheResponse = new Response(JSON.stringify(index), {
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=21600" }
+  });
+  try { await cache.put(cacheKey, cacheResponse); } catch {}
+  return index;
+}
+
+function normalizeGarSearch(value) {
+  return String(value || "").toLocaleLowerCase("ru")
+    .replace(/ё/g, "е")
+    .replace(/[.,;:()"'«»]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function handleGarAddressSearch(url, env, origin) {
+  const query = normalizeGarSearch(url.searchParams.get("q"));
+  const type = String(url.searchParams.get("type") || "street").toLowerCase();
+  if (query.length < (type === "house" ? 1 : 2) || query.length > 80) {
+    return json({ ok: false, error: "Укажите более точный поисковый запрос." }, 400, origin);
+  }
+  if (type !== "street" && type !== "house") {
+    return json({ ok: false, error: "Неизвестный тип адресного поиска." }, 400, origin);
+  }
+  try {
+    const index = await loadSaintPetersburgGarIndex(env);
+    if (type === "street") {
+      const results = [];
+      for (const street of index.streets) {
+        const label = normalizeGarSearch(street.name + " " + street.type);
+        if (label.includes(query) || normalizeGarSearch(street.name).startsWith(query)) {
+          results.push({ id: street.id, name: street.name, type: street.type, label: street.name + " " + street.type, housesCount: Array.isArray(street.houses) ? street.houses.length : 0 });
+          if (results.length >= 20) break;
+        }
+      }
+      return json({ ok: true, type: "street", results, count: results.length }, 200, origin);
+    }
+    const streetId = String(url.searchParams.get("streetId") || "").slice(0, 80);
+    if (!streetId) return json({ ok: false, error: "Для поиска дома сначала выберите улицу." }, 400, origin);
+    const street = index.streets.find(item => item.id === streetId);
+    if (!street) return json({ ok: false, error: "Улица не найдена в индексе ГАР." }, 404, origin);
+    const results = [];
+    for (const house of Array.isArray(street.houses) ? street.houses : []) {
+      const label = normalizeGarSearch(house.a || house.n);
+      if (label.includes(query) || normalizeGarSearch(house.n).startsWith(query)) {
+        results.push({ id: house.id, number: house.n, label: house.a || ("д. " + house.n), components: house.x || [] });
+        if (results.length >= 30) break;
+      }
+    }
+    return json({ ok: true, type: "house", street: { id: street.id, name: street.name, type: street.type }, results, count: results.length }, 200, origin);
+  } catch (error) {
+    const code = error?.code === "INDEX_NOT_FOUND" ? "INDEX_NOT_FOUND" : "GAR_INDEX_UNAVAILABLE";
+    console.error("BROASTED GAR address search failed:", String(error?.message || error).slice(0, 180));
+    return json({ ok: false, code, error: code === "INDEX_NOT_FOUND" ? "Индекс адресов ещё не загружен в Google Drive." : "Поиск адресов временно недоступен." }, code === "INDEX_NOT_FOUND" ? 503 : 502, origin);
+  }
+}
+
 async function googleDriveInspectGarHeaders(env, folderId) {
   const token = await googleDriveAccessToken(env);
   const listing = await googleDriveListFolder(env, folderId);
@@ -3208,6 +3301,10 @@ export default {
         .bind("refresh-token",JSON.stringify({iv:encode(iv),data:encode(encrypted)})).run();
       return new Response("<!doctype html><meta charset=utf-8><title>BROASTED</title><h2>Google Drive подключён</h2><p>Вернитесь в приложение BROASTED.</p><a href='https://broasted-miniapp-test.pages.dev/'>Открыть BROASTED</a>",{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store"}});
     }
+    if (url.pathname === "/api/address/search" && request.method === "GET") {
+      return handleGarAddressSearch(url, env, allowedOrigin);
+    }
+
     if (url.pathname === "/api/delivery/zones" && request.method === "GET") {
       if (!env.HISTORY_DB) return json({ ok: false, error: "База зон доставки недоступна." }, 503, allowedOrigin);
       try {
