@@ -3626,9 +3626,9 @@ export default {
         const orderId = order.orderId || entry.name.slice("order:".length);
         if (!env.HISTORY_DB && await env.PHONE_BOOK.get("accepted:" + orderId)) return;
         const reminder = `🔔 <b>ЗАКАЗ ВСЁ ЕЩЁ НЕ ПРИНЯТ</b>
-  Заказ: <b>${escapeHtml(orderId)}</b>
-  Сумма: <b>${Number(order.total || 0).toLocaleString("ru-RU")} ₽</b>
-  Нажмите «Принять заказ», чтобы остановить напоминания.`;
+Заказ: <b>${escapeHtml(orderId)}</b>
+Сумма: <b>${Number(order.total || 0).toLocaleString("ru-RU")} ₽</b>
+Нажмите «Принять заказ», чтобы остановить напоминания.`;
         const recipients = Array.isArray(order.adminChatIds) && order.adminChatIds.length ? order.adminChatIds : [order.chatId].filter(Boolean);
         let delivered = false;
         let deliveryError = "";
