@@ -52,7 +52,16 @@ function json(data, status, origin) {
 }
 
 async function googleDriveAccessToken(env) {
-  const saved = await env.PHONE_BOOK.get("google-drive:refresh-token", "json");
+  let saved = null;
+  if (env.HISTORY_DB) {
+    try {
+      const row = await env.HISTORY_DB.prepare("SELECT value_json FROM google_drive_oauth WHERE key = ?").bind("refresh-token").first();
+      saved = row?.value_json ? JSON.parse(row.value_json) : null;
+    } catch {}
+  }
+  if (!saved && env.PHONE_BOOK) {
+    try { saved = await env.PHONE_BOOK.get("google-drive:refresh-token", "json"); } catch {}
+  }
   if (!saved?.iv || !saved?.data) throw new Error("Google Drive не подключён.");
   const secretHash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.GOOGLE_CLIENT_SECRET || ""));
   const key = await crypto.subtle.importKey("raw", secretHash, {name:"AES-GCM"}, false, ["decrypt"]);
@@ -2188,8 +2197,11 @@ async function handleAdminApi(request, env, pathname) {
   if (pathname === "/api/admin/google-drive/connect") {
     if (!access.owner) return {status:403,data:{ok:false,error:"Только владелец может подключить Google Drive."}};
     if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return {status:503,data:{ok:false,error:"OAuth Google не настроен."}};
+    if (!env.HISTORY_DB) return {status:503,data:{ok:false,error:"База данных недоступна для авторизации Google."}};
     const state=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
-    await env.PHONE_BOOK.put("google-drive:oauth-state:"+state,String(user.id),{expirationTtl:600});
+    await env.HISTORY_DB.prepare("CREATE TABLE IF NOT EXISTS google_drive_oauth (key TEXT PRIMARY KEY NOT NULL, value_json TEXT NOT NULL, expires_at INTEGER)").run();
+    await env.HISTORY_DB.prepare("INSERT OR REPLACE INTO google_drive_oauth (key,value_json,expires_at) VALUES (?, ?, ?)")
+      .bind("state:"+state,JSON.stringify(String(user.id)),Date.now()+10*60*1000).run();
     const redirectUri="https://broasted-orders-api.j86dkqg8nm.workers.dev/api/google-drive/callback";
     const params=new URLSearchParams({client_id:env.GOOGLE_CLIENT_ID,redirect_uri:redirectUri,response_type:"code",
       scope:"https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/spreadsheets",access_type:"offline",prompt:"consent",state});
@@ -2969,9 +2981,12 @@ export default {
 
     if (url.pathname === "/api/google-drive/callback" && request.method === "GET") {
       const state=url.searchParams.get("state")||"",code=url.searchParams.get("code")||"";
-      const ownerId=state?await env.PHONE_BOOK.get("google-drive:oauth-state:"+state):null;
-      if(!ownerId||!code||url.searchParams.get("error")) return new Response("Google OAuth authorization failed.",{status:400});
-      await env.PHONE_BOOK.delete("google-drive:oauth-state:"+state);
+      if (!env.HISTORY_DB || !state || !code || url.searchParams.get("error")) return new Response("Google OAuth authorization failed.",{status:400});
+      await env.HISTORY_DB.prepare("CREATE TABLE IF NOT EXISTS google_drive_oauth (key TEXT PRIMARY KEY NOT NULL, value_json TEXT NOT NULL, expires_at INTEGER)").run();
+      const stateRow=await env.HISTORY_DB.prepare("SELECT value_json,expires_at FROM google_drive_oauth WHERE key = ?").bind("state:"+state).first();
+      const ownerId=stateRow && Number(stateRow.expires_at)>Date.now() ? JSON.parse(stateRow.value_json||"null") : null;
+      if(!ownerId) return new Response("Google OAuth state expired or invalid. Please reconnect.",{status:400});
+      await env.HISTORY_DB.prepare("DELETE FROM google_drive_oauth WHERE key = ?").bind("state:"+state).run();
       const redirectUri="https://broasted-orders-api.j86dkqg8nm.workers.dev/api/google-drive/callback";
       const response=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
         body:new URLSearchParams({code,client_id:env.GOOGLE_CLIENT_ID,client_secret:env.GOOGLE_CLIENT_SECRET,redirect_uri:redirectUri,grant_type:"authorization_code"})});
@@ -2982,7 +2997,8 @@ export default {
       const key=await crypto.subtle.importKey("raw",digest,{name:"AES-GCM"},false,["encrypt"]);
       const encrypted=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(tokens.refresh_token));
       const encode=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes)));
-      await env.PHONE_BOOK.put("google-drive:refresh-token",JSON.stringify({iv:encode(iv),data:encode(encrypted)}));
+      await env.HISTORY_DB.prepare("INSERT OR REPLACE INTO google_drive_oauth (key,value_json,expires_at) VALUES (?, ?, NULL)")
+        .bind("refresh-token",JSON.stringify({iv:encode(iv),data:encode(encrypted)})).run();
       return new Response("<!doctype html><meta charset=utf-8><title>BROASTED</title><h2>Google Drive подключён</h2><p>Вернитесь в приложение BROASTED.</p><a href='https://broasted-miniapp-test.pages.dev/'>Открыть BROASTED</a>",{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store"}});
     }
     if (url.pathname === "/api/delivery/zones" && request.method === "GET") {
