@@ -1771,7 +1771,7 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
   const allowedStatuses = ["pending", "accepted", "preparing", "ready", "courier", "completed", "cancelled"];
   if (!allowedStatuses.includes(nextStatus)) return { ok: false, error: "Неизвестный статус заказа." };
   const key = "order:" + orderId;
-  const order = await getOrder(env, orderId, true);
+  let order = await getOrder(env, orderId, true);
   if (!order) return { ok: false, notFound: true, error: "Заказ не найден." };
   const current = order.status || "pending";
   const transitions = {
@@ -1800,8 +1800,6 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
     return { ok: false, error: "Недопустимый переход статуса: " + current + " → " + nextStatus };
   }
   const now = new Date().toISOString();
-  let releasedStock = [];
-  const previousOrder = JSON.parse(JSON.stringify(order));
   order.status = nextStatus;
   order.statusUpdatedAt = now;
   if (["completed", "cancelled"].includes(nextStatus) && !order.piiExpiresAt) {
