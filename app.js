@@ -1100,6 +1100,8 @@ function restoreCheckoutDraft(){
  }catch(error){console.warn("BROASTED checkout draft restore failed:",String(error?.name||"Error"));return false;}
 }
 restoreCheckoutDraft();
+// Always open the address editor in manual mode; do not inherit a stale map-only lock from saved drafts.
+setDeliveryAddressMode("manual");
 ["customer","comment","pickupTime"].forEach(id=>{const field=document.getElementById(id);if(field){field.addEventListener("input",saveCheckoutDraft);field.addEventListener("change",saveCheckoutDraft);}});
 addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el)el.addEventListener("input",saveCheckoutDraft);});
 document.querySelectorAll("[data-mode],[data-pickup-mode]").forEach(button=>button.addEventListener("click",saveCheckoutDraft));
@@ -1140,18 +1142,18 @@ async function verifyManualDeliveryAddress(){
  }catch(error){selectedDeliveryPoint=null;selectedDeliveryProof="";if(status)status.textContent=error.message||"Не удалось подтвердить адрес.";saveDeliveryAddress();return false;}
 }
 function setDeliveryAddressMode(next){
- addressMode=next==="manual"?"manual":"map";
+ addressMode=next==="map"?"map":"manual";
  document.querySelectorAll("[data-address-mode]").forEach(button=>button.classList.toggle("selected",button.dataset.addressMode===addressMode));
  const mapButton=document.getElementById("openDeliveryMap");
  if(mapButton)mapButton.classList.toggle("hidden",addressMode!=="map");
- [streetInput,houseInput].forEach(input=>{input.readOnly=addressMode!=="manual";input.setAttribute("aria-readonly",String(input.readOnly));});
+ [streetInput,houseInput].forEach(input=>{input.readOnly=false;input.disabled=false;input.removeAttribute("readonly");input.removeAttribute("disabled");input.setAttribute("aria-readonly","false");});
  const status=document.getElementById("mapAddressStatus");
  if(addressMode==="map"){selectedHouseId="";selectedDeliveryProof="";if(status)status.textContent=selectedDeliveryPoint?"✓ Адрес выбран на карте.":"Выбери точку внутри зоны доставки.";}
- else{selectedDeliveryPoint=null;if(status)status.textContent="Введи улицу и дом, выбрав оба значения из подсказок. Мы проверим дом и зону доставки.";}
+ else{selectedDeliveryPoint=null;if(status)status.textContent="Введи улицу и номер дома вручную. Подсказки необязательны — адрес проверим перед заказом.";}
  saveDeliveryAddress();
 }
 document.querySelectorAll("[data-address-mode]").forEach(button=>button.addEventListener("click",()=>setDeliveryAddressMode(button.dataset.addressMode)));
-setDeliveryAddressMode(addressMode);
+setDeliveryAddressMode("manual");
 
 const DELIVERY_MAP_DEFAULT={lat:59.8930,lon:30.4494};
 function currentMapPoint(){if(!deliveryMap)return DELIVERY_MAP_DEFAULT;const c=deliveryMap.getCenter();return {lat:c.lat,lon:c.lng};}
