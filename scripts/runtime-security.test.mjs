@@ -67,6 +67,47 @@ test("admin access endpoint denies a request without valid Telegram initData", a
   assert.match(body.error, /доступ|доступа/i);
 });
 
+test("order status callbacks require the clicking Telegram user to be an authorized admin", () => {
+  assert.ok(source.includes("if (!orderId || !nextStatus || !access.allowed)"));
+  assert.ok(source.includes("Authorize the person who clicked, not merely the chat containing the button."));
+  assert.ok(!source.includes("const isConfiguredAdminChat = callbackChatId"));
+});
+
+test("non-admin members of the configured admin chat cannot change order status", async () => {
+  const reads = [];
+  const testEnv = {
+    ...env,
+    PHONE_BOOK: {
+      async get(key) { reads.push(String(key)); return null; },
+      async put() {},
+      async delete() {}
+    }
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, result: true }), {
+    status: 200,
+    headers: { "Content-Type": "application/json" }
+  });
+  try {
+    const response = await worker.fetch(new Request("https://api.example.test/api/telegram-webhook", {
+      method: "POST",
+      headers: { "X-Telegram-Bot-Api-Secret-Token": env.WEBHOOK_SECRET, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        callback_query: {
+          id: "callback-test",
+          from: { id: 999999999 },
+          data: "status:BR-12345678:accepted",
+          message: { chat: { id: env.ADMIN_CHAT_ID }, message_id: 7 }
+        }
+      })
+    }), testEnv, ctx);
+    assert.equal(response.status, 200);
+    assert.equal(reads.includes("order:BR-12345678"), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("Telegram webhook rejects a missing or incorrect secret token", async () => {
   const response = await worker.fetch(new Request("https://api.example.test/api/telegram-webhook", {
     method: "POST",

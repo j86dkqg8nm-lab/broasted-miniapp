@@ -2153,11 +2153,9 @@ async function handleTelegramWebhook(request, env) {
     const orderId = statusMatch?.[1] || legacyAcceptMatch?.[1];
     const nextStatus = statusMatch?.[2] || (legacyAcceptMatch ? "accepted" : null);
     const access = await getAdminAccess({ id: callbackUserId }, env);
-    // The configured admin chat is trusted (it may be a private chat or a staff group).
-    // Other private chats require the clicking Telegram user to have verified admin access.
-    const isConfiguredAdminChat = callbackChatId && callbackChatId === String(env.ADMIN_CHAT_ID || "");
-    const isVerifiedAdminPrivateChat = callbackChatId && callbackChatId === callbackUserId && access.allowed;
-    if (!orderId || !nextStatus || (!isConfiguredAdminChat && !isVerifiedAdminPrivateChat)) {
+    // Authorize the person who clicked, not merely the chat containing the button.
+    // This prevents non-admin members of a configured staff group from changing orders.
+    if (!orderId || !nextStatus || !access.allowed) {
       await telegramCall(env, "answerCallbackQuery", {
         callback_query_id: callback.id,
         text: "Нет доступа к изменению статуса заказа.",
