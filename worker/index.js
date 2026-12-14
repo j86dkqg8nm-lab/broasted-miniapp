@@ -3031,8 +3031,12 @@ export default {
         zones = Array.isArray(saved?.zones) ? saved.zones : [];
       } catch {}
       if (!zones.length) return json({ ok: false, error: "Зона доставки ещё не настроена." }, 409, allowedOrigin);
+      // Revalidate stored GeoJSON at checkout as a fail-closed guard against
+      // legacy, corrupted, or manually modified settings bypassing admin validation.
+      const validZones = zones.filter(zone => isValidDeliveryGeometry(zone?.geometry || zone));
+      if (!validZones.length) return json({ ok: false, error: "Настройки зоны доставки некорректны. Свяжитесь с рестораном." }, 503, allowedOrigin);
       const point = [lon, lat];
-      const inside = zones.some(zone => deliveryPointInGeometry(point, zone?.geometry || zone));
+      const inside = validZones.some(zone => deliveryPointInGeometry(point, zone?.geometry || zone));
       if (!inside) return json({ ok: false, error: "Этот адрес находится за пределами зоны доставки." }, 422, allowedOrigin);
       deliveryPoint = { lat, lon };
       const corpus = String(input.corpus || "").trim().slice(0, 24);
