@@ -308,6 +308,29 @@ function deliveryPointInPolygon(point, rings) {
   for (let i = 1; i < rings.length; i++) if (deliveryPointInRing(point, rings[i])) return false;
   return true;
 }
+function isValidDeliveryGeometry(geometry) {
+  if (!geometry || !["Polygon", "MultiPolygon"].includes(geometry.type) || !Array.isArray(geometry.coordinates)) return false;
+  const polygons = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
+  if (!polygons.length || polygons.length > 50) return false;
+  let totalPositions = 0;
+  for (const polygon of polygons) {
+    if (!Array.isArray(polygon) || !polygon.length || polygon.length > 100) return false;
+    for (const ring of polygon) {
+      if (!Array.isArray(ring) || ring.length < 4) return false;
+      totalPositions += ring.length;
+      if (totalPositions > 5000) return false;
+      for (const position of ring) {
+        if (!Array.isArray(position) || position.length < 2) return false;
+        const lon = Number(position[0]), lat = Number(position[1]);
+        if (!Number.isFinite(lon) || !Number.isFinite(lat) || lon < -180 || lon > 180 || lat < -90 || lat > 90) return false;
+      }
+      const first = ring[0], last = ring[ring.length - 1];
+      if (Math.abs(Number(first[0]) - Number(last[0])) > 1e-9 ||
+          Math.abs(Number(first[1]) - Number(last[1])) > 1e-9) return false;
+    }
+  }
+  return true;
+}
 function deliveryPointInGeometry(point, geometry) {
   if (!geometry || !Array.isArray(geometry.coordinates)) return false;
   if (geometry.type === "Polygon") return deliveryPointInPolygon(point, geometry.coordinates);
@@ -1824,8 +1847,7 @@ async function handleAdminApi(request, env, pathname) {
     for (const zone of zones) {
       const geometry = zone?.geometry || zone;
       if (!zone || typeof zone.name !== "string" || !zone.name.trim() ||
-          !geometry || !["Polygon", "MultiPolygon"].includes(geometry.type) ||
-          !Array.isArray(geometry.coordinates) || !geometry.coordinates.length) {
+          !isValidDeliveryGeometry(geometry)) {
         return { status: 400, data: { ok: false, error: "Каждая зона должна иметь название и корректный GeoJSON-полигон." } };
       }
     }
