@@ -678,3 +678,5 @@ test("cancelled-order stock release treats a concurrent successful retry as alre
   assert.equal(result.stockReleased,true);
   assert.equal(getCalls,1);
 });
+
+// Regression coverage intentionally exercises valid numeric stock product IDs.
