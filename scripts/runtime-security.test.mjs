@@ -601,7 +601,7 @@ test("per-customer order rate-limit counters are periodically pruned", () => {
 
 test("cancelled-order stock release marks inventory and order together in a D1 batch", async () => {
   const helperStart = source.indexOf("async function releaseCancelledOrderStock(env, order)");
-  const helperEnd = source.indexOf("\\nasync function updateOrderStatus", helperStart);
+  const helperEnd = source.indexOf("\nasync function updateOrderStatus", helperStart);
   const helperSource = source.slice(helperStart, helperEnd);
   let batchCalls = 0;
   let statements = [];
@@ -649,7 +649,7 @@ test("cancelled-order stock release marks inventory and order together in a D1 b
 
 test("cancelled-order stock release treats a concurrent successful retry as already complete", async () => {
   const helperStart = source.indexOf("async function releaseCancelledOrderStock(env, order)");
-  const helperEnd = source.indexOf("\\nasync function updateOrderStatus", helperStart);
+  const helperEnd = source.indexOf("\nasync function updateOrderStatus", helperStart);
   const helperSource = source.slice(helperStart, helperEnd);
   let getCalls = 0;
   const db = {
