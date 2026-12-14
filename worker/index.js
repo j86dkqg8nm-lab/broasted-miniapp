@@ -1369,6 +1369,54 @@ async function notifyCustomerStatus(env, order) {
 
 
 
+function customerOrderCreatedMessage(order) {
+  const statusLabels = {
+    pending: "⏳ Ожидает подтверждения",
+    accepted: "✅ Заказ принят",
+    preparing: "👨‍🍳 Готовится",
+    ready: "🎉 Готов к выдаче",
+    courier: "🚴 Передан курьеру",
+    completed: order.mode === "delivery" ? "🏁 Доставлен" : "📦 Выдан",
+    cancelled: "❌ Отменён"
+  };
+  return [
+    "🍗 <b>ЗАКАЗ BROASTED ОФОРМЛЕН!</b>", "", "━━━━━━━━━━━━━━━━━━",
+    "🧾 Номер: <code>" + escapeHtml(order.orderId) + "</code>",
+    "💳 Сумма: <b>" + Number(order.total || 0).toLocaleString("ru-RU") + " ₽</b>",
+    "⏳ Статус: " + (statusLabels[order.status] || statusLabels.pending),
+    "━━━━━━━━━━━━━━━━━━", "", "🔔 <b>Не пропустите обновления заказа</b>",
+    "Включите уведомления в Telegram: откройте чат BROASTED → нажмите на название сверху → «Уведомления» → включите звук."
+  ].join("\n");
+}
+
+async function notifyCustomerOrderCreated(env, order) {
+  if (!order?.telegramId) return true;
+  if (order.customerOrderNotificationSentAt) return true;
+  const attemptedAt = new Date().toISOString();
+  const attempts = Number(order.customerOrderNotificationAttempts || 0) + 1;
+  try {
+    await telegramCall(env, "sendMessage", {
+      chat_id: order.telegramId, text: customerOrderCreatedMessage(order), parse_mode: "HTML",
+      disable_notification: false, disable_web_page_preview: true
+    });
+  } catch (error) {
+    await saveOrderNotificationState(env, order.orderId, {
+      customerOrderNotificationAttempts: attempts,
+      customerOrderNotificationLastAttemptAt: attemptedAt,
+      lastCustomerOrderNotificationError: String(error?.message || "Telegram customer notification failed").slice(0, 180)
+    });
+    console.warn("BROASTED customer order notification queued for retry:", String(error?.message || error).slice(0, 180));
+    return false;
+  }
+  await saveOrderNotificationState(env, order.orderId, {
+    customerOrderNotificationSentAt: new Date().toISOString(),
+    customerOrderNotificationAttempts: attempts,
+    customerOrderNotificationLastAttemptAt: attemptedAt
+  }, ["lastCustomerOrderNotificationError"]);
+  return true;
+}
+
+
 async function updateTelegramOrderMessages(env, order) {
   if (!order?.message || !order?.orderUrl) return false;
   const labels = {
@@ -3472,6 +3520,8 @@ export default {
       adminChatIds, message, orderUrl, customer, phone, address, comment, mode, pickupTime, deliveryPoint, deliveryDetails, items, total,
       stockReservations, stockReleased: false,
       adminNotificationSentAt: null, adminNotificationAttempts: 0,
+      adminNotificationPendingChatIds: [...adminChatIds],
+      customerOrderNotificationSentAt: null, customerOrderNotificationAttempts: 0,
       lastReminderAt: Date.now(), reminderCount: 0,
       expiresAt: isAdminTestOrder ? new Date(Date.now() + 60 * 60 * 1000).toISOString() : null
     };
@@ -3498,55 +3548,47 @@ export default {
       throw error;
     }
 
-    const customerOrderMessage = [
-      "🍗 <b>ЗАКАЗ BROASTED ОФОРМЛЕН!</b>",
-      "",
-      "━━━━━━━━━━━━━━━━━━",
-      "🧾 Номер: <code>" + orderId + "</code>",
-      "💳 Сумма: <b>" + total.toLocaleString("ru-RU") + " ₽</b>",
-      "⏳ Статус: ожидает подтверждения",
-      "━━━━━━━━━━━━━━━━━━",
-      "",
-      "🔔 <b>Не пропустите обновления заказа</b>",
-      "Включите уведомления в Telegram: откройте чат BROASTED → нажмите на название сверху → «Уведомления» → включите звук."
-    ].join("\n");
-    await telegramCall(env, "sendMessage", {
-      chat_id: user.id,
-      text: customerOrderMessage,
-      parse_mode: "HTML",
-      disable_notification: false,
-      disable_web_page_preview: true
-    }).catch(error => console.warn("BROASTED customer order notification failed:", String(error?.message || error).slice(0, 180)));
+    await notifyCustomerOrderCreated(env, orderRecord).catch(error =>
+      console.error("BROASTED customer order notification state save deferred:", String(error?.message || error).slice(0, 180))
+    );
+    const pendingAdminIds = [...adminChatIds];
     for (const chatId of adminChatIds) {
+      let sentMessage;
       try {
-        const sentMessage = await telegramCall(env, "sendMessage", {
-          chat_id: chatId,
-          text: message + "\n\n⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>",
-          parse_mode: "HTML",
-          disable_web_page_preview: true,
+        sentMessage = await telegramCall(env, "sendMessage", {
+          chat_id: chatId, text: message + "\n\n⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>",
+          parse_mode: "HTML", disable_web_page_preview: true,
           reply_markup: orderKeyboard(orderId, orderUrl, "pending", mode)
         });
-        messageTargets.push({ chatId: String(chatId), messageId: sentMessage.message_id });
       } catch (error) {
         console.warn("BROASTED initial admin notification failed:", String(error?.message || error).slice(0, 180));
+        continue;
       }
+      const target = { chatId: String(chatId), messageId: sentMessage.message_id };
+      messageTargets.push(target);
+      const pendingIndex = pendingAdminIds.indexOf(String(chatId));
+      if (pendingIndex >= 0) pendingAdminIds.splice(pendingIndex, 1);
+      const updates = {
+        messageTargets: [...messageTargets],
+        adminNotificationPendingChatIds: [...pendingAdminIds],
+        adminNotificationAttempts: 1
+      };
+      if (String(chatId) === String(env.ADMIN_CHAT_ID)) {
+        updates.chatId = target.chatId; updates.messageId = target.messageId;
+        updates.adminNotificationSentAt = new Date().toISOString(); updates.lastReminderAt = Date.now();
+      }
+      await saveOrderNotificationState(env, orderId, updates,
+        String(chatId) === String(env.ADMIN_CHAT_ID) ? ["lastAdminNotificationError"] : []);
     }
     const ownerTarget = messageTargets.find(target => target.chatId === String(env.ADMIN_CHAT_ID));
     if (!ownerTarget) {
       await saveOrderNotificationState(env, orderId, {
-        messageTargets,
+        messageTargets, adminNotificationPendingChatIds: [...pendingAdminIds],
         adminNotificationAttempts: 1,
         lastAdminNotificationError: "Telegram пока не подтвердил доставку уведомления владельцу"
       });
       return json({ ok: false, pendingNotification: true, orderId, error: "Заказ сохранён, но Telegram пока не подтвердил доставку уведомления владельцу. Не отправляйте заказ повторно: бот повторит попытку автоматически." }, 502, allowedOrigin);
     }
-    await saveOrderNotificationState(env, orderId, {
-      chatId: ownerTarget.chatId,
-      messageId: ownerTarget.messageId,
-      messageTargets,
-      adminNotificationSentAt: new Date().toISOString(),
-      adminNotificationAttempts: 1
-    }, ["lastAdminNotificationError"]);
     if (!env.HISTORY_DB) {
       try {
         const orderIndex = await env.PHONE_BOOK.get("orders:index", "json");
@@ -3638,8 +3680,71 @@ export default {
         const entry = { name: "order:" + String(orderIdFromIndex) };
         const order = await getOrder(env, currentOrderId, fallbackOrderIds.has(currentOrderId));
         if (!order) return;
+        const customerOrderCreatedDelivered = await notifyCustomerOrderCreated(env, order);
         const customerNotificationsDelivered = !order.telegramId || await notifyCustomerStatus(env, order);
         const adminMessageDelivered = await updateTelegramOrderMessages(env, order);
+        if (!order.adminNotificationSentAt ||
+            (Array.isArray(order.adminNotificationPendingChatIds) && order.adminNotificationPendingChatIds.length)) {
+          const orderStatusLabels = {
+            pending: "⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>", accepted: "✅ <b>ЗАКАЗ ПРИНЯТ</b>",
+            preparing: "👨‍🍳 <b>ЗАКАЗ ГОТОВИТСЯ</b>", ready: "🎉 <b>ЗАКАЗ ГОТОВ</b>",
+            courier: "🚴 <b>ПЕРЕДАН КУРЬЕРУ</b>",
+            completed: order.mode === "delivery" ? "🏁 <b>ЗАКАЗ ДОСТАВЛЕН</b>" : "📦 <b>ЗАКАЗ ВЫДАН</b>",
+            cancelled: "❌ <b>ЗАКАЗ ОТМЕНЁН</b>"
+          };
+          const recipients = Array.isArray(order.adminNotificationPendingChatIds) && order.adminNotificationPendingChatIds.length
+            ? order.adminNotificationPendingChatIds
+            : (Array.isArray(order.adminChatIds) && order.adminChatIds.length ? order.adminChatIds : await getAdminChatIds(env));
+          const targets = Array.isArray(order.messageTargets) ? [...order.messageTargets] : [];
+          const alreadyDelivered = new Set(targets.map(target => String(target.chatId)));
+          const pendingIds = new Set(recipients.map(String));
+          let ownerDelivered = alreadyDelivered.has(String(env.ADMIN_CHAT_ID));
+          for (const chatId of recipients) {
+            if (alreadyDelivered.has(String(chatId))) { pendingIds.delete(String(chatId)); continue; }
+            let sentMessage;
+            try {
+              sentMessage = await telegramCall(env, "sendMessage", {
+                chat_id: chatId,
+                text: order.message + "\n\n" + (orderStatusLabels[order.status] || orderStatusLabels.pending),
+                parse_mode: "HTML", disable_web_page_preview: true,
+                reply_markup: orderKeyboard(order.orderId, order.orderUrl, order.status || "pending", order.mode)
+              });
+            } catch (error) {
+              console.warn("BROASTED queued order notification retry failed:", String(error?.message || error).slice(0, 180));
+              continue;
+            }
+            const target = { chatId: String(chatId), messageId: sentMessage.message_id };
+            targets.push(target); alreadyDelivered.add(String(chatId)); pendingIds.delete(String(chatId));
+            if (String(chatId) === String(env.ADMIN_CHAT_ID)) ownerDelivered = true;
+            const updates = {
+              messageTargets: [...targets], adminNotificationPendingChatIds: [...pendingIds],
+              adminNotificationAttempts: Number(order.adminNotificationAttempts || 0) + 1
+            };
+            if (String(chatId) === String(env.ADMIN_CHAT_ID)) {
+              updates.chatId = target.chatId; updates.messageId = target.messageId;
+              updates.adminNotificationSentAt = new Date().toISOString(); updates.lastReminderAt = now;
+            }
+            order = await saveOrderNotificationState(env, order.orderId, updates,
+              String(chatId) === String(env.ADMIN_CHAT_ID) ? ["lastAdminNotificationError"] : []);
+          }
+          const ownerTarget = targets.find(target => target.chatId === String(env.ADMIN_CHAT_ID));
+          const finalUpdates = {
+            messageTargets: targets,
+            adminNotificationPendingChatIds: [...pendingIds],
+            adminNotificationAttempts: Number(order.adminNotificationAttempts || 0) + 1
+          };
+          if (ownerDelivered && ownerTarget) {
+            finalUpdates.chatId = ownerTarget.chatId;
+            finalUpdates.messageId = ownerTarget.messageId;
+            finalUpdates.adminNotificationSentAt = order.adminNotificationSentAt || new Date().toISOString();
+            finalUpdates.lastReminderAt = order.lastReminderAt || now;
+          } else {
+            finalUpdates.lastAdminNotificationError = "Telegram пока не подтвердил доставку уведомления владельцу";
+          }
+          order = await saveOrderNotificationState(env, order.orderId, finalUpdates,
+            ownerDelivered ? ["lastAdminNotificationError"] : []);
+          if (!ownerDelivered) return;
+        }
         if (["completed", "cancelled"].includes(order.status)) {
           let archived = false;
           if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.HISTORY_DB) {
@@ -3657,56 +3762,10 @@ export default {
               try { await env.PHONE_BOOK.put("google-drive:last-archive-error", JSON.stringify({at:new Date().toISOString(),stage:"scheduled-order",orderId:String(order.orderId),message}), {expirationTtl: 7 * 86400}); } catch {}
             }
           }
-          if (archived && adminMessageDelivered && customerNotificationsDelivered) {
+          if (archived && adminMessageDelivered && customerNotificationsDelivered && customerOrderCreatedDelivered) {
             try { await deleteFinishedOrder(env, order); } catch (error) { console.error("BROASTED scheduled final cleanup deferred:", String(error?.message || error).slice(0, 180)); }
           }
           return;
-        }
-        if (!order.adminNotificationSentAt) {
-          const orderStatusLabels = {
-            pending: "⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>",
-            accepted: "✅ <b>ЗАКАЗ ПРИНЯТ</b>",
-            preparing: "👨‍🍳 <b>ЗАКАЗ ГОТОВИТСЯ</b>",
-            ready: "🎉 <b>ЗАКАЗ ГОТОВ</b>",
-            courier: "🚴 <b>ПЕРЕДАН КУРЬЕРУ</b>",
-            completed: order.mode === "delivery" ? "🏁 <b>ЗАКАЗ ДОСТАВЛЕН</b>" : "📦 <b>ЗАКАЗ ВЫДАН</b>",
-            cancelled: "❌ <b>ЗАКАЗ ОТМЕНЁН</b>"
-          };
-          const recipients = Array.isArray(order.adminChatIds) && order.adminChatIds.length ? order.adminChatIds : await getAdminChatIds(env);
-          let ownerDelivered = (Array.isArray(order.messageTargets) ? order.messageTargets : []).some(target => String(target.chatId) === String(env.ADMIN_CHAT_ID));
-          const targets = Array.isArray(order.messageTargets) ? [...order.messageTargets] : [];
-          const alreadyDelivered = new Set(targets.map(target => String(target.chatId)));
-          for (const chatId of recipients) {
-            if (alreadyDelivered.has(String(chatId))) continue;
-            try {
-              const sentMessage = await telegramCall(env, "sendMessage", {
-                chat_id: chatId,
-                text: order.message + "\n\n" + (orderStatusLabels[order.status] || orderStatusLabels.pending),
-                parse_mode: "HTML",
-                disable_web_page_preview: true,
-                reply_markup: orderKeyboard(order.orderId, order.orderUrl, order.status || "pending", order.mode)
-              });
-              targets.push({ chatId: String(chatId), messageId: sentMessage.message_id });
-              alreadyDelivered.add(String(chatId));
-              if (String(chatId) === String(env.ADMIN_CHAT_ID)) ownerDelivered = true;
-            } catch (error) {
-              console.warn("BROASTED queued order notification retry failed:", String(error?.message || error).slice(0, 180));
-            }
-          }
-          order.adminNotificationAttempts = Number(order.adminNotificationAttempts || 0) + 1;
-          order.messageTargets = targets;
-          const ownerTarget = targets.find(target => target.chatId === String(env.ADMIN_CHAT_ID));
-          if (ownerDelivered && ownerTarget) {
-            order.chatId = ownerTarget.chatId;
-            order.messageId = ownerTarget.messageId;
-            order.adminNotificationSentAt = new Date().toISOString();
-            order.lastReminderAt = now;
-            delete order.lastAdminNotificationError;
-          } else {
-            order.lastAdminNotificationError = "Telegram пока не подтвердил доставку уведомления владельцу";
-          }
-          await saveOrder(env, order);
-          if (!ownerDelivered) return;
         }
         if (order.status !== "pending" || now - Number(order.lastReminderAt || 0) < 30000) return;
         const orderId = order.orderId || entry.name.slice("order:".length);
