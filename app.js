@@ -1022,6 +1022,46 @@ const addressFieldIds=["streetInput","houseInput","entranceInput","floorInput","
 function saveDeliveryAddress(){try{const values={};addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el)values[id]=el.value;});values.selectedStreet=selectedStreet;values.deliveryPoint=selectedDeliveryPoint;localStorage.setItem(DELIVERY_ADDRESS_KEY,JSON.stringify(values));}catch{}if(typeof saveCheckoutDraft==="function")saveCheckoutDraft();}
 function restoreDeliveryAddress(){try{const saved=JSON.parse(localStorage.getItem(DELIVERY_ADDRESS_KEY)||"null");if(!saved||typeof saved!=="object")return;addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el&&typeof saved[id]==="string")el.value=saved[id];});selectedStreet=typeof saved.selectedStreet==="string"?saved.selectedStreet:streetInput.value.trim();selectedHouse=houseInput.value.trim();selectedDeliveryPoint=saved.deliveryPoint&&Number.isFinite(Number(saved.deliveryPoint.lat))&&Number.isFinite(Number(saved.deliveryPoint.lon))?{lat:Number(saved.deliveryPoint.lat),lon:Number(saved.deliveryPoint.lon)}:null;}catch{}}
 restoreDeliveryAddress();
+let selectedStreetId="";
+const streetSuggestions=document.createElement("div"),houseSuggestions=document.createElement("div");
+function setupAddressSuggestions(input,box){box.className="gar-suggestions hidden";box.setAttribute("role","listbox");input.insertAdjacentElement("afterend",box);}
+setupAddressSuggestions(streetInput,streetSuggestions);setupAddressSuggestions(houseInput,houseSuggestions);
+let streetSearchTimer=0,houseSearchTimer=0,streetSearchAbort=null,houseSearchAbort=null;
+function hideGarSuggestions(box){box.classList.add("hidden");box.replaceChildren();}
+function renderGarSuggestions(box,items,onSelect,emptyText){
+ box.replaceChildren();
+ if(!items.length){const empty=document.createElement("div");empty.className="gar-suggestion-empty";empty.textContent=emptyText;box.append(empty);}
+ for(const item of items){const button=document.createElement("button");button.type="button";button.className="gar-suggestion";button.setAttribute("role","option");button.textContent=item.label;button.addEventListener("click",()=>{onSelect(item);hideGarSuggestions(box);});box.append(button);}
+ box.classList.remove("hidden");
+}
+async function searchGarStreets(query){
+ if(streetSearchAbort)streetSearchAbort.abort();streetSearchAbort=new AbortController();
+ const response=await fetch(REGISTRATION_API+"/api/address/search?type=street&q="+encodeURIComponent(query),{headers:{"Accept":"application/json"},cache:"no-store",signal:streetSearchAbort.signal});
+ const data=await response.json().catch(()=>({}));if(!response.ok||!data.ok)throw new Error(data.error||"Поиск улиц временно недоступен.");return Array.isArray(data.results)?data.results:[];
+}
+async function searchGarHouses(query){
+ if(!selectedStreetId)throw new Error("Сначала выбери улицу из подсказок.");
+ if(houseSearchAbort)houseSearchAbort.abort();houseSearchAbort=new AbortController();
+ const params=new URLSearchParams({type:"house",streetId:selectedStreetId,q:query});
+ const response=await fetch(REGISTRATION_API+"/api/address/search?"+params.toString(),{headers:{"Accept":"application/json"},cache:"no-store",signal:houseSearchAbort.signal});
+ const data=await response.json().catch(()=>({}));if(!response.ok||!data.ok)throw new Error(data.error||"Поиск домов временно недоступен.");return Array.isArray(data.results)?data.results:[];
+}
+streetInput.removeAttribute("readonly");houseInput.removeAttribute("readonly");
+streetInput.placeholder="Начни вводить улицу";
+houseInput.placeholder="Сначала выбери улицу";
+streetInput.addEventListener("input",()=>{
+ const query=streetInput.value.trim();selectedStreetId="";selectedStreet="";selectedHouse="";houseInput.value="";hideGarSuggestions(houseSuggestions);saveDeliveryAddress();
+ clearTimeout(streetSearchTimer);if(query.length<2){hideGarSuggestions(streetSuggestions);return;}
+ streetSearchTimer=setTimeout(async()=>{try{const results=await searchGarStreets(query);renderGarSuggestions(streetSuggestions,results.map(x=>({...x,label:x.label||x.name+" "+x.type})),item=>{selectedStreetId=item.id;selectedStreet=item.name+" "+item.type;streetInput.value=item.label||selectedStreet;houseInput.value="";selectedHouse="";saveDeliveryAddress();houseInput.focus();},{length:0}?"":"Улица не найдена.");}catch(error){if(error.name!=="AbortError")showToast("Поиск улиц",error.message||"Не удалось выполнить поиск.");}},220);
+});
+houseInput.addEventListener("focus",()=>{if(!selectedStreetId&&streetInput.value.trim())showToast("Выбери улицу","Нужно выбрать вариант из подсказок.");});
+houseInput.addEventListener("input",()=>{
+ const query=houseInput.value.trim();selectedHouse="";saveDeliveryAddress();
+ clearTimeout(houseSearchTimer);if(!selectedStreetId||!query){hideGarSuggestions(houseSuggestions);return;}
+ houseSearchTimer=setTimeout(async()=>{try{const results=await searchGarHouses(query);renderGarSuggestions(houseSuggestions,results.map(x=>({...x,label:x.label||"д. "+x.number})),item=>{selectedHouse=item.label||"д. "+item.number;houseInput.value=selectedHouse;saveDeliveryAddress();},{length:0}?"":"Дом не найден.");}catch(error){if(error.name!=="AbortError")showToast("Поиск домов",error.message||"Не удалось выполнить поиск.");}},180);
+});
+document.addEventListener("click",event=>{if(!streetSuggestions.contains(event.target)&&event.target!==streetInput)hideGarSuggestions(streetSuggestions);if(!houseSuggestions.contains(event.target)&&event.target!==houseInput)hideGarSuggestions(houseSuggestions);});
+
 const CHECKOUT_DRAFT_KEY="broasted_checkout_draft_v1"+identitySuffix();
 function saveCheckoutDraft(){
  try{
