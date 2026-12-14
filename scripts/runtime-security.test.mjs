@@ -143,6 +143,15 @@ test("delivery zone validation checks GeoJSON ring structure and coordinate boun
   assert.ok(source.includes("!isValidDeliveryGeometry(geometry)"));
 });
 
+test("checkout rejects invalid stored delivery polygons instead of evaluating them", () => {
+  const start = source.indexOf("const validZones = zones.filter(zone => isValidDeliveryGeometry(zone?.geometry || zone))");
+  const end = source.indexOf("const point = [lon, lat]", start);
+  assert.ok(start >= 0 && end > start);
+  const checkout = source.slice(start, end);
+  assert.match(checkout, /if \(!validZones\.length\) return json/);
+  assert.doesNotMatch(checkout, /inside = zones\.some/);
+});
+
 test("Google Drive order archive strips PII from existing and newly exported rows", () => {
   const start = source.indexOf("async function googleDriveArchiveOrders(env, extraOrders = [])");
   const end = source.indexOf("\nasync function ", start + 10);
