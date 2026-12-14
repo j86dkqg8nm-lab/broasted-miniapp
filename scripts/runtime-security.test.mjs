@@ -135,6 +135,14 @@ test("admin menu rejects unsafe product IDs and invalid prices", () => {
   assert.ok(source.includes('!Number.isFinite(Number(p?.p)) || Number(p.p) < 1'));
 });
 
+test("delivery zone validation checks GeoJSON ring structure and coordinate bounds", () => {
+  assert.ok(source.includes("function isValidDeliveryGeometry(geometry)"));
+  assert.ok(source.includes("ring.length < 4"));
+  assert.ok(source.includes("totalPositions > 5000"));
+  assert.ok(source.includes("lon < -180 || lon > 180 || lat < -90 || lat > 90"));
+  assert.ok(source.includes("!isValidDeliveryGeometry(geometry)"));
+});
+
 test("scheduled worker runs expired order PII redaction after expiry migration", () => {
   const migration = source.indexOf("await migrateOrderPiiRetention(env)");
   const cleanup = source.indexOf("await cleanupExpiredOrderPii(env, now)", migration);
