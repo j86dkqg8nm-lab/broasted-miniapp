@@ -118,6 +118,28 @@ test("Telegram webhook rejects a missing or incorrect secret token", async () =>
 });
 
 
+
+test("admin API rejects oversized JSON bodies before parsing or Telegram authorization", async () => {
+  const oversized = JSON.stringify({ initData: "", padding: "x".repeat(9 * 1024 * 1024) });
+  const response = await worker.fetch(new Request("https://api.example.test/api/admin/menu", {
+    method: "POST",
+    headers: { Origin: allowedOrigin, "Content-Type": "application/json" },
+    body: oversized
+  }), env, ctx);
+  assert.equal(response.status, 413);
+  assert.match((await response.json()).error, /слишком большой/i);
+});
+
+test("admin API rejects non-object JSON payloads cleanly", async () => {
+  const response = await worker.fetch(new Request("https://api.example.test/api/admin/access", {
+    method: "POST",
+    headers: { Origin: allowedOrigin, "Content-Type": "application/json" },
+    body: "null"
+  }), env, ctx);
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /некорректный запрос/i);
+});
+
 test("order endpoint rejects oversized JSON bodies before parsing or storage access", async () => {
   const oversized = JSON.stringify({ padding: "x".repeat(70 * 1024) });
   const response = await worker.fetch(new Request("https://api.example.test/api/orders", {

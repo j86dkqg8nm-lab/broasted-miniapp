@@ -13,6 +13,8 @@ const corsHeaders = (origin) => ({
 });
 
 const MAX_ORDER_REQUEST_BYTES = 64 * 1024;
+// Admin image uploads are capped at 8 MiB; leave a small margin for JSON/base64 overhead.
+const MAX_ADMIN_REQUEST_BYTES = 9 * 1024 * 1024;
 
 async function readJsonBodyLimited(request, maxBytes) {
   const declaredLength = Number(request.headers.get("Content-Length"));
@@ -1954,8 +1956,15 @@ async function getSharedMenu(env) {
   return getSharedMenu(env);
 }
 async function handleAdminApi(request, env, pathname) {
-  let body;
-  try { body = await request.json(); } catch { return { status: 400, data: { ok: false, error: "Некорректный запрос" } }; }
+  const parsedBody = await readJsonBodyLimited(request, MAX_ADMIN_REQUEST_BYTES);
+  if (!parsedBody.ok) return {
+    status: parsedBody.tooLarge ? 413 : 400,
+    data: { ok: false, error: parsedBody.tooLarge ? "Запрос администратора слишком большой." : "Некорректный запрос" }
+  };
+  const body = parsedBody.value;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { status: 400, data: { ok: false, error: "Некорректный запрос" } };
+  }
   const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
   const access = await getAdminAccess(user, env);
   if (pathname === "/api/admin/access") {
