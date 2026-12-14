@@ -2961,15 +2961,16 @@ export default {
     const orderId = "BR-" + crypto.randomUUID().replace(/-/g, "").slice(0, 8).toUpperCase();
     const claimNow = Date.now();
     try {
-      await env.HISTORY_DB.prepare("CREATE TABLE IF NOT EXISTS order_idempotency (telegram_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, order_id TEXT NOT NULL, request_hash TEXT NOT NULL, created_at TEXT NOT NULL, lease_until INTEGER NOT NULL, PRIMARY KEY (telegram_id, idempotency_key))").run();
+      await env.HISTORY_DB.prepare("CREATE TABLE IF NOT EXISTS order_idempotency (telegram_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, order_id TEXT NOT NULL, request_hash TEXT NOT NULL, created_at TEXT NOT NULL, lease_until INTEGER NOT NULL, order_saved INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (telegram_id, idempotency_key))").run();
       const inserted = await env.HISTORY_DB.prepare("INSERT OR IGNORE INTO order_idempotency (telegram_id,idempotency_key,order_id,request_hash,created_at,lease_until) VALUES (?,?,?,?,?,?)")
         .bind(String(user.id), idempotencyKey, orderId, requestHash, new Date(claimNow).toISOString(), claimNow + 120000).run();
       if (Number(inserted.meta?.changes || 0) !== 1) {
-        const existing = await env.HISTORY_DB.prepare("SELECT order_id,request_hash,lease_until FROM order_idempotency WHERE telegram_id=? AND idempotency_key=?")
+        const existing = await env.HISTORY_DB.prepare("SELECT order_id,request_hash,lease_until,order_saved FROM order_idempotency WHERE telegram_id=? AND idempotency_key=?")
           .bind(String(user.id), idempotencyKey).first();
         if (!existing || String(existing.request_hash) !== requestHash) return json({ ok: false, error: "Ключ оформления уже использован для другого состава заказа. Начните оформление заново." }, 409, allowedOrigin);
         const existingOrder = await getOrder(env, String(existing.order_id));
         if (existingOrder) return json({ ok: true, duplicate: true, pendingNotification: !existingOrder.adminNotificationSentAt, orderId: String(existing.order_id), total: existingOrder.total }, 200, allowedOrigin);
+        if (Number(existing.order_saved || 0) === 1) return json({ ok: true, duplicate: true, orderId: String(existing.order_id) }, 200, allowedOrigin);
         if (Number(existing.lease_until || 0) > claimNow) return json({ ok: false, processing: true, error: "Этот заказ уже обрабатывается. Подождите несколько секунд и повторите проверку." }, 409, allowedOrigin);
         const reclaimed = await env.HISTORY_DB.prepare("UPDATE order_idempotency SET order_id=?,created_at=?,lease_until=? WHERE telegram_id=? AND idempotency_key=? AND request_hash=? AND lease_until<=?")
           .bind(orderId, new Date(claimNow).toISOString(), claimNow + 120000, String(user.id), idempotencyKey, requestHash, claimNow).run();
@@ -3052,6 +3053,12 @@ export default {
     // Persist the order before any Telegram send. If delivery fails, cron retries from this durable outbox record.
     try {
       await saveOrder(env, orderRecord);
+      try {
+        await env.HISTORY_DB.prepare("UPDATE order_idempotency SET order_saved=1,lease_until=? WHERE telegram_id=? AND idempotency_key=? AND order_id=?")
+          .bind(Date.now() + 365 * 24 * 60 * 60 * 1000, String(user.id), idempotencyKey, orderId).run();
+      } catch (markError) {
+        console.warn("BROASTED idempotency saved marker deferred; order lookup remains the fallback:", String(markError?.message || markError).slice(0, 120));
+      }
     } catch (error) {
       if (stockReservations.length) {
         try { await adjustOrderStock(env, stockReservations, 1); }
