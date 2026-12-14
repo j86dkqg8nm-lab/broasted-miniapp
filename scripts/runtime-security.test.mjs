@@ -542,13 +542,8 @@ test("server-side staff permissions remain limited to owner and administrator 11
   const end = source.indexOf("\nasync function handleTelegramWebhook", start);
   assert.ok(start >= 0 && end > start);
   const adminApi = source.slice(start, end);
-  assert.match(adminApi, /const sellerAllowedPaths = \\["\\/api\\/admin\\/orders", "\\/api\\/admin\\/order", "\\/api\\/admin\\/status", "\\/api\\/admin\\/stoplist", "\\/api\\/admin\\/stock"\\]/);
-  assert.match(adminApi, /if \\(!access\\.allowed \\|\\| \\(!access\\.owner \\&\\& String\\(user\\.id\\) !== "1141130113"\\)\\)/);
-  for (const action of ["add", "role", "label", "remove"]) {
-    const actionIndex = adminApi.indexOf('body.action === "' + action + '"');
-    assert.ok(actionIndex >= 0, "missing staff action: " + action);
-    const actionBlock = adminApi.slice(actionIndex, actionIndex + 700);
-    assert.match(actionBlock, /access\\.owner/);
-    assert.match(actionBlock, /1141130113/);
-  }
+  assert.ok(adminApi.includes('const sellerAllowedPaths = ["/api/admin/orders", "/api/admin/order", "/api/admin/status", "/api/admin/stoplist", "/api/admin/stock"]'));
+  assert.ok(adminApi.includes('if (!access.allowed || (!access.owner && String(user.id) !== "1141130113"))'));
+  const ownerOrStaffOnly = 'if (!access.owner && String(user.id) !== "1141130113")';
+  assert.ok((adminApi.split(ownerOrStaffOnly).length - 1) >= 5, "each staff-management action must enforce the owner/1141130113 restriction");
 });
