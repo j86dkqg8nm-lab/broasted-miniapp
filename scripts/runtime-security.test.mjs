@@ -415,7 +415,7 @@ test("D1 order reads avoid KV fallback probes unless reconciliation is requested
 });
 
 test("tracked-stock checkout atomically reserves stock and persists the order in one D1 batch", () => {
-  const helperStart = source.indexOf("async function saveOrderWithStockReservation(env, order, reservations, userId, idempotencyKey)");
+  const helperStart = source.indexOf("async function saveOrderWithStockReservation(");
   const helperEnd = source.indexOf("\nasync function updateOrderStatus", helperStart);
   assert.ok(helperStart >= 0 && helperEnd > helperStart);
   const helper = source.slice(helperStart, helperEnd);
@@ -428,7 +428,7 @@ test("tracked-stock checkout atomically reserves stock and persists the order in
   const checkoutStart = source.indexOf("const stockToReserve = Object.entries(requestedQuantities)");
   const checkoutEnd = source.indexOf("const customerOrderMessage =", checkoutStart);
   const checkout = source.slice(checkoutStart, checkoutEnd);
-  assert.match(checkout, /saveOrderWithStockReservation\(env, orderRecord, stockReservations, user\.id, idempotencyKey\)/);
+  assert.match(checkout, /saveOrderWithStockReservation\(\s*env, orderRecord, stockReservations, user\.id, idempotencyKey, Object\.keys\(requestedQuantities\)\s*\)/);
   assert.doesNotMatch(checkout, /adjustOrderStock\(env, stockToReserve, -1\)/);
 });
 
@@ -690,7 +690,7 @@ test("cancelled-order stock release treats a concurrent successful retry as alre
 
 
 test("concurrent tracked-stock checkouts cannot oversell the same inventory", async () => {
-  const helperStart = source.indexOf("async function saveOrderWithStockReservation(env, order, reservations, userId, idempotencyKey)");
+  const helperStart = source.indexOf("async function saveOrderWithStockReservation(");
   const helperEnd = source.indexOf("\nasync function updateOrderStatus", helperStart);
   const helperSource = source.slice(helperStart, helperEnd);
   assert.ok(helperStart >= 0 && helperEnd > helperStart);
@@ -738,8 +738,8 @@ test("concurrent tracked-stock checkouts cannot oversell the same inventory", as
     status:"pending", total:400, items:[{id:"12",qty:4,price:100}]
   });
   const results = await Promise.all([
-    reserveStock({HISTORY_DB:db},makeOrder("BR-STRESS-A"),[{productId:"12",qty:4}],"111","key-a"),
-    reserveStock({HISTORY_DB:db},makeOrder("BR-STRESS-B"),[{productId:"12",qty:4}],"222","key-b")
+    reserveStock({HISTORY_DB:db},makeOrder("BR-STRESS-A"),[{productId:"12",qty:4}],"111","key-a",["12"]),
+    reserveStock({HISTORY_DB:db},makeOrder("BR-STRESS-B"),[{productId:"12",qty:4}],"222","key-b",["12"])
   ]);
   assert.equal(results.filter(Boolean).length,1);
   assert.equal(stock,1);
@@ -818,4 +818,73 @@ test("admin stock edits cannot overwrite concurrent checkout reservations", () =
   const saveEnd = source.indexOf("\nasync function getSharedMenu", saveStart);
   const saveHelper = source.slice(saveStart, saveEnd);
   assert.match(saveHelper, /product_stocks_json=menu_metadata\.product_stocks_json/);
+});
+
+
+test("stop-list writes and checkout availability checks are serialized in D1", () => {
+  const schemaStart = source.indexOf("async function ensureSharedMenuSchema(env)");
+  const schemaEnd = source.indexOf("\nasync function saveSharedMenu", schemaStart);
+  const schema = source.slice(schemaStart, schemaEnd);
+  assert.match(schema, /ADD COLUMN stopped_products_json TEXT NOT NULL DEFAULT '\{\}'/);
+  assert.match(schema, /stoplist-d1-v1/);
+  assert.match(schema, /shared:stoplist/);
+
+  const stopStart = source.indexOf('if (pathname === "/api/admin/stoplist")');
+  const stopEnd = source.indexOf('if (pathname === "/api/admin/optimize-menu-images")', stopStart);
+  const stopHandler = source.slice(stopStart, stopEnd);
+  assert.match(stopHandler, /UPDATE menu_metadata SET stopped_products_json=json_set/);
+  assert.match(stopHandler, /UPDATE menu_metadata SET stopped_products_json=json_remove/);
+  const exportStart = source.indexOf('if (pathname === "/api/admin/export")');
+  const exportEnd = source.indexOf('if (pathname === "/api/admin/delivery-zones")', exportStart);
+  const exportHandler = source.slice(exportStart, exportEnd);
+  assert.match(exportHandler, /SELECT stopped_products_json FROM menu_metadata/);
+  const d1StopBranches = [...stopHandler.matchAll(/if \(env\.HISTORY_DB\) \{([\s\S]*?)\} else \{/g)].map(match => match[1]).join("\n");
+  assert.doesNotMatch(d1StopBranches, /PHONE_BOOK\.put\("shared:stoplist"/);
+
+  const orderStart = source.indexOf("async function saveOrderWithStockReservation");
+  const orderEnd = source.indexOf("\nasync function releaseCancelledOrderStock", orderStart);
+  const saveOrder = source.slice(orderStart, orderEnd);
+  assert.match(saveOrder, /stoplistCheck/);
+  assert.match(saveOrder, /json_type\(stopped_products_json, \?\)/);
+  assert.match(saveOrder, /UPDATE order_idempotency SET order_saved=2[\s\S]*stoplistCheck/);
+  assert.match(saveOrder, /await env\.HISTORY_DB\.batch\(statements\)/);
+
+  const checkoutStart = source.indexOf('const idempotencyKey = String(body.idempotencyKey || "").trim();');
+  const checkout = source.slice(checkoutStart, source.indexOf("await notifyCustomerOrderCreated", checkoutStart));
+  assert.match(checkout, /SELECT stopped_products_json FROM menu_metadata/);
+  assert.match(checkout, /stockReservations, user\.id, idempotencyKey, Object\.keys\(requestedQuantities\)/);
+  assert.doesNotMatch(checkout, /if \(stockReservations\.length\)[\s\S]*saveOrder\(env, orderRecord\)/);
+});
+
+
+test("orders without tracked inventory still validate stop-list inside the D1 save batch", async () => {
+  const helperStart = source.indexOf("async function saveOrderWithStockReservation(");
+  const helperEnd = source.indexOf("\nasync function releaseCancelledOrderStock", helperStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const helperSource = source.slice(helperStart, helperEnd);
+  let captured = [];
+  const db = {
+    prepare(sql) {
+      return { sql, bindings: [], bind(...bindings) { this.bindings = bindings; return this; } };
+    },
+    async batch(statements) {
+      captured = statements;
+      return statements.map(() => ({ meta: { changes: 1 } }));
+    }
+  };
+  const save = new Function(helperSource + "; return saveOrderWithStockReservation;")();
+  const result = await save(
+    { HISTORY_DB: db },
+    { orderId: "BR-UNTRACKED-STOP", createdAt: "2026-12-14T10:00:00.000Z", status: "pending", total: 100 },
+    [],
+    "12345",
+    "idempotency-key-123456",
+    ["12"]
+  );
+  assert.deepEqual(result, []);
+  assert.equal(captured.length, 3);
+  assert.match(captured[0].sql, /stopped_products_json/);
+  assert.match(captured[0].sql, /order_saved=2/);
+  assert.doesNotMatch(captured.map(statement => statement.sql).join("\\n"), /UPDATE menu_metadata SET product_stocks_json/);
+  assert.match(captured[2].sql, /INSERT INTO orders/);
 });

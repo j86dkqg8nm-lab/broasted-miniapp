@@ -1602,9 +1602,9 @@ async function adjustOrderStock(env, reservations, delta) {
 }
 
 
-async function saveOrderWithStockReservation(env, order, reservations, userId, idempotencyKey) {
-  if (!env.HISTORY_DB || !Array.isArray(reservations) || !reservations.length) {
-    throw new Error("Atomic stock reservation requires D1 and tracked stock items.");
+async function saveOrderWithStockReservation(env, order, reservations, userId, idempotencyKey, stoplistProductIds = []) {
+  if (!env.HISTORY_DB || !Array.isArray(reservations) || !Array.isArray(stoplistProductIds) || !stoplistProductIds.length) {
+    throw new Error("Atomic order persistence requires D1 and checked product IDs.");
   }
   const entries = [];
   const quantities = new Map();
@@ -1619,10 +1619,19 @@ async function saveOrderWithStockReservation(env, order, reservations, userId, i
     quantities.set(productId, combined);
   }
   for (const [productId, qty] of quantities) entries.push({ productId, qty });
-  if (!entries.length) return null;
-
   const checks = [];
   const checkBindings = [];
+  const stopChecks = [];
+  const stopBindings = [];
+  const nowMs = Date.now();
+  for (const productId of [...new Set(stoplistProductIds.map(String))]) {
+    if (!/^\d+$/.test(productId)) throw new Error("Invalid stop-list product ID");
+    const path = '$."' + productId + '"';
+    const untilPath = path + '.until';
+    stopChecks.push("(json_type(stopped_products_json, ?) IS NULL OR (json_type(stopped_products_json, ?)='object' AND json_type(stopped_products_json, ?)='integer' AND CAST(json_extract(stopped_products_json, ?) AS INTEGER) <= ?))");
+    stopBindings.push(path, path, untilPath, untilPath, nowMs);
+  }
+  const stoplistCheck = stopChecks.join(" AND ") || "1=1";
   const setParts = [];
   const setBindings = [];
   for (const item of entries) {
@@ -1632,7 +1641,7 @@ async function saveOrderWithStockReservation(env, order, reservations, userId, i
     setParts.push("?, CAST(CAST(json_extract(product_stocks_json, ?) AS INTEGER) - ? AS INTEGER)");
     setBindings.push(path, path, item.qty);
   }
-  const stockCheck = checks.join(" AND ");
+  const stockCheck = checks.join(" AND ") || "1=1";
   const savedOrder = { ...order, _storageUpdatedAt: new Date().toISOString() };
   delete savedOrder.retentionMs;
   const serialized = JSON.stringify(savedOrder);
@@ -1647,13 +1656,17 @@ async function saveOrderWithStockReservation(env, order, reservations, userId, i
   const statements = [
     env.HISTORY_DB.prepare(
       "UPDATE order_idempotency SET order_saved=2, lease_until=? WHERE telegram_id=? AND idempotency_key=? AND order_id=? " +
-      "AND EXISTS (SELECT 1 FROM menu_metadata WHERE menu_id='shared' AND " + stockCheck + ")"
-    ).bind(leaseUntil, telegramId, idempotencyKeyValue, orderId, ...checkBindings),
-    env.HISTORY_DB.prepare(
+      "AND EXISTS (SELECT 1 FROM menu_metadata WHERE menu_id='shared' AND " + stockCheck + " AND " + stoplistCheck + ")"
+    ).bind(leaseUntil, telegramId, idempotencyKeyValue, orderId, ...checkBindings, ...stopBindings)
+  ];
+  if (entries.length) {
+    statements.push(env.HISTORY_DB.prepare(
       "UPDATE menu_metadata SET product_stocks_json=json_set(product_stocks_json, " + setParts.join(", ") + "), updated_at=? " +
       "WHERE menu_id='shared' AND EXISTS (SELECT 1 FROM order_idempotency WHERE telegram_id=? AND idempotency_key=? AND order_id=? AND order_saved=2) " +
       "AND " + stockCheck
-    ).bind(...setBindings, new Date().toISOString(), telegramId, idempotencyKeyValue, orderId, ...checkBindings),
+    ).bind(...setBindings, new Date().toISOString(), telegramId, idempotencyKeyValue, orderId, ...checkBindings));
+  }
+  statements.push(
     env.HISTORY_DB.prepare(
       "UPDATE order_idempotency SET order_saved=1, lease_until=? WHERE telegram_id=? AND idempotency_key=? AND order_id=? AND order_saved=2"
     ).bind(leaseUntil, telegramId, idempotencyKeyValue, orderId),
@@ -1667,12 +1680,12 @@ async function saveOrderWithStockReservation(env, order, reservations, userId, i
       savedOrder.piiExpiresAt ? String(savedOrder.piiExpiresAt) : null,
       telegramId, idempotencyKeyValue, orderId
     )
-  ];
+  );
   const results = await env.HISTORY_DB.batch(statements);
   const changes = results.map(result => Number(result?.meta?.changes || 0));
   if (changes[0] === 0) return null;
   if (changes.some(value => value !== 1)) {
-    throw new Error("Atomic stock reservation and order persistence did not complete.");
+    throw new Error("Atomic order validation and persistence did not complete.");
   }
   return entries;
 }
@@ -1989,6 +2002,27 @@ async function ensureSharedMenuSchema(env) {
     "CREATE TABLE IF NOT EXISTS menu_metadata (menu_id TEXT PRIMARY KEY, categories_json TEXT NOT NULL, product_stocks_json TEXT NOT NULL, updated_at TEXT NOT NULL)"
   ).run();
   await env.HISTORY_DB.prepare(
+    "CREATE TABLE IF NOT EXISTS menu_schema_migrations (migration_key TEXT PRIMARY KEY, completed_at TEXT NOT NULL)"
+  ).run();
+  const migrationKey = "stoplist-d1-v1";
+  const existingMigration = await env.HISTORY_DB.prepare("SELECT migration_key FROM menu_schema_migrations WHERE migration_key=?").bind(migrationKey).first();
+  if (!existingMigration) {
+    const columns = await env.HISTORY_DB.prepare("PRAGMA table_info(menu_metadata)").all();
+    if (!(columns.results || []).some(column => String(column.name) === "stopped_products_json")) {
+      try {
+        await env.HISTORY_DB.prepare("ALTER TABLE menu_metadata ADD COLUMN stopped_products_json TEXT NOT NULL DEFAULT '{}'").run();
+      } catch (error) {
+        if (!/duplicate column/i.test(String(error?.message || error))) throw error;
+      }
+    }
+    const migrationToken = crypto.randomUUID();
+    const legacyStoplist = await env.PHONE_BOOK.get("shared:stoplist", "json").catch(() => ({})) || {};
+    await env.HISTORY_DB.batch([
+      env.HISTORY_DB.prepare("INSERT OR IGNORE INTO menu_schema_migrations (migration_key, completed_at) VALUES (?, ?)").bind(migrationKey, migrationToken),
+      env.HISTORY_DB.prepare("UPDATE menu_metadata SET stopped_products_json=? WHERE menu_id='shared' AND EXISTS (SELECT 1 FROM menu_schema_migrations WHERE migration_key=? AND completed_at=?)").bind(JSON.stringify(legacyStoplist), migrationKey, migrationToken)
+    ]);
+  }
+  await env.HISTORY_DB.prepare(
     "CREATE TABLE IF NOT EXISTS menu_product_images (product_id TEXT PRIMARY KEY, image_data TEXT NOT NULL, content_type TEXT NOT NULL, updated_at TEXT NOT NULL)"
   ).run();
 }
@@ -2040,7 +2074,7 @@ async function getSharedMenu(env) {
   if (!env.HISTORY_DB) return await env.PHONE_BOOK.get("shared:menu", "json");
   await ensureSharedMenuSchema(env);
   const [meta, rows, images, kvImagesUpdatedAt] = await Promise.all([
-    env.HISTORY_DB.prepare("SELECT categories_json, product_stocks_json, updated_at FROM menu_metadata WHERE menu_id = 'shared'").first(),
+    env.HISTORY_DB.prepare("SELECT categories_json, product_stocks_json, stopped_products_json, updated_at FROM menu_metadata WHERE menu_id = 'shared'").first(),
     env.HISTORY_DB.prepare("SELECT product_json FROM menu_products ORDER BY sort_order ASC").all(),
     env.HISTORY_DB.prepare("SELECT product_id, updated_at FROM menu_product_images").all(),
     env.PHONE_BOOK.get("shared:images-updated-at")
@@ -2202,9 +2236,13 @@ async function handleAdminApi(request, env, pathname) {
         kbju: String(product.kbju || ""), weight: String(product.w || ""),
         weightUnit: String(product.wu || "г")
       }));
-      const stopList = env.PHONE_BOOK
-        ? await env.PHONE_BOOK.get("shared:stoplist", "json").catch(() => ({}))
-        : {};
+      let stopList = {};
+      if (env.HISTORY_DB) {
+        const stopRow = await env.HISTORY_DB.prepare("SELECT stopped_products_json FROM menu_metadata WHERE menu_id='shared'").first();
+        try { stopList = JSON.parse(stopRow?.stopped_products_json || "{}"); } catch {}
+      } else if (env.PHONE_BOOK) {
+        stopList = await env.PHONE_BOOK.get("shared:stoplist", "json").catch(() => ({})) || {};
+      }
       const exportData = {
         format: "BROASTED_EXPORT",
         schemaVersion: 1,
@@ -2352,15 +2390,35 @@ async function handleAdminApi(request, env, pathname) {
     const productId = String(body.productId || "").slice(0, 40);
     const product = (menu?.products || []).find(item => String(item.id) === productId);
     if (!product) return { status: 404, data: { ok: false, error: "Товар не найден в общем меню." } };
-    const stopped = await env.PHONE_BOOK.get("shared:stoplist", "json") || {};
+    let stopped = {};
     if (body.action === "remove") {
-      delete stopped[productId];
+      if (env.HISTORY_DB) {
+        await ensureSharedMenuSchema(env);
+        const saved = await env.HISTORY_DB.prepare("UPDATE menu_metadata SET stopped_products_json=json_remove(stopped_products_json, ?), updated_at=? WHERE menu_id='shared'").bind('$."' + productId + '"', new Date().toISOString()).run();
+        if (!Number(saved?.meta?.changes)) return { status: 503, data: { ok: false, error: "Не удалось изменить стоп-лист. Повторите попытку." } };
+        const row = await env.HISTORY_DB.prepare("SELECT stopped_products_json FROM menu_metadata WHERE menu_id='shared'").first();
+        try { stopped = JSON.parse(row?.stopped_products_json || "{}"); } catch {}
+      } else {
+        stopped = await env.PHONE_BOOK.get("shared:stoplist", "json") || {};
+        delete stopped[productId];
+        await env.PHONE_BOOK.put("shared:stoplist", JSON.stringify(stopped));
+      }
     } else if (body.action === "set") {
       const durationMs = Number(body.durationMs);
       if (![1800000, 3600000, 7200000, 86400000, 0].includes(durationMs)) return { status: 400, data: { ok: false, error: "Выбран некорректный срок стоп-листа." } };
-      stopped[productId] = { until: durationMs === 0 ? null : Date.now() + durationMs, productName: String(product.n || "") };
+      const entry = { until: durationMs === 0 ? null : Date.now() + durationMs, productName: String(product.n || "") };
+      if (env.HISTORY_DB) {
+        await ensureSharedMenuSchema(env);
+        const saved = await env.HISTORY_DB.prepare("UPDATE menu_metadata SET stopped_products_json=json_set(stopped_products_json, ?, json(?)), updated_at=? WHERE menu_id='shared'").bind('$."' + productId + '"', JSON.stringify(entry), new Date().toISOString()).run();
+        if (!Number(saved?.meta?.changes)) return { status: 503, data: { ok: false, error: "Не удалось изменить стоп-лист. Повторите попытку." } };
+        const row = await env.HISTORY_DB.prepare("SELECT stopped_products_json FROM menu_metadata WHERE menu_id='shared'").first();
+        try { stopped = JSON.parse(row?.stopped_products_json || "{}"); } catch {}
+      } else {
+        stopped = await env.PHONE_BOOK.get("shared:stoplist", "json") || {};
+        stopped[productId] = entry;
+        await env.PHONE_BOOK.put("shared:stoplist", JSON.stringify(stopped));
+      }
     } else return { status: 400, data: { ok: false, error: "Неизвестное действие стоп-листа." } };
-    await env.PHONE_BOOK.put("shared:stoplist", JSON.stringify(stopped));
     let notificationSent = true;
     const until = stopped[productId]?.until;
     const durationMs = Number(body.durationMs);
@@ -3135,10 +3193,13 @@ export default {
     }
 
     if (url.pathname === "/api/menu-live" && request.method === "GET") {
-      const [meta, stoppedProducts] = await Promise.all([
-        env.HISTORY_DB ? env.HISTORY_DB.prepare("SELECT product_stocks_json FROM menu_metadata WHERE menu_id = 'shared'").first() : Promise.resolve(null),
-        env.PHONE_BOOK.get("shared:stoplist", "json")
+      if (env.HISTORY_DB) await ensureSharedMenuSchema(env);
+      const [meta, legacyStoppedProducts] = await Promise.all([
+        env.HISTORY_DB ? env.HISTORY_DB.prepare("SELECT product_stocks_json, stopped_products_json FROM menu_metadata WHERE menu_id = 'shared'").first() : Promise.resolve(null),
+        env.HISTORY_DB ? Promise.resolve(null) : env.PHONE_BOOK.get("shared:stoplist", "json")
       ]);
+      let stoppedProducts = legacyStoppedProducts || {};
+      try { if (meta?.stopped_products_json) stoppedProducts = JSON.parse(meta.stopped_products_json); } catch {}
       let workMode = null;
       if (env.HISTORY_DB) {
         const row = await env.HISTORY_DB.prepare("SELECT value_json FROM app_settings WHERE setting_key = 'work_mode'").first();
@@ -3161,7 +3222,15 @@ export default {
       const cached = await cache.match(cacheKey);
       if (cached) return new Response(cached.body, { status: cached.status, headers: cached.headers });
       const menu = await getSharedMenu(env);
-      const stoppedProducts = await env.PHONE_BOOK.get("shared:stoplist", "json") || {};
+      let stoppedProducts = {};
+      if (env.HISTORY_DB) {
+        try {
+          const stopRow = await env.HISTORY_DB.prepare("SELECT stopped_products_json FROM menu_metadata WHERE menu_id='shared'").first();
+          stoppedProducts = JSON.parse(stopRow?.stopped_products_json || "{}");
+        } catch {}
+      } else {
+        stoppedProducts = await env.PHONE_BOOK.get("shared:stoplist", "json") || {};
+      }
       const workModeRow = env.HISTORY_DB
         ? await env.HISTORY_DB.prepare("SELECT value_json FROM app_settings WHERE setting_key = 'work_mode'").first()
         : null;
@@ -3535,7 +3604,15 @@ export default {
     const sharedMenu = await getSharedMenu(env);
     const menuCatalog = Object.fromEntries((sharedMenu?.products || []).map(p => [String(p.id), { name: String(p.n || ""), price: Number(p.p) || 0 }]));
     const liveStocks = sharedMenu?.productStocks && typeof sharedMenu.productStocks === "object" ? sharedMenu.productStocks : {};
-    const liveStops = await env.PHONE_BOOK.get("shared:stoplist", "json") || {};
+    let liveStops = {};
+    try {
+      await ensureSharedMenuSchema(env);
+      const stopRow = await env.HISTORY_DB.prepare("SELECT stopped_products_json FROM menu_metadata WHERE menu_id='shared'").first();
+      liveStops = JSON.parse(stopRow?.stopped_products_json || "{}");
+    } catch (error) {
+      console.error("BROASTED stop-list read failed:", String(error?.message || error).slice(0, 160));
+      return json({ ok: false, error: "Не удалось проверить доступность позиций. Попробуйте позже." }, 503, allowedOrigin);
+    }
     const requestedQuantities = {};
     for (const row of body.items) {
       const id = String(row.id);
@@ -3654,23 +3731,15 @@ export default {
       lastReminderAt: Date.now(), reminderCount: 0,
       expiresAt: isAdminTestOrder ? new Date(Date.now() + 60 * 60 * 1000).toISOString() : null
     };
-    // Tracked stock and its order row are committed in one D1 batch. A D1
-    // outage cannot leave stock decremented without a durable order record.
+    // Product availability, tracked-stock reservation and order persistence
+    // share one D1 transaction, so a concurrent stop-list change cannot race checkout.
     try {
-      if (stockReservations.length) {
-        const reserved = await saveOrderWithStockReservation(env, orderRecord, stockReservations, user.id, idempotencyKey);
-        if (reserved === null) {
-          await releaseIdempotencyClaim();
-          return json({ ok: false, error: "Остаток одной из позиций уже изменился. Обновите меню и повторите заказ." }, 409, allowedOrigin);
-        }
-      } else {
-        await saveOrder(env, orderRecord);
-        try {
-          await env.HISTORY_DB.prepare("UPDATE order_idempotency SET order_saved=1,lease_until=? WHERE telegram_id=? AND idempotency_key=? AND order_id=?")
-            .bind(Date.now() + 24 * 60 * 60 * 1000, String(user.id), idempotencyKey, orderId).run();
-        } catch (markError) {
-          console.warn("BROASTED idempotency saved marker deferred; order lookup remains the fallback:", String(markError?.message || markError).slice(0, 120));
-        }
+      const saved = await saveOrderWithStockReservation(
+        env, orderRecord, stockReservations, user.id, idempotencyKey, Object.keys(requestedQuantities)
+      );
+      if (saved === null) {
+        await releaseIdempotencyClaim();
+        return json({ ok: false, error: "Одна из позиций только что стала недоступна или изменился остаток. Обновите меню и повторите заказ." }, 409, allowedOrigin);
       }
     } catch (error) {
       await releaseIdempotencyClaim();
