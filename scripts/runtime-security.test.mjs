@@ -159,3 +159,34 @@ test("scheduled order scan includes courier status for delivery notifications", 
   assert.ok(source.includes('if (await env.PHONE_BOOK.get(markerKey) === expectedMarker) return true'));
   assert.ok(source.includes('expirationTtl: 30 * 86400'));
 });
+
+
+test("small customer and phone endpoints reject oversized JSON before Telegram verification", async () => {
+  const paths = [
+    "/api/request-phone",
+    "/api/phone-status",
+    "/api/customer/delete-profile",
+    "/api/customer/profile",
+    "/api/customer/orders"
+  ];
+  for (const path of paths) {
+    const response = await worker.fetch(new Request("https://api.example.test" + path, {
+      method: "POST",
+      headers: { Origin: allowedOrigin, "Content-Type": "application/json" },
+      body: JSON.stringify({ initData: "", padding: "x".repeat(17 * 1024) })
+    }), { ...env, HISTORY_DB: {} }, ctx);
+    assert.equal(response.status, 413, path);
+  }
+});
+
+test("Telegram webhook rejects oversized updates before parsing or handling callbacks", async () => {
+  const response = await worker.fetch(new Request("https://api.example.test/api/telegram-webhook", {
+    method: "POST",
+    headers: {
+      "X-Telegram-Bot-Api-Secret-Token": env.WEBHOOK_SECRET,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ update_id: 1, padding: "x".repeat(1024 * 1024 + 1) })
+  }), env, ctx);
+  assert.equal(response.status, 413);
+});

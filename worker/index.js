@@ -2164,7 +2164,10 @@ async function handleTelegramWebhook(request, env) {
   if (!env.PHONE_BOOK || !env.BOT_TOKEN) return new Response("Not configured", { status: 503 });
 
   let update;
-  try { update = await request.json(); } catch { return new Response("Bad request", { status: 400 }); }
+  const parsedUpdate = await readJsonBodyLimited(request, 1024 * 1024);
+  if (!parsedUpdate.ok) return new Response(parsedUpdate.tooLarge ? "Payload too large" : "Bad request", { status: parsedUpdate.tooLarge ? 413 : 400 });
+  update = parsedUpdate.value;
+  if (!update || typeof update !== "object" || Array.isArray(update)) return new Response("Bad request", { status: 400 });
   const callback = update?.callback_query;
   if (callback) {
     const callbackChatId = String(callback.message?.chat?.id || "");
@@ -2772,8 +2775,10 @@ export default {
 
     if (url.pathname === "/api/request-phone" && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.PHONE_BOOK) return json({ ok: false, error: "Проверка телефона ещё не настроена на сервере" }, 503, allowedOrigin);
-      let body;
-      try { body = await request.json(); } catch { return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin); }
+      const parsedBody = await readJsonBodyLimited(request, 16 * 1024);
+      if (!parsedBody.ok) return json({ ok: false, error: parsedBody.tooLarge ? "Запрос слишком большой" : "Некорректный запрос" }, parsedBody.tooLarge ? 413 : 400, allowedOrigin);
+      const body = parsedBody.value;
+      if (!body || typeof body !== "object" || Array.isArray(body)) return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin);
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const saved = await getVerifiedPhoneRecord(env, user.id);
@@ -2805,8 +2810,10 @@ export default {
 
     if (url.pathname === "/api/phone-status" && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.PHONE_BOOK) return json({ ok: false, error: "Проверка телефона ещё не настроена на сервере" }, 503, allowedOrigin);
-      let body;
-      try { body = await request.json(); } catch { return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin); }
+      const parsedBody = await readJsonBodyLimited(request, 16 * 1024);
+      if (!parsedBody.ok) return json({ ok: false, error: parsedBody.tooLarge ? "Запрос слишком большой" : "Некорректный запрос" }, parsedBody.tooLarge ? 413 : 400, allowedOrigin);
+      const body = parsedBody.value;
+      if (!body || typeof body !== "object" || Array.isArray(body)) return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin);
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const saved = await getVerifiedPhoneRecord(env, user.id);
@@ -2820,8 +2827,10 @@ export default {
 
     if (url.pathname === "/api/customer/delete-profile" && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.PHONE_BOOK || !env.HISTORY_DB) return json({ ok: false, error: "Сервис профилей временно недоступен" }, 503, allowedOrigin);
-      let body;
-      try { body = await request.json(); } catch { return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin); }
+      const parsedBody = await readJsonBodyLimited(request, 16 * 1024);
+      if (!parsedBody.ok) return json({ ok: false, error: parsedBody.tooLarge ? "Запрос слишком большой" : "Некорректный запрос" }, parsedBody.tooLarge ? 413 : 400, allowedOrigin);
+      const body = parsedBody.value;
+      if (!body || typeof body !== "object" || Array.isArray(body)) return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin);
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const userId = String(user.id);
@@ -2858,8 +2867,10 @@ export default {
 
     if (url.pathname === "/api/customer/profile" && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.PHONE_BOOK) return json({ ok: false, error: "Сервис профилей не настроен" }, 503, allowedOrigin);
-      let body;
-      try { body = await request.json(); } catch { return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin); }
+      const parsedBody = await readJsonBodyLimited(request, 16 * 1024);
+      if (!parsedBody.ok) return json({ ok: false, error: parsedBody.tooLarge ? "Запрос слишком большой" : "Некорректный запрос" }, parsedBody.tooLarge ? 413 : 400, allowedOrigin);
+      const body = parsedBody.value;
+      if (!body || typeof body !== "object" || Array.isArray(body)) return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin);
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       let profile = await getCustomerProfile(env, user.id);
@@ -2896,8 +2907,10 @@ export default {
 
     if (url.pathname === "/api/customer/orders" && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.PHONE_BOOK) return json({ ok: false, error: "Сервис заказов не настроен" }, 503, allowedOrigin);
-      let body;
-      try { body = await request.json(); } catch { return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin); }
+      const parsedBody = await readJsonBodyLimited(request, 16 * 1024);
+      if (!parsedBody.ok) return json({ ok: false, error: parsedBody.tooLarge ? "Запрос слишком большой" : "Некорректный запрос" }, parsedBody.tooLarge ? 413 : 400, allowedOrigin);
+      const body = parsedBody.value;
+      if (!body || typeof body !== "object" || Array.isArray(body)) return json({ ok: false, error: "Некорректный запрос" }, 400, allowedOrigin);
       const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
       if (!user?.id) return json({ ok: false, error: "Откройте приложение через Telegram" }, 401, allowedOrigin);
       const orders = [];
