@@ -3024,19 +3024,21 @@ export default {
       const inside = zones.some(zone => deliveryPointInGeometry(point, zone?.geometry || zone));
       if (!inside) return json({ ok: false, error: "Этот адрес находится за пределами зоны доставки." }, 422, allowedOrigin);
       deliveryPoint = { lat, lon };
+      const corpus = String(input.corpus || "").trim().slice(0, 24);
       const entrance = String(input.entrance || "").trim().slice(0, 24);
       const floor = String(input.floor || "").trim().slice(0, 24);
       const apartment = String(input.apartment || "").trim().slice(0, 24);
       const numericDetailPattern = /^\d+[А-Яа-яA-Za-z]?$/;
-      if ([entrance, floor, apartment].some(value => value && !numericDetailPattern.test(value))) {
-        return json({ ok: false, error: "Подъезд, этаж и квартира должны содержать цифры; в конце можно добавить одну букву." }, 400, allowedOrigin);
+      if ([corpus, entrance, floor, apartment].some(value => value && !numericDetailPattern.test(value))) {
+        return json({ ok: false, error: "Корпус, парадная, этаж и квартира должны содержать цифры; в конце можно добавить одну букву." }, 400, allowedOrigin);
       }
       deliveryDetails = {
-        street, house, entrance, floor, apartment,
+        street, house, corpus, entrance, floor, apartment,
         comment: String(input.comment || "").trim().slice(0, 300)
       };
       address = [street, "дом " + house,
-        deliveryDetails.entrance ? "подъезд " + deliveryDetails.entrance : "",
+        deliveryDetails.corpus ? "корпус " + deliveryDetails.corpus : "",
+        deliveryDetails.entrance ? "парадная " + deliveryDetails.entrance : "",
         deliveryDetails.floor ? "этаж " + deliveryDetails.floor : "",
         deliveryDetails.apartment ? "кв. " + deliveryDetails.apartment : ""
       ].filter(Boolean).join(", ").slice(0, 500);

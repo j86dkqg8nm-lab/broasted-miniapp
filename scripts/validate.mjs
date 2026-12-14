@@ -16,6 +16,9 @@ assert.ok(worker.includes("personalCustomerDataIncluded: false"), "export must d
 assert.ok(worker.includes("verifyTelegramInitData(body.initData"), "API must verify Telegram initData");
 assert.ok(worker.includes('request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET'), "webhook must validate Telegram secret");
 assert.ok(worker.includes("deliveryPointInGeometry(point"), "delivery must be checked server-side against the zone");
+assert.ok(html.includes('id="corpusInput"') && html.includes(">Парадная</label>"), "delivery form must collect building corpus and entrance as paradnaya");
+assert.ok(app.includes("corpus:corpusInput.value.trim()") && worker.includes('const corpus = String(input.corpus || "")'), "delivery corpus must be persisted from the form through the API");
+assert.ok(worker.includes('deliveryDetails.corpus ? "корпус "') && worker.includes('deliveryDetails.entrance ? "парадная "'), "server order address must include corpus and paradnaya");
 assert.ok(worker.includes("async function adjustOrderStock"), "finite stock must be reserved atomically");
 assert.ok(worker.includes("stockReservations, stockReleased: false"), "orders must remember reserved stock");
 assert.ok(worker.includes('nextStatus === "cancelled" && !order.stockReleased'), "cancellation must restore reserved stock");
