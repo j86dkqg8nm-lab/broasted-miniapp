@@ -202,3 +202,91 @@ test("scheduler consumes the extracted fallback pager and keeps the existing D1/
   assert.ok(scheduler.includes("fallbackOrderIds.add(id)"));
   assert.ok(scheduler.includes("getOrder(env, currentOrderId, fallbackOrderIds.has(currentOrderId))"));
 });
+
+
+const notifySource = extractBetween(
+  "async function notifyCustomerStatus(env, order)",
+  "\\n\\n\\nasync function updateTelegramOrderMessages"
+);
+const updateMessagesSource = extractBetween(
+  "async function updateTelegramOrderMessages(env, order)",
+  "\\nasync function cleanupLegacyOrderStatusMarkers"
+);
+
+test("customer status notification remains retryable after Telegram send failure", async () => {
+  let shouldFail = true;
+  let sends = 0;
+  const notifyCustomerStatus = new Function(
+    "telegramCall",
+    "saveOrder",
+    notifySource + "; return notifyCustomerStatus;"
+  )(
+    async () => {
+      sends++;
+      if (shouldFail) throw new Error("simulated Telegram outage");
+      return { message_id: 42 };
+    },
+    async () => {}
+  );
+  const order = {
+    orderId: "BR-NOTIFY-RETRY",
+    telegramId: "12345",
+    statusHistory: [{ status: "accepted" }]
+  };
+
+  assert.equal(await notifyCustomerStatus({}, order), false);
+  assert.equal(sends, 1);
+  assert.equal(order.statusHistory[0].notifiedAt, undefined);
+  assert.match(order.statusHistory[0].notificationError, /simulated Telegram outage/);
+
+  shouldFail = false;
+  assert.equal(await notifyCustomerStatus({}, order), true);
+  assert.equal(sends, 2);
+  assert.ok(order.statusHistory[0].notifiedAt);
+  assert.equal(order.statusHistory[0].notificationError, undefined);
+});
+
+test("admin Telegram message update retries after failure and caches only confirmed delivery", async () => {
+  let shouldFail = true;
+  let edits = 0;
+  const values = new Map();
+  const updateTelegramOrderMessages = new Function(
+    "filterMutedAdminIds",
+    "telegramCall",
+    "orderKeyboard",
+    updateMessagesSource + "; return updateTelegramOrderMessages;"
+  )(
+    async (_env, ids) => ids,
+    async () => {
+      edits++;
+      if (shouldFail) throw new Error("simulated Telegram edit outage");
+      return true;
+    },
+    () => ({})
+  );
+  const env = {
+    PHONE_BOOK: {
+      async get(key) { return values.get(key) ?? null; },
+      async put(key, value) { values.set(key, value); }
+    }
+  };
+  const order = {
+    orderId: "BR-ADMIN-RETRY",
+    status: "preparing",
+    message: "Тестовый заказ",
+    orderUrl: "https://t.me/example",
+    messageTargets: [{ chatId: "654", messageId: 7 }]
+  };
+
+  assert.equal(await updateTelegramOrderMessages(env, order), false);
+  assert.equal(edits, 1);
+  assert.equal(values.has("telegram-order-status:BR-ADMIN-RETRY"), false);
+
+  shouldFail = false;
+  assert.equal(await updateTelegramOrderMessages(env, order), true);
+  assert.equal(edits, 2);
+  assert.equal(values.has("telegram-order-status:BR-ADMIN-RETRY"), true);
+
+  assert.equal(await updateTelegramOrderMessages(env, order), true);
+  assert.equal(edits, 2, "confirmed message update should be served from the marker");
+});
