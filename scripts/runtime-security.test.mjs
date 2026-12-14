@@ -289,7 +289,7 @@ test("delivery multipolygon accepts points only inside one of its component poly
 
 test("initial Telegram notification metadata cannot overwrite a fast admin status transition", () => {
   const helperStart = source.indexOf("async function saveOrderNotificationState(env, orderId, updates, clearFields = [])");
-  const helperEnd = source.indexOf("\nasync function getOrder(env, orderId)", helperStart);
+  const helperEnd = source.indexOf("\nasync function getOrder(env, orderId, reconcileFallback = false)", helperStart);
   assert.ok(helperStart >= 0 && helperEnd > helperStart);
   const helper = source.slice(helperStart, helperEnd);
   assert.match(helper, /const current = await getOrder\(env, orderId\)/);
@@ -336,7 +336,7 @@ test("order persistence timestamps and reconciles a newer KV fallback after D1 r
   assert.match(save, /_storageUpdatedAt: new Date\(\)\.toISOString\(\)/);
   assert.match(save, /if \(changed\) await clearFallback\(\)/);
   assert.match(save, /await clearFallback\(\);\s*return true;/);
-  const readStart = source.indexOf("async function getOrder(env, orderId)");
+  const readStart = source.indexOf("async function getOrder(env, orderId, reconcileFallback = false)");
   const readEnd = source.indexOf("\nasync function cleanupLegacyCustomerPhoneRecords", readStart);
   const read = source.slice(readStart, readEnd);
   assert.match(read, /PHONE_BOOK\.get\("order-fallback:" \+ String\(orderId\), "json"\)/);
