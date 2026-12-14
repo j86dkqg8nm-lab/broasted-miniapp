@@ -254,3 +254,34 @@ test("Telegram webhook rejects oversized updates before parsing or handling call
   }), env, ctx);
   assert.equal(response.status, 413);
 });
+
+
+test("delivery polygon excludes interior holes and includes the outer boundary", () => {
+  const start = source.indexOf("function deliveryPointInRing(point, ring)");
+  const end = source.indexOf("\nasync function hmac", start);
+  assert.ok(start >= 0 && end > start);
+  const helpers = new Function(source.slice(start, end) + "; return { deliveryPointInGeometry };")();
+  const polygon = {
+    type: "Polygon",
+    coordinates: [
+      [[0,0],[10,0],[10,10],[0,10],[0,0]],
+      [[3,3],[7,3],[7,7],[3,7],[3,3]]
+    ]
+  };
+  assert.equal(helpers.deliveryPointInGeometry([1, 1], polygon), true);
+  assert.equal(helpers.deliveryPointInGeometry([5, 5], polygon), false);
+  assert.equal(helpers.deliveryPointInGeometry([0, 5], polygon), true);
+  assert.equal(helpers.deliveryPointInGeometry([3, 5], polygon), false);
+});
+
+test("delivery multipolygon accepts points only inside one of its component polygons", () => {
+  const start = source.indexOf("function deliveryPointInRing(point, ring)");
+  const end = source.indexOf("\nasync function hmac", start);
+  assert.ok(start >= 0 && end > start);
+  const helpers = new Function(source.slice(start, end) + "; return { deliveryPointInGeometry };")();
+  const square = (left, right) => [[left,0],[right,0],[right,10],[left,10],[left,0]];
+  const geometry = { type: "MultiPolygon", coordinates: [[square(0, 5)], [square(10, 15)]] };
+  assert.equal(helpers.deliveryPointInGeometry([2, 5], geometry), true);
+  assert.equal(helpers.deliveryPointInGeometry([12, 5], geometry), true);
+  assert.equal(helpers.deliveryPointInGeometry([7, 5], geometry), false);
+});
