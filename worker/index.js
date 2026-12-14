@@ -2192,7 +2192,7 @@ async function handleAdminApi(request, env, pathname) {
     await env.PHONE_BOOK.put("google-drive:oauth-state:"+state,String(user.id),{expirationTtl:600});
     const redirectUri="https://broasted-orders-api.j86dkqg8nm.workers.dev/api/google-drive/callback";
     const params=new URLSearchParams({client_id:env.GOOGLE_CLIENT_ID,redirect_uri:redirectUri,response_type:"code",
-      scope:"https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/spreadsheets",access_type:"offline",prompt:"consent",state});
+      scope:"https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/spreadsheets",access_type:"offline",prompt:"consent",state});
     return {status:200,data:{ok:true,authUrl:"https://accounts.google.com/o/oauth2/v2/auth?"+params.toString()}};
   }
   if (pathname === "/api/admin/google-drive/archive") {
