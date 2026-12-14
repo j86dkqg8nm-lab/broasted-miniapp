@@ -303,7 +303,7 @@ test("initial Telegram notification metadata cannot overwrite a fast admin statu
   assert.ok(checkoutStart >= 0 && checkoutEnd > checkoutStart);
   const checkout = source.slice(checkoutStart, checkoutEnd);
   assert.equal((checkout.match(/saveOrderNotificationState\(env, orderId,/g) || []).length, 2);
-  assert.equal((checkout.match(/await saveOrder\(env, orderRecord\)/g) || []).length, 1);
+  assert.equal((checkout.match(/await saveOrder\(env, orderRecord\)/g) || []).length, 0);
 });
 
 
