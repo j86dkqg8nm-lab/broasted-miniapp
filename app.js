@@ -72,7 +72,11 @@ function setConnectivityState(connected,message){
   document.body.appendChild(connectivityBanner);
   connectivityBanner.querySelector("[data-connectivity-retry]").addEventListener("click",()=>{
    if(!navigator.onLine){setConnectivityState(false,"Интернет всё ещё недоступен. Корзина сохранена.");return;}
-   location.reload();
+   connectivityBanner.querySelector("[data-connectivity-message]").textContent="Проверяем соединение и обновляем данные…";
+   if(typeof loadSharedMenu==="function")loadSharedMenu(true);
+   if(typeof restoreCustomerProfileFromServer==="function")restoreCustomerProfileFromServer();
+   if(typeof syncServerOrderStatuses==="function")syncServerOrderStatuses();
+   if(typeof syncCustomerOrderStatuses==="function")syncCustomerOrderStatuses();
   });
  }
  connectivityBanner.querySelector("[data-connectivity-message]").textContent=message||"Проверь интернет. Корзина сохранена.";
