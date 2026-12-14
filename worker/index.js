@@ -1677,6 +1677,96 @@ async function saveOrderWithStockReservation(env, order, reservations, userId, i
   return entries;
 }
 
+async function releaseCancelledOrderStock(env, order) {
+  if (!order || order.status !== "cancelled" || order.stockReleased) return order;
+  const reservations = Array.isArray(order.stockReservations) ? order.stockReservations : [];
+  if (!reservations.length) return order;
+  if (!env.HISTORY_DB) {
+    const released = await adjustOrderStock(env, reservations, 1);
+    if (released === null) throw new Error("Stock release rejected");
+    const updated = { ...order, stockReleased: true };
+    if (!(await saveOrder(env, updated, "cancelled"))) throw new Error("Could not persist stock release marker");
+    return updated;
+  }
+
+  const quantities = new Map();
+  for (const item of reservations) {
+    const productId = String(item?.productId || "");
+    const qty = Number(item?.qty);
+    if (!/^\\d+$/.test(productId) || !Number.isSafeInteger(qty) || qty < 1) {
+      throw new Error("Invalid cancelled-order stock reservation");
+    }
+    const combined = (quantities.get(productId) || 0) + qty;
+    if (!Number.isSafeInteger(combined)) throw new Error("Invalid cancelled-order stock quantity");
+    quantities.set(productId, combined);
+  }
+
+  const stockRow = await env.HISTORY_DB.prepare(
+    "SELECT product_stocks_json FROM menu_metadata WHERE menu_id='shared'"
+  ).first();
+  let stocks = {};
+  try { stocks = JSON.parse(stockRow?.product_stocks_json || "{}"); } catch {}
+  const applicable = [...quantities].filter(([productId]) => Number.isInteger(stocks[productId]));
+  const updated = {
+    ...order,
+    stockReleased: true,
+    ...(applicable.length !== quantities.size
+      ? { stockReleaseSkippedProductIds: [...quantities.keys()].filter(id => !Number.isInteger(stocks[id])) }
+      : {})
+  };
+  if (!applicable.length) {
+    if (!(await saveOrder(env, updated, "cancelled"))) throw new Error("Could not persist cancelled-order stock release marker");
+    return updated;
+  }
+
+  const token = new Date().toISOString() + "#" + crypto.randomUUID();
+  const setParts = [];
+  const setBindings = [];
+  const whereParts = [];
+  const whereBindings = [];
+  for (const [productId, qty] of applicable) {
+    const path = '$."' + productId + '"';
+    setParts.push("?, CAST(CAST(json_extract(product_stocks_json, ?) AS INTEGER) + ? AS INTEGER)");
+    setBindings.push(path, path, qty);
+    whereParts.push("json_type(product_stocks_json, ?) = 'integer'");
+    whereBindings.push(path);
+  }
+  const savedOrder = { ...updated, _storageUpdatedAt: token };
+  delete savedOrder.retentionMs;
+  const serialized = JSON.stringify(savedOrder);
+  const statements = [
+    env.HISTORY_DB.prepare(
+      "UPDATE menu_metadata SET product_stocks_json=json_set(product_stocks_json, " +
+      setParts.join(", ") + "), updated_at=? WHERE menu_id='shared' AND " +
+      whereParts.join(" AND ") +
+      " AND EXISTS (SELECT 1 FROM orders WHERE order_id=? AND status='cancelled' " +
+      "AND COALESCE(json_extract(order_json,'$.stockReleased'),0)=0)"
+    ).bind(...setBindings, token, ...whereBindings, String(order.orderId)),
+    env.HISTORY_DB.prepare(
+      "UPDATE orders SET telegram_id=?, created_at=?, status='cancelled', total=?, order_json=?, expires_at=?, pii_expires_at=? " +
+      "WHERE order_id=? AND status='cancelled' AND COALESCE(json_extract(order_json,'$.stockReleased'),0)=0 " +
+      "AND EXISTS (SELECT 1 FROM menu_metadata WHERE menu_id='shared' AND updated_at=?)"
+    ).bind(
+      String(savedOrder.telegramId || ""), String(savedOrder.createdAt || new Date().toISOString()),
+      Number(savedOrder.total) || 0, serialized,
+      savedOrder.expiresAt ? String(savedOrder.expiresAt) : null,
+      savedOrder.piiExpiresAt ? String(savedOrder.piiExpiresAt) : null,
+      String(order.orderId), token
+    )
+  ];
+  const results = await env.HISTORY_DB.batch(statements);
+  const changes = results.map(result => Number(result?.meta?.changes || 0));
+  if (changes[0] === 0 && changes[1] === 0) {
+    const latest = await getOrder(env, String(order.orderId), true);
+    if (latest?.stockReleased) return latest;
+    throw new Error("Cancelled-order stock release could not be claimed");
+  }
+  if (changes[0] !== 1 || changes[1] !== 1) {
+    throw new Error("Atomic cancelled-order stock release did not complete consistently");
+  }
+  return savedOrder;
+}
+
 async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget = null) {
   const allowedStatuses = ["pending", "accepted", "preparing", "ready", "courier", "completed", "cancelled"];
   if (!allowedStatuses.includes(nextStatus)) return { ok: false, error: "Неизвестный статус заказа." };
@@ -1693,7 +1783,19 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
     completed: [],
     cancelled: []
   };
-  if (current === nextStatus) return { ok: true, order };
+  if (current === nextStatus) {
+    if (nextStatus === "cancelled" && !order.stockReleased &&
+        Array.isArray(order.stockReservations) && order.stockReservations.length) {
+      try {
+        const repaired = await releaseCancelledOrderStock(env, order);
+        return { ok: true, order: repaired, stockReleaseRecovered: true };
+      } catch (error) {
+        console.error("BROASTED cancelled-order stock recovery deferred:", String(error?.message || error).slice(0, 180));
+        return { ok: false, error: "Отмена уже сохранена. Возврат остатков будет автоматически повторён." };
+      }
+    }
+    return { ok: true, order };
+  }
   if (!(transitions[current] || []).includes(nextStatus)) {
     return { ok: false, error: "Недопустимый переход статуса: " + current + " → " + nextStatus };
   }
@@ -1737,26 +1839,24 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
     }
   }
   let statusSaved = false;
-  try { statusSaved = await saveOrder(env, order, current); }
-  catch (error) { console.error("BROASTED conditional status update failed:", String(error?.message || error).slice(0, 180)); }
-  if (!statusSaved) return { ok: false, conflict: true, error: "Статус заказа уже изменился. Обновите список заказов." };
-  if (nextStatus === "cancelled" && !order.stockReleased && Array.isArray(order.stockReservations) && order.stockReservations.length) {
-    try {
-      const released = await adjustOrderStock(env, order.stockReservations, 1);
-      if (released === null) throw new Error("Stock release rejected");
-      releasedStock = released;
-      order.stockReleased = true;
-      if (!(await saveOrder(env, order, nextStatus))) throw new Error("Could not persist stock release marker");
-    } catch (error) {
-      if (releasedStock.length) {
-        try { await adjustOrderStock(env, releasedStock, -1); }
-        catch (rollbackError) { console.error("BROASTED stock rollback after cancellation release failure:", String(rollbackError?.message || rollbackError).slice(0, 180)); }
+  try {
+    if (nextStatus === "cancelled" && Array.isArray(order.stockReservations) && order.stockReservations.length && env.HISTORY_DB) {
+      statusSaved = await saveOrder(env, order, current);
+      if (statusSaved) order = await releaseCancelledOrderStock(env, order);
+    } else {
+      statusSaved = await saveOrder(env, order, current);
+      if (statusSaved && nextStatus === "cancelled" && !order.stockReleased &&
+          Array.isArray(order.stockReservations) && order.stockReservations.length) {
+        order = await releaseCancelledOrderStock(env, order);
       }
-      const restored = await saveOrder(env, previousOrder, nextStatus).catch(() => false);
-      console.error("BROASTED stock release failed; status rollback:", String(error?.message || error).slice(0, 180), "restored:", restored);
-      return { ok: false, error: "Не удалось вернуть остатки после отмены. Статус заказа восстановлен; повторите попытку." };
+    }
+  } catch (error) {
+    console.error("BROASTED order status/stock update failed:", String(error?.message || error).slice(0, 180));
+    if (nextStatus === "cancelled" && statusSaved) {
+      return { ok: false, error: "Отмена уже сохранена. Возврат остатков будет автоматически повторён." };
     }
   }
+  if (!statusSaved) return { ok: false, conflict: true, error: "Статус заказа уже изменился. Обновите список заказов." };
   let archiveConfirmed = false;
   const customerNotificationsDelivered = await notifyCustomerStatus(env, order);
   const adminMessageDelivered = await updateTelegramOrderMessages(env, order);
@@ -3657,6 +3757,16 @@ export default {
     if (env.HISTORY_DB) {
       try { await env.HISTORY_DB.prepare("DELETE FROM order_idempotency WHERE order_saved=1 AND lease_until<?").bind(now).run(); }
       catch (error) { console.warn("BROASTED idempotency receipt cleanup deferred:", String(error?.message || error).slice(0, 120)); }
+      try {
+        const cleanupDay = new Date(now).toISOString().slice(0, 10);
+        if (await env.PHONE_BOOK.get("orders:rate-limit-cleanup-date") !== cleanupDay) {
+          await env.HISTORY_DB.prepare("DELETE FROM order_creation_limits WHERE window_start < ?")
+            .bind(now - 24 * 60 * 60 * 1000).run();
+          await env.PHONE_BOOK.put("orders:rate-limit-cleanup-date", cleanupDay, { expirationTtl: 3 * 86400 });
+        }
+      } catch (error) {
+        console.warn("BROASTED order rate-limit cleanup deferred:", String(error?.message || error).slice(0, 120));
+      }
     }
     await cleanupLegacyOrderStatusMarkers(env).catch(error => console.error("BROASTED legacy status-marker cleanup deferred:", String(error?.message || error).slice(0, 180)));
     await cleanupOldOrders(env, now).catch(() => {});
@@ -3695,8 +3805,12 @@ export default {
       const currentOrderId = String(orderIdFromIndex);
       await runScheduledOrderSafely(currentOrderId, async () => {
         const entry = { name: "order:" + String(orderIdFromIndex) };
-        const order = await getOrder(env, currentOrderId, fallbackOrderIds.has(currentOrderId));
+        let order = await getOrder(env, currentOrderId, fallbackOrderIds.has(currentOrderId));
         if (!order) return;
+        if (order.status === "cancelled" && !order.stockReleased &&
+            Array.isArray(order.stockReservations) && order.stockReservations.length) {
+          order = await releaseCancelledOrderStock(env, order);
+        }
         const customerOrderCreatedDelivered = await notifyCustomerOrderCreated(env, order);
         const customerNotificationsDelivered = !order.telegramId || await notifyCustomerStatus(env, order);
         const adminMessageDelivered = await updateTelegramOrderMessages(env, order);
