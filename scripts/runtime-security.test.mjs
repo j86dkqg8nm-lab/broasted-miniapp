@@ -338,6 +338,8 @@ test("customer order-created notifications are durably retried until Telegram co
   assert.ok(helper.includes("customerOrderNotificationAttempts"));
   assert.ok(helper.includes("lastCustomerOrderNotificationError"));
   assert.ok(helper.includes("saveOrderNotificationState"));
+  const messageHelper = source.slice(source.indexOf("function customerOrderCreatedMessage(order)"), helperStart);
+  assert.ok(messageHelper.includes("statusLabels[order.status] || statusLabels.pending"));
   const scheduled = source.slice(source.indexOf("async scheduled(controller, env, ctx)"));
   assert.ok(scheduled.includes("await notifyCustomerOrderCreated(env, order)"));
   assert.ok(scheduled.includes("customerOrderCreatedDelivered"));
