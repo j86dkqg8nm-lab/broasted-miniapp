@@ -285,3 +285,22 @@ test("delivery multipolygon accepts points only inside one of its component poly
   assert.equal(helpers.deliveryPointInGeometry([12, 5], geometry), true);
   assert.equal(helpers.deliveryPointInGeometry([7, 5], geometry), false);
 });
+
+
+test("initial Telegram notification metadata cannot overwrite a fast admin status transition", () => {
+  const helperStart = source.indexOf("async function saveOrderNotificationState(env, orderId, updates, clearFields = [])");
+  const helperEnd = source.indexOf("\nasync function getOrder(env, orderId)", helperStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const helper = source.slice(helperStart, helperEnd);
+  assert.match(helper, /const current = await getOrder\(env, orderId\)/);
+  assert.match(helper, /saveOrder\(env, next, current\.status\)/);
+  assert.match(helper, /attempt < 5/);
+  assert.match(helper, /if \(!env\.HISTORY_DB\)/);
+
+  const checkoutStart = source.indexOf("// Persist the order before any Telegram send.");
+  const checkoutEnd = source.indexOf("const customerOrderMessage =", checkoutStart);
+  assert.ok(checkoutStart >= 0 && checkoutEnd > checkoutStart);
+  const checkout = source.slice(checkoutStart, checkoutEnd);
+  assert.equal((checkout.match(/saveOrderNotificationState\(env, orderId,/g) || []).length, 2);
+  assert.equal((checkout.match(/await saveOrder\(env, orderRecord\)/g) || []).length, 1);
+});
