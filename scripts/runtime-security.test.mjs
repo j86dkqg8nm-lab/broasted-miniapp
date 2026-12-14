@@ -321,13 +321,13 @@ test("scheduled processing prioritizes active orders before terminal history", (
 
 test("scheduled fallback order queue paginates KV results across cron runs", () => {
   const helperStart = source.indexOf("async function listFallbackOrderIds(env, limit = 1000)");
-  const helperEnd = source.indexOf("\\nasync function getOrder(", helperStart);
+  const helperEnd = source.indexOf("async function getOrder(", helperStart);
   assert.ok(helperStart >= 0 && helperEnd > helperStart);
   const helper = source.slice(helperStart, helperEnd);
-  assert.match(helper, /const cursorKey = "scheduler:order-fallback-cursor"/);
-  assert.match(helper, /PHONE_BOOK\\.list\\(/);
-  assert.match(helper, /listed\\.list_complete \\|\\| !listed\\.cursor/);
-  assert.match(helper, /PHONE_BOOK\\.put\\(cursorKey, listed\\.cursor/);
+  assert.ok(helper.includes('const cursorKey = "scheduler:order-fallback-cursor"'));
+  assert.ok(helper.includes("PHONE_BOOK.list("));
+  assert.ok(helper.includes("listed.list_complete || !listed.cursor"));
+  assert.ok(helper.includes("PHONE_BOOK.put(cursorKey, listed.cursor"));
   const scheduledStart = source.indexOf("async scheduled");
   const scheduled = source.slice(scheduledStart);
   assert.ok(scheduled.includes("listFallbackOrderIds(env)"));
