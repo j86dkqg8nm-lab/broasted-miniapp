@@ -1220,6 +1220,21 @@ async function updateTelegramOrderMessages(env, order) {
   const activeTargetSet = new Set(activeTargets);
   const targetsToUpdate = targets.filter(target => activeTargetSet.has(String(target.chatId)));
   if (!targetsToUpdate.length) return true;
+
+  // Avoid editing every admin message on every one-minute cron tick.
+  // Include message identities so newly added admin recipients are still updated.
+  const targetSignature = targetsToUpdate
+    .map(target => String(target.chatId) + ":" + String(target.messageId))
+    .sort()
+    .join("|");
+  const markerKey = "telegram-order-status:" + String(order.orderId);
+  const expectedMarker = JSON.stringify({ status: String(order.status || ""), targets: targetSignature });
+  try {
+    if (await env.PHONE_BOOK.get(markerKey) === expectedMarker) return true;
+  } catch (error) {
+    console.warn("BROASTED Telegram status marker read deferred:", String(error?.message || error).slice(0, 120));
+  }
+
   let allDelivered = true;
   for (const target of targetsToUpdate) {
     try {
@@ -1237,6 +1252,13 @@ async function updateTelegramOrderMessages(env, order) {
         allDelivered = false;
         console.error("BROASTED Telegram order message update failed", message.slice(0, 160));
       }
+    }
+  }
+  if (allDelivered && env.PHONE_BOOK) {
+    try {
+      await env.PHONE_BOOK.put(markerKey, expectedMarker, { expirationTtl: 30 * 86400 });
+    } catch (error) {
+      console.warn("BROASTED Telegram status marker write deferred:", String(error?.message || error).slice(0, 120));
     }
   }
   return allDelivered;
