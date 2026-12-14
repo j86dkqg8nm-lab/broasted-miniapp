@@ -52,9 +52,48 @@ async function restoreCustomerProfileFromServer(){
   registrationVerifyPhone.classList.remove("hidden");
   setPhoneVerificationStatus("⏳ Срок подтверждения номера истёк. Подтвердите его через Telegram.");
   showRegistrationIfNeeded();
- }catch(error){console.warn("BROASTED profile restore failed:",String(error?.name||"Error"));}
+ }catch(error){reportNetworkFailure(error);console.warn("BROASTED profile restore failed:",String(error?.name||"Error"));}
 }
+
 const REGISTRATION_API="https://broasted-orders-api.j86dkqg8nm.workers.dev";
+/* Connectivity feedback: keep the locally saved cart usable and retry server sync after reconnect. */
+let connectivityBanner=null;
+function setConnectivityState(connected,message){
+ if(connected){connectivityBanner?.classList.add("hidden");return;}
+ if(!connectivityBanner){
+  const style=document.createElement("style");
+  style.textContent=".broasted-connectivity{position:fixed;z-index:1000;top:calc(env(safe-area-inset-top) + 10px);left:12px;right:12px;max-width:520px;margin:0 auto;padding:13px 14px;border:1px solid #8b3540;border-radius:14px;background:#28171a;color:#fff;box-shadow:0 8px 28px #0009;display:flex;align-items:center;gap:12px}.broasted-connectivity.hidden{display:none}.broasted-connectivity-copy{flex:1;min-width:0;font-size:13px;line-height:1.35}.broasted-connectivity-copy b{display:block;margin-bottom:3px}.broasted-connectivity button{flex:0 0 auto;border:0;border-radius:10px;padding:9px 11px;background:#e21b35;color:#111;font-weight:800;font-size:12px}";
+  document.head.appendChild(style);
+  connectivityBanner=document.createElement("div");
+  connectivityBanner.className="broasted-connectivity hidden";
+  connectivityBanner.setAttribute("role","status");
+  connectivityBanner.setAttribute("aria-live","polite");
+  connectivityBanner.innerHTML='<div class="broasted-connectivity-copy"><b>Нет подключения</b><span data-connectivity-message>Проверь интернет. Корзина сохранена.</span></div><button type="button" data-connectivity-retry>Повторить</button>';
+  document.body.appendChild(connectivityBanner);
+  connectivityBanner.querySelector("[data-connectivity-retry]").addEventListener("click",()=>{
+   if(!navigator.onLine){setConnectivityState(false,"Интернет всё ещё недоступен. Корзина сохранена.");return;}
+   location.reload();
+  });
+ }
+ connectivityBanner.querySelector("[data-connectivity-message]").textContent=message||"Проверь интернет. Корзина сохранена.";
+ connectivityBanner.classList.remove("hidden");
+}
+function reportNetworkFailure(error){
+ if(!navigator.onLine||error instanceof TypeError||/failed to fetch|networkerror|load failed|network request failed/i.test(String(error?.message||""))){
+  setConnectivityState(false,"Проверь интернет. Корзина и незавершённое оформление остаются на устройстве.");
+ }
+}
+window.addEventListener("offline",()=>setConnectivityState(false,"Интернет пропал. Корзина сохранена на устройстве."));
+window.addEventListener("online",()=>{
+ setConnectivityState(true);
+ showToast("Подключение восстановлено","Обновляем меню и статусы заказов.");
+ if(typeof loadSharedMenu==="function")loadSharedMenu(true);
+ if(typeof restoreCustomerProfileFromServer==="function")restoreCustomerProfileFromServer();
+ if(typeof syncServerOrderStatuses==="function")syncServerOrderStatuses();
+ if(typeof syncCustomerOrderStatuses==="function")syncCustomerOrderStatuses();
+});
+if(!navigator.onLine)setConnectivityState(false,"Интернет пропал. Корзина сохранена на устройстве.");
+
 /* Checkout handler is registered early so later UI initialization cannot leave the button inert. */
 let orderSubmissionInProgress=false;
 const placeOrderButton=document.getElementById("placeOrder");
@@ -292,7 +331,7 @@ async function syncServerOrderStatuses(){
   if(!response.ok||!result.ok||!Array.isArray(result.orders))return;
   serverOrders=result.orders.filter(order=>order).sort((a,b)=>String(b.createdAt||"").localeCompare(String(a.createdAt||"")));
   updateAdminBadge();renderAdmin();syncOrderAlarm();
- }catch(error){/* Retry on the next refresh. */}
+ }catch(error){reportNetworkFailure(error);/* Retry on the next refresh. */}
 }
 
 async function openLinkedServerOrder(){
@@ -515,7 +554,7 @@ function renderActiveOrderBar(){
  [chicken,snow,tracks,cartText,sum].forEach(node=>{if(node)node.classList.toggle("hidden",tracking);});
 }
 function renderActiveOrderPanel(orderOverride){const root=document.getElementById("activeOrderPanel"),order=orderOverride||getVisibleActiveOrder();if(!root||!order)return;const history=Array.isArray(order.statusHistory)?order.statusHistory:[];const timeline=history.length?'<div class="order-tracking-timeline">'+history.map(event=>'<div><span>'+accountEscape(accountOrderStatusLabel(event.status,order.mode))+'</span><small>'+accountEscape(event.at?new Date(event.at).toLocaleString("ru-RU"):"")+'</small></div>').join("")+'</div>':"";root.innerHTML='<div class="order-tracking-head"><div><div class="section">🍗 Ваш заказ</div><div class="muted">№ '+accountEscape(order.id)+'</div></div><button type="button" class="product-modal-close" id="closeActiveOrder" aria-label="Закрыть статус заказа">×</button></div><div class="order-tracking-status">'+accountEscape(accountOrderStatusLabel(order.status,order.mode))+'</div><p class="muted">Статус обновляется автоматически.</p>'+timeline+'<div class="row"><span>Сумма заказа</span><b>'+money(order.total||0)+'</b></div><div class="muted" style="margin-top:8px">'+(order.mode==="delivery"?"Доставка":"Самовывоз")+'</div>';document.getElementById("closeActiveOrder")?.addEventListener("click",()=>{root.classList.add("hidden");dismissOrderNotice(order.id);renderActiveOrderBar();});}
-async function syncCustomerOrderStatuses(){const initData=window.Telegram?.WebApp?.initData;if(!initData)return;try{const response=await fetch(REGISTRATION_API+"/api/customer/orders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData,orderIds:accountHistoryIds})});const result=await response.json().catch(()=>({}));if(!response.ok||!result.ok||!Array.isArray(result.orders))return;let changed=false;for(const serverOrder of result.orders){const id=String(serverOrder.orderId||"");if(!id)continue;let local=accountHistoryOrders.find(order=>order.id===id);if(!local)continue;local.status=serverOrder.status||local.status;local.statusUpdatedAt=serverOrder.statusUpdatedAt||local.statusUpdatedAt;local.statusHistory=Array.isArray(serverOrder.statusHistory)?serverOrder.statusHistory:local.statusHistory; if(!accountHistoryIds.includes(id))accountHistoryIds.push(id);changed=true;}if(changed){saveAccountHistoryIds();saveAccountHistoryOrders();renderAccountHistory();}renderActiveOrderBar();if(!document.getElementById("activeOrderPanel").classList.contains("hidden"))renderActiveOrderPanel();}catch(error){/* A later refresh will retry. */}}
+async function syncCustomerOrderStatuses(){const initData=window.Telegram?.WebApp?.initData;if(!initData)return;try{const response=await fetch(REGISTRATION_API+"/api/customer/orders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData,orderIds:accountHistoryIds})});const result=await response.json().catch(()=>({}));if(!response.ok||!result.ok||!Array.isArray(result.orders))return;let changed=false;for(const serverOrder of result.orders){const id=String(serverOrder.orderId||"");if(!id)continue;let local=accountHistoryOrders.find(order=>order.id===id);if(!local)continue;local.status=serverOrder.status||local.status;local.statusUpdatedAt=serverOrder.statusUpdatedAt||local.statusUpdatedAt;local.statusHistory=Array.isArray(serverOrder.statusHistory)?serverOrder.statusHistory:local.statusHistory; if(!accountHistoryIds.includes(id))accountHistoryIds.push(id);changed=true;}if(changed){saveAccountHistoryIds();saveAccountHistoryOrders();renderAccountHistory();}renderActiveOrderBar();if(!document.getElementById("activeOrderPanel").classList.contains("hidden"))renderActiveOrderPanel();}catch(error){reportNetworkFailure(error);/* A later refresh will retry. */}}
 function openAccount(){const profile=loadCustomerProfile()||{};document.getElementById("animationsToggle").checked=animationsEnabled();document.getElementById("accountName").value=profile.name||"";document.getElementById("accountPhone").value=profile.phone||"";renderAccountAvatar();renderAccountHistory();document.getElementById("accountModal").classList.remove("hidden");syncCustomerOrderStatuses();}
 renderAccountButton();
 document.getElementById("refreshCustomerOrders").onclick=()=>syncCustomerOrderStatuses();
@@ -593,7 +632,7 @@ async function fetchSharedMenuData(){if(!sharedMenuRequestPromise){sharedMenuReq
 async function fetchMenuLiveData(){const response=await fetch(REGISTRATION_API+"/api/menu-live",{cache:"no-store"});const result=await response.json();if(!response.ok||!result.ok)throw new Error(result.error||"Не удалось обновить остатки.");return result;}
 async function loadMenuImageBundle(version){try{const response=await fetch(REGISTRATION_API+"/api/menu-images?v="+encodeURIComponent(version||"1"),{cache:"force-cache"});const result=await response.json();return response.ok&&result.ok&&result.images&&typeof result.images==="object"?result.images:{};}catch(error){console.warn("BROASTED image bundle failed:",String(error?.name||"Error"));return {};}}
 async function refreshSharedMenuFromServer(){if(menuRefreshPromise)return menuRefreshPromise;menuRefreshPromise=(async()=>{const result=await fetchSharedMenuData();if(applySharedMenuData(result)){menuImageData={};menuImageBundleLoaded=true;if(currentAdminAccess?.allowed)await restoreLocalMenuImages();sharedMenuLoaded=true;renderMenu();renderProductManager();renderCategoryManager();updateCart();updateWorkStatus();renderStockManager();}})().catch(error=>{console.warn("BROASTED menu refresh failed:",String(error?.message||error));}).finally(()=>{menuRefreshPromise=null;});return menuRefreshPromise;}
-async function loadSharedMenu(force=false){try{if(sharedMenuExists){menuImageData=await loadMenuImageBundle(menuImageVersion);await restoreLocalMenuImages();menuImageBundleLoaded=true;renderMenu();}if(force||!menuFetchedAt||Date.now()-menuFetchedAt>=MENU_REFRESH_INTERVAL||!sharedMenuExists)await refreshSharedMenuFromServer();}catch(error){console.warn("BROASTED menu load failed:",String(error?.message||error));}sharedMenuLoaded=true;}
+async function loadSharedMenu(force=false){try{if(sharedMenuExists){menuImageData=await loadMenuImageBundle(menuImageVersion);await restoreLocalMenuImages();menuImageBundleLoaded=true;renderMenu();}if(force||!menuFetchedAt||Date.now()-menuFetchedAt>=MENU_REFRESH_INTERVAL||!sharedMenuExists)await refreshSharedMenuFromServer();}catch(error){reportNetworkFailure(error);console.warn("BROASTED menu load failed:",String(error?.message||error));}sharedMenuLoaded=true;}
 let lastMenuImageCompressionError="";
 async function compressMenuImageData(data){
  try{
