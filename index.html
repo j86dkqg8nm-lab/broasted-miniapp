@@ -579,6 +579,16 @@ header .work-status.closed{color:#ffd7dc;background:#2b171b;border-color:#66313b
  max-width:100%;
  font-size:16px;
 }
+/* GAR address fields must remain directly tappable inside Telegram WebView. */
+#checkout #streetInput,
+#checkout #houseInput{
+ position:relative;
+ z-index:31;
+ pointer-events:auto;
+ touch-action:manipulation;
+ user-select:text;
+ -webkit-user-select:text;
+}
 #checkout .row#singleSavedAddressRow:not(.hidden),
 #checkout .row#namedAddressPickerRow:not(.hidden),
 #checkout .row#savedAddressEditorRow{
