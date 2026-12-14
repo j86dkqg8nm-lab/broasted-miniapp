@@ -3407,11 +3407,15 @@ export default {
         console.warn("BROASTED reminder index falling back from D1:", String(d1Error?.name || "D1Error"));
       }
       try {
-        const listed = await env.PHONE_BOOK.list({ prefix: "order-fallback:", limit: 1000 });
+        const cursorKey = "scheduler:order-fallback-cursor";
+        const cursor = await env.PHONE_BOOK.get(cursorKey);
+        const listed = await env.PHONE_BOOK.list({ prefix: "order-fallback:", limit: 1000, ...(cursor ? { cursor } : {}) });
         for (const entry of listed.keys || []) {
           const id = entry.name.slice("order-fallback:".length);
           if (!orderIds.includes(id)) orderIds.push(id);
         }
+        if (listed.list_complete || !listed.cursor) await env.PHONE_BOOK.delete(cursorKey);
+        else await env.PHONE_BOOK.put(cursorKey, listed.cursor, { expirationTtl: 7 * 86400 });
       } catch (kvError) {
         console.warn("BROASTED fallback reminder index unavailable:", String(kvError?.name || "KVError"));
       }
