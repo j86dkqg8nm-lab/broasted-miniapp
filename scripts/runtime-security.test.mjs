@@ -143,6 +143,17 @@ test("delivery zone validation checks GeoJSON ring structure and coordinate boun
   assert.ok(source.includes("!isValidDeliveryGeometry(geometry)"));
 });
 
+test("expired order PII cleanup removes precise delivery coordinates and address components", () => {
+  const start = source.indexOf("async function cleanupExpiredOrderPii(env, now)");
+  const end = source.indexOf("async function cleanupExpiredTestOrders", start);
+  const cleanup = source.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  assert.match(cleanup, /"deliveryPoint"/);
+  assert.match(cleanup, /"deliveryDetails"/);
+  assert.match(cleanup, /"address"/);
+  assert.match(cleanup, /"phone"/);
+});
+
 test("scheduled worker runs expired order PII redaction after expiry migration", () => {
   const migration = source.indexOf("await migrateOrderPiiRetention(env)");
   const cleanup = source.indexOf("await cleanupExpiredOrderPii(env, now)", migration);
