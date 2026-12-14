@@ -208,15 +208,25 @@ async function handleGarAddressSearch(url, env, origin) {
 function normalizeAddressPart(value) {
   return String(value || "").toLocaleLowerCase("ru").replace(/ё/g,"е").replace(/[.,;:()"'«»]/g," ").replace(/\s+/g," ").trim();
 }
-async function resolveGarManualAddress(env, streetId, houseId) {
-  const safeStreetId=String(streetId||"").trim().slice(0,80);
-  const safeHouseId=String(houseId||"").trim().slice(0,80);
-  if(!safeStreetId||!safeHouseId) throw Object.assign(new Error("Выберите улицу и дом из подсказок ГАР."),{status:400});
+async function resolveGarManualAddress(env, streetId, houseId, streetText, houseText) {
   const index=await loadSaintPetersburgGarIndex(env);
-  const street=index.streets.find(item=>String(item.id)===safeStreetId);
-  if(!street) throw Object.assign(new Error("Выбранная улица не найдена в ГАР. Выберите её заново."),{status:422});
-  const house=(Array.isArray(street.houses)?street.houses:[]).find(item=>String(item.id)===safeHouseId);
-  if(!house) throw Object.assign(new Error("Выбранный дом не относится к этой улице или отсутствует в ГАР."),{status:422});
+  let safeStreetId=String(streetId||"").trim().slice(0,80);
+  let safeHouseId=String(houseId||"").trim().slice(0,80);
+  let street=index.streets.find(item=>String(item.id)===safeStreetId);
+  let house=street?(Array.isArray(street.houses)?street.houses:[]).find(item=>String(item.id)===safeHouseId):null;
+  if(!street||!house){
+    const wantedStreet=normalizeAddressPart(streetText),wantedHouse=normalizeAddressPart(houseText);
+    if(!wantedStreet||!wantedHouse) throw Object.assign(new Error("Введи улицу и номер дома."),{status:400});
+    street=index.streets.find(item=>normalizeAddressPart(String(item.name||"")+" "+String(item.type||""))===wantedStreet);
+    if(!street) throw Object.assign(new Error("Такую улицу не удалось найти в ГАР Санкт-Петербурга. Проверь написание."),{status:422});
+    house=(Array.isArray(street.houses)?street.houses:[]).find(item=>{
+      const number=normalizeAddressPart(item.n),label=normalizeAddressPart(item.a);
+      return wantedHouse===number||wantedHouse===label||wantedHouse===normalizeAddressPart("д. "+item.n)||wantedHouse===normalizeAddressPart("дом "+item.n);
+    });
+    if(!house) throw Object.assign(new Error("Дом не найден на этой улице в ГАР. Проверь номер дома."),{status:422});
+    safeStreetId=String(street.id);safeHouseId=String(house.id);
+  }
+  if(!street||!house) throw Object.assign(new Error("Выбранная улица или дом отсутствует в ГАР."),{status:422});
   const streetLabel=String(street.name||"")+" "+String(street.type||"");
   const houseLabel=String(house.n||house.a||"").trim();
   if(!streetLabel.trim()||!houseLabel) throw Object.assign(new Error("В адресной базе отсутствует полный адрес дома."),{status:422});
@@ -3390,7 +3400,7 @@ export default {
       if(!user?.id) return json({ok:false,error:"Откройте приложение через Telegram."},401,allowedOrigin);
       if(!env.HISTORY_DB) return json({ok:false,error:"Проверка зоны доставки временно недоступна."},503,allowedOrigin);
       try {
-        const verified=await resolveGarManualAddress(env,body.streetId,body.houseId);
+        const verified=await resolveGarManualAddress(env,body.streetId,body.houseId,body.street,body.house);
         const row=await env.HISTORY_DB.prepare("SELECT value_json FROM app_settings WHERE setting_key = 'delivery_zones'").first();
         const saved=row?.value_json?JSON.parse(row.value_json):null;
         const zones=Array.isArray(saved?.zones)?saved.zones:[];
@@ -3400,7 +3410,7 @@ export default {
         if(!validZones.some(zone=>deliveryPointInGeometry(point,zone?.geometry||zone))) {
           return json({ok:false,verified:false,insideZone:false,error:"Этот дом существует, но находится за пределами зоны доставки.",matchedAddress:verified.matchedAddress},422,allowedOrigin);
         }
-        const proofPayload=JSON.stringify({v:1,uid:String(user.id),sid:String(body.streetId),hid:String(body.houseId),lat:verified.point.lat,lon:verified.point.lon,exp:Math.floor(Date.now()/1000)+15*60});
+        const proofPayload=JSON.stringify({v:1,uid:String(user.id),sid:String(verified.street.id),hid:String(verified.house.id),lat:verified.point.lat,lon:verified.point.lon,exp:Math.floor(Date.now()/1000)+15*60});
         const proof=await signDeliveryProof(proofPayload,env.BOT_TOKEN);
         return json({ok:true,verified:true,insideZone:true,street:verified.street,house:verified.house,point:verified.point,matchedAddress:verified.matchedAddress,proof,proofExpiresIn:900},200,allowedOrigin);
       } catch(error) {
