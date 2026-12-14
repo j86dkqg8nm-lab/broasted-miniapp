@@ -75,3 +75,15 @@ test("Telegram webhook rejects a missing or incorrect secret token", async () =>
   }), env, ctx);
   assert.equal(response.status, 403);
 });
+
+
+test("order endpoint rejects oversized JSON bodies before parsing or storage access", async () => {
+  const oversized = JSON.stringify({ padding: "x".repeat(70 * 1024) });
+  const response = await worker.fetch(new Request("https://api.example.test/api/orders", {
+    method: "POST",
+    headers: { Origin: allowedOrigin, "Content-Type": "application/json" },
+    body: oversized
+  }), env, ctx);
+  assert.equal(response.status, 413);
+  assert.match((await response.json()).error, /слишком большой/i);
+});

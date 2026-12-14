@@ -12,6 +12,34 @@ const corsHeaders = (origin) => ({
   "Vary": "Origin"
 });
 
+const MAX_ORDER_REQUEST_BYTES = 64 * 1024;
+
+async function readJsonBodyLimited(request, maxBytes) {
+  const declaredLength = Number(request.headers.get("Content-Length"));
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) return { ok: false, tooLarge: true };
+  if (!request.body) return { ok: false, tooLarge: false };
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, tooLarge: true };
+      }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  try { return { ok: true, value: JSON.parse(new TextDecoder().decode(bytes)) }; }
+  catch { return { ok: false, tooLarge: false }; }
+}
+
 function json(data, status, origin) {
   return new Response(JSON.stringify(data), {
     status,
@@ -2857,8 +2885,12 @@ export default {
       return json({ ok: false, error: "Сервис заказов ещё не настроен" }, 503, allowedOrigin);
     }
 
-    let body;
-    try { body = await request.json(); } catch {
+    const parsedBody = await readJsonBodyLimited(request, MAX_ORDER_REQUEST_BYTES);
+    if (!parsedBody.ok) {
+      return json({ ok: false, error: parsedBody.tooLarge ? "Заказ слишком большой. Уменьшите количество данных и повторите попытку." : "Некорректные данные заказа" }, parsedBody.tooLarge ? 413 : 400, allowedOrigin);
+    }
+    const body = parsedBody.value;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
       return json({ ok: false, error: "Некорректные данные заказа" }, 400, allowedOrigin);
     }
     const idempotencyKey = String(body.idempotencyKey || "").trim();
