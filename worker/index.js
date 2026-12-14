@@ -617,7 +617,7 @@ async function saveOrder(env, order, expectedStatus = null) {
 // is still sending messages; an unconditional stale save would revert that status.
 async function saveOrderNotificationState(env, orderId, updates, clearFields = []) {
   for (let attempt = 0; attempt < 5; attempt++) {
-    const current = await getOrder(env, orderId);
+    const current = await getOrder(env, orderId, true);
     if (!current) throw new Error("Order disappeared while saving Telegram notification state");
     const next = { ...current, ...updates };
     for (const field of clearFields) delete next[field];
@@ -630,7 +630,7 @@ async function saveOrderNotificationState(env, orderId, updates, clearFields = [
   throw new Error("Order status kept changing while saving Telegram notification state");
 }
 
-async function getOrder(env, orderId) {
+async function getOrder(env, orderId, reconcileFallback = false) {
   let d1Readable = false;
   if (env.HISTORY_DB) {
     try {
@@ -643,7 +643,7 @@ async function getOrder(env, orderId) {
         try { primary = JSON.parse(row.order_json); } catch { return null; }
         // A D1 row may predate a newer KV write made while D1 was unavailable.
         // Reconcile only when the fallback carries a provably newer storage/status timestamp.
-        if (env.PHONE_BOOK) {
+        if (reconcileFallback && env.PHONE_BOOK) {
           const fallback = await env.PHONE_BOOK.get("order-fallback:" + String(orderId), "json");
           if (fallback) {
             const primaryTime = Date.parse(primary?._storageUpdatedAt || primary?.statusUpdatedAt || "");
@@ -1463,7 +1463,7 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
   const allowedStatuses = ["pending", "accepted", "preparing", "ready", "courier", "completed", "cancelled"];
   if (!allowedStatuses.includes(nextStatus)) return { ok: false, error: "Неизвестный статус заказа." };
   const key = "order:" + orderId;
-  const order = await getOrder(env, orderId);
+  const order = await getOrder(env, orderId, true);
   if (!order) return { ok: false, notFound: true, error: "Заказ не найден." };
   const current = order.status || "pending";
   const transitions = {
@@ -2205,7 +2205,7 @@ async function handleAdminApi(request, env, pathname) {
     return { status: 400, data: { ok: false, error: "Некорректный номер заказа" } };
   }
   if (pathname === "/api/admin/order") {
-    const order = await getOrder(env, orderId);
+    const order = await getOrder(env, orderId, true);
     if (!order) return { status: 404, data: { ok: false, error: "Заказ не найден" } };
     return { status: 200, data: { ok: true, order } };
   }
@@ -3195,7 +3195,7 @@ export default {
         const existing = await env.HISTORY_DB.prepare("SELECT order_id,request_hash,lease_until,order_saved FROM order_idempotency WHERE telegram_id=? AND idempotency_key=?")
           .bind(String(user.id), idempotencyKey).first();
         if (!existing || String(existing.request_hash) !== requestHash) return json({ ok: false, error: "Ключ оформления уже использован для другого состава заказа. Начните оформление заново." }, 409, allowedOrigin);
-        const existingOrder = await getOrder(env, String(existing.order_id));
+        const existingOrder = await getOrder(env, String(existing.order_id), true);
         if (existingOrder) return json({ ok: true, duplicate: true, pendingNotification: !existingOrder.adminNotificationSentAt, orderId: String(existing.order_id), total: existingOrder.total }, 200, allowedOrigin);
         if (Number(existing.order_saved || 0) === 1) return json({ ok: true, duplicate: true, orderId: String(existing.order_id) }, 200, allowedOrigin);
         if (Number(existing.lease_until || 0) > claimNow) return json({ ok: false, processing: true, error: "Этот заказ уже обрабатывается. Подождите несколько секунд и повторите проверку." }, 409, allowedOrigin);
@@ -3420,6 +3420,7 @@ export default {
     await cleanupUnusedArchiveCopies(env);
     await monitorOrderHistory(env, now).catch(error => console.error('BROASTED history monitor failed', String(error?.message || error).slice(0, 200)));
     let orderIds = [];
+    const fallbackOrderIds = new Set();
     if (env.HISTORY_DB) {
       try {
         const pending = await env.HISTORY_DB.prepare(
@@ -3436,6 +3437,7 @@ export default {
         const listed = await env.PHONE_BOOK.list({ prefix: "order-fallback:", limit: 1000, ...(cursor ? { cursor } : {}) });
         for (const entry of listed.keys || []) {
           const id = entry.name.slice("order-fallback:".length);
+          fallbackOrderIds.add(id);
           if (!orderIds.includes(id)) orderIds.push(id);
         }
         if (listed.list_complete || !listed.cursor) await env.PHONE_BOOK.delete(cursorKey);
@@ -3449,7 +3451,8 @@ export default {
     if (!Array.isArray(orderIds) || !orderIds.length) return;
     for (const orderIdFromIndex of orderIds) {
       const entry = { name: "order:" + String(orderIdFromIndex) };
-      const order = await getOrder(env, String(orderIdFromIndex));
+      const currentOrderId = String(orderIdFromIndex);
+      const order = await getOrder(env, currentOrderId, fallbackOrderIds.has(currentOrderId));
       if (!order) continue;
       const customerNotificationsDelivered = !order.telegramId || await notifyCustomerStatus(env, order);
       const adminMessageDelivered = await updateTelegramOrderMessages(env, order);
@@ -3534,7 +3537,7 @@ export default {
       for (const chatId of recipients) {
         try {
           if (!env.HISTORY_DB && await env.PHONE_BOOK.get("accepted:" + orderId)) break;
-          const current = await getOrder(env, orderId);
+          const current = await getOrder(env, orderId, fallbackOrderIds.has(String(orderId)));
           if (!current || current.status !== "pending") break;
           await telegramCall(env, "sendMessage", {
             chat_id: chatId,
