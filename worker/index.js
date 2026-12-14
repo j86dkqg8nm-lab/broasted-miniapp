@@ -428,7 +428,7 @@ async function getVerifiedPhoneRecord(env, userId) {
   return record;
 }
 
-async function saveOrder(env, order) {
+async function saveOrder(env, order, expectedStatus = null) {
   if (!order?.orderId) return false;
   const savedOrder = { ...order };
   delete savedOrder.retentionMs;
@@ -443,16 +443,24 @@ async function saveOrder(env, order) {
 
   if (env.HISTORY_DB) {
     try {
+      if (expectedStatus !== null) {
+        const result = await env.HISTORY_DB.prepare(
+          "UPDATE orders SET telegram_id=?, created_at=?, status=?, total=?, order_json=?, expires_at=?, pii_expires_at=? WHERE order_id=? AND status=?"
+        ).bind(
+          String(savedOrder.telegramId || ""), String(savedOrder.createdAt || new Date().toISOString()),
+          String(savedOrder.status || "pending"), Number(savedOrder.total) || 0, serialized,
+          savedOrder.expiresAt ? String(savedOrder.expiresAt) : null,
+          savedOrder.piiExpiresAt ? String(savedOrder.piiExpiresAt) : null,
+          orderId, String(expectedStatus)
+        ).run();
+        return Number(result.meta?.changes || 0) === 1;
+      }
       await env.HISTORY_DB.prepare(
         "INSERT INTO orders (order_id, telegram_id, created_at, status, total, order_json, expires_at, pii_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
         "ON CONFLICT(order_id) DO UPDATE SET telegram_id=excluded.telegram_id, created_at=excluded.created_at, status=excluded.status, total=excluded.total, order_json=excluded.order_json, expires_at=excluded.expires_at, pii_expires_at=excluded.pii_expires_at"
       ).bind(
-        orderId,
-        String(savedOrder.telegramId || ""),
-        String(savedOrder.createdAt || new Date().toISOString()),
-        String(savedOrder.status || "pending"),
-        Number(savedOrder.total) || 0,
-        serialized,
+        orderId, String(savedOrder.telegramId || ""), String(savedOrder.createdAt || new Date().toISOString()),
+        String(savedOrder.status || "pending"), Number(savedOrder.total) || 0, serialized,
         savedOrder.expiresAt ? String(savedOrder.expiresAt) : null,
         savedOrder.piiExpiresAt ? String(savedOrder.piiExpiresAt) : null
       ).run();
@@ -1278,17 +1286,7 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
   }
   const now = new Date().toISOString();
   let releasedStock = [];
-  if (nextStatus === "cancelled" && !order.stockReleased && Array.isArray(order.stockReservations) && order.stockReservations.length) {
-    try {
-      const released = await adjustOrderStock(env, order.stockReservations, 1);
-      if (released === null) return { ok: false, error: "Не удалось вернуть остатки после отмены. Повторите попытку." };
-      releasedStock = released;
-      order.stockReleased = true;
-    } catch (error) {
-      console.error("BROASTED stock release failed:", String(error?.message || error).slice(0, 180));
-      return { ok: false, error: "Не удалось обновить остатки товара. Повторите попытку." };
-    }
-  }
+  const previousOrder = JSON.parse(JSON.stringify(order));
   order.status = nextStatus;
   order.statusUpdatedAt = now;
   if (["completed", "cancelled"].includes(nextStatus) && !order.piiExpiresAt) {
@@ -1325,14 +1323,26 @@ async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget =
       console.warn("BROASTED accepted marker skipped:", String(error?.name || "Error"));
     }
   }
-  try {
-    await saveOrder(env, order);
-  } catch (error) {
-    if (releasedStock.length) {
-      try { await adjustOrderStock(env, releasedStock, -1); }
-      catch (rollbackError) { console.error("BROASTED stock rollback after failed cancellation save:", String(rollbackError?.message || rollbackError).slice(0, 180)); }
+  let statusSaved = false;
+  try { statusSaved = await saveOrder(env, order, current); }
+  catch (error) { console.error("BROASTED conditional status update failed:", String(error?.message || error).slice(0, 180)); }
+  if (!statusSaved) return { ok: false, conflict: true, error: "Статус заказа уже изменился. Обновите список заказов." };
+  if (nextStatus === "cancelled" && !order.stockReleased && Array.isArray(order.stockReservations) && order.stockReservations.length) {
+    try {
+      const released = await adjustOrderStock(env, order.stockReservations, 1);
+      if (released === null) throw new Error("Stock release rejected");
+      releasedStock = released;
+      order.stockReleased = true;
+      if (!(await saveOrder(env, order, nextStatus))) throw new Error("Could not persist stock release marker");
+    } catch (error) {
+      if (releasedStock.length) {
+        try { await adjustOrderStock(env, releasedStock, -1); }
+        catch (rollbackError) { console.error("BROASTED stock rollback after cancellation release failure:", String(rollbackError?.message || rollbackError).slice(0, 180)); }
+      }
+      const restored = await saveOrder(env, previousOrder, nextStatus).catch(() => false);
+      console.error("BROASTED stock release failed; status rollback:", String(error?.message || error).slice(0, 180), "restored:", restored);
+      return { ok: false, error: "Не удалось вернуть остатки после отмены. Статус заказа восстановлен; повторите попытку." };
     }
-    return { ok: false, error: "Не удалось сохранить статус заказа. Остатки не должны были измениться." };
   }
   let archiveConfirmed = false;
   const customerNotificationsDelivered = await notifyCustomerStatus(env, order);
@@ -2788,6 +2798,10 @@ export default {
     try { body = await request.json(); } catch {
       return json({ ok: false, error: "Некорректные данные заказа" }, 400, allowedOrigin);
     }
+    const idempotencyKey = String(body.idempotencyKey || "").trim();
+    if (!/^[A-Za-z0-9_-]{16,100}$/.test(idempotencyKey)) {
+      return json({ ok: false, error: "Не удалось подтвердить попытку оформления. Обновите приложение и повторите заказ." }, 400, allowedOrigin);
+    }
     // BROASTED is currently in an explicit demo-payment phase. Never accept an order
     // through the API unless the customer has passed the visible demo confirmation step.
     if (body.demoPaymentConfirmed !== true || body.paymentMode !== "demo") {
@@ -2939,7 +2953,34 @@ export default {
       total += product.price * qty;
     }
 
+    if (!env.HISTORY_DB) return json({ ok: false, error: "Защита от повторного заказа временно недоступна. Попробуйте позже." }, 503, allowedOrigin);
+    const requestFingerprint = JSON.stringify({ telegramId: String(user.id), customer, phone, address, comment, mode, pickupTime, deliveryPoint, items, total });
+    const requestHash = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(requestFingerprint))));
     const orderId = "BR-" + crypto.randomUUID().replace(/-/g, "").slice(0, 8).toUpperCase();
+    const claimNow = Date.now();
+    try {
+      await env.HISTORY_DB.prepare("CREATE TABLE IF NOT EXISTS order_idempotency (telegram_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, order_id TEXT NOT NULL, request_hash TEXT NOT NULL, created_at TEXT NOT NULL, lease_until INTEGER NOT NULL, PRIMARY KEY (telegram_id, idempotency_key))").run();
+      const inserted = await env.HISTORY_DB.prepare("INSERT OR IGNORE INTO order_idempotency (telegram_id,idempotency_key,order_id,request_hash,created_at,lease_until) VALUES (?,?,?,?,?,?)")
+        .bind(String(user.id), idempotencyKey, orderId, requestHash, new Date(claimNow).toISOString(), claimNow + 120000).run();
+      if (Number(inserted.meta?.changes || 0) !== 1) {
+        const existing = await env.HISTORY_DB.prepare("SELECT order_id,request_hash,lease_until FROM order_idempotency WHERE telegram_id=? AND idempotency_key=?")
+          .bind(String(user.id), idempotencyKey).first();
+        if (!existing || String(existing.request_hash) !== requestHash) return json({ ok: false, error: "Ключ оформления уже использован для другого состава заказа. Начните оформление заново." }, 409, allowedOrigin);
+        const existingOrder = await getOrder(env, String(existing.order_id));
+        if (existingOrder) return json({ ok: true, duplicate: true, pendingNotification: !existingOrder.adminNotificationSentAt, orderId: String(existing.order_id), total: existingOrder.total }, 200, allowedOrigin);
+        if (Number(existing.lease_until || 0) > claimNow) return json({ ok: false, processing: true, error: "Этот заказ уже обрабатывается. Подождите несколько секунд и повторите проверку." }, 409, allowedOrigin);
+        const reclaimed = await env.HISTORY_DB.prepare("UPDATE order_idempotency SET order_id=?,created_at=?,lease_until=? WHERE telegram_id=? AND idempotency_key=? AND request_hash=? AND lease_until<=?")
+          .bind(orderId, new Date(claimNow).toISOString(), claimNow + 120000, String(user.id), idempotencyKey, requestHash, claimNow).run();
+        if (Number(reclaimed.meta?.changes || 0) !== 1) return json({ ok: false, processing: true, error: "Этот заказ уже обрабатывается. Подождите несколько секунд и повторите проверку." }, 409, allowedOrigin);
+      }
+    } catch (error) {
+      console.error("BROASTED idempotency claim failed:", String(error?.message || error).slice(0, 180));
+      return json({ ok: false, error: "Не удалось защитить заказ от повторной отправки. Попробуйте позже." }, 503, allowedOrigin);
+    }
+    const releaseIdempotencyClaim = async () => {
+      try { await env.HISTORY_DB.prepare("DELETE FROM order_idempotency WHERE telegram_id=? AND idempotency_key=? AND order_id=?").bind(String(user.id), idempotencyKey, orderId).run(); }
+      catch (error) { console.warn("BROASTED idempotency claim cleanup deferred:", String(error?.message || error).slice(0, 120)); }
+    };
     const lines = items.map(item =>
       "• " + escapeHtml(item.name) + " × " + item.qty + " — " + (item.price * item.qty).toLocaleString("ru-RU") + " ₽"
     ).join("\n");
@@ -2985,11 +3026,13 @@ export default {
       try {
         const reserved = await adjustOrderStock(env, stockToReserve, -1);
         if (reserved === null) {
+          await releaseIdempotencyClaim();
           return json({ ok: false, error: "Остаток одной из позиций уже изменился. Обновите меню и повторите заказ." }, 409, allowedOrigin);
         }
         stockReservations = reserved;
       } catch (error) {
         console.error("BROASTED stock reservation failed:", String(error?.message || error).slice(0, 180));
+        await releaseIdempotencyClaim();
         return json({ ok: false, error: "Не удалось проверить и зарезервировать остатки. Попробуйте ещё раз." }, 503, allowedOrigin);
       }
     }
@@ -3012,6 +3055,7 @@ export default {
         try { await adjustOrderStock(env, stockReservations, 1); }
         catch (rollbackError) { console.error("BROASTED stock rollback after failed order save:", String(rollbackError?.message || rollbackError).slice(0, 180)); }
       }
+      await releaseIdempotencyClaim();
       throw error;
     }
 
