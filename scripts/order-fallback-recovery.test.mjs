@@ -323,7 +323,7 @@ test("customer notification does not misclassify a persistence failure as Telegr
 
 const safeOrderSource = extractBetween(
   "async function runScheduledOrderSafely(orderId, processOrder)",
-  "\\nexport default"
+  "\nexport default"
 );
 
 test("one scheduled order failure does not stop processing later orders", async () => {
