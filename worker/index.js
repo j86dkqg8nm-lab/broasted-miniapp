@@ -466,6 +466,8 @@ async function saveOrder(env, order, expectedStatus = null) {
       ).run();
       return true;
     } catch (d1Error) {
+      // Compare-and-swap updates must never fall back to an unconditional KV write.
+      if (expectedStatus !== null) throw new Error("Conditional status update requires D1 availability.");
       // D1 unavailable/quota-limited: fall back to the already-bound KV namespace.
       // Do not acknowledge the order unless this fallback write succeeds.
       try {
