@@ -680,18 +680,21 @@ async function getOrder(env, orderId, reconcileFallback = false) {
     }
   }
   if (!env.PHONE_BOOK) return null;
+  let fallbackOrder;
   try {
-    const fallbackOrder = await env.PHONE_BOOK.get("order-fallback:" + String(orderId), "json");
-    if (fallbackOrder && d1Readable && env.HISTORY_DB) {
-      // D1 is responsive again: replay this fallback record into the primary store.
-      await saveOrder(env, fallbackOrder);
-      await env.PHONE_BOOK.delete("order-fallback:" + String(orderId)).catch(() => {});
-    }
-    return fallbackOrder;
+    fallbackOrder = await env.PHONE_BOOK.get("order-fallback:" + String(orderId), "json");
   } catch (kvError) {
     console.error("BROASTED order read failed in KV:", String(kvError?.name || "KVError"));
     throw new Error("Не удалось прочитать заказ из доступных хранилищ.");
   }
+  if (fallbackOrder && d1Readable && env.HISTORY_DB) {
+    // D1 is responsive again: replay this fallback record into the primary store.
+    // Keep persistence errors distinct from KV read errors; saveOrder only clears
+    // the fallback after D1 confirms the write.
+    await saveOrder(env, fallbackOrder);
+    await env.PHONE_BOOK.delete("order-fallback:" + String(orderId)).catch(() => {});
+  }
+  return fallbackOrder;
 }
 
 async function cleanupLegacyCustomerPhoneRecords(env) {
