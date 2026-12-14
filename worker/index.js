@@ -3553,7 +3553,7 @@ export default {
         }
       }
       // Persist both successful sends and failures so a silent Telegram/API error is diagnosable.
-      const current = await getOrder(env, orderId);
+      const current = await getOrder(env, orderId, fallbackOrderIds.has(String(orderId)));
       if (current && current.status === "pending" && (env.HISTORY_DB || !(await env.PHONE_BOOK.get("accepted:" + orderId)))) {
         current.lastReminderAttemptAt = now;
         if (delivered) {
