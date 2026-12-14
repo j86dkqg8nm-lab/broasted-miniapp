@@ -2204,7 +2204,7 @@ async function handleAdminApi(request, env, pathname) {
       .bind("state:"+state,JSON.stringify(String(user.id)),Date.now()+10*60*1000).run();
     const redirectUri="https://broasted-orders-api.j86dkqg8nm.workers.dev/api/google-drive/callback";
     const params=new URLSearchParams({client_id:env.GOOGLE_CLIENT_ID,redirect_uri:redirectUri,response_type:"code",
-      scope:"https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/spreadsheets",access_type:"offline",prompt:"consent",state});
+      scope:"https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/spreadsheets",access_type:"offline",prompt:"consent",state});
     return {status:200,data:{ok:true,authUrl:"https://accounts.google.com/o/oauth2/v2/auth?"+params.toString()}};
   }
   if (pathname === "/api/admin/google-drive/archive") {
