@@ -828,6 +828,11 @@ test("stop-list writes and checkout availability checks are serialized in D1", (
   assert.match(schema, /ADD COLUMN stopped_products_json TEXT NOT NULL DEFAULT '\{\}'/);
   assert.match(schema, /stoplist-d1-v1/);
   assert.match(schema, /shared:stoplist/);
+  assert.match(schema, /SELECT menu_id FROM menu_metadata WHERE menu_id='shared'/);
+  assert.match(schema, /UPDATE menu_metadata SET stopped_products_json=\?[\s\S]*NOT EXISTS/);
+  assert.match(schema, /INSERT OR IGNORE INTO menu_schema_migrations[\s\S]*SELECT \?, \? WHERE EXISTS/);
+  assert.ok(schema.indexOf('UPDATE menu_metadata SET stopped_products_json') < schema.indexOf('INSERT OR IGNORE INTO menu_schema_migrations'));
+  assert.doesNotMatch(schema, /PHONE_BOOK\.get\("shared:stoplist", "json"\)\.catch/);
 
   const stopStart = source.indexOf('if (pathname === "/api/admin/stoplist")');
   const stopEnd = source.indexOf('if (pathname === "/api/admin/optimize-menu-images")', stopStart);
@@ -848,6 +853,16 @@ test("stop-list writes and checkout availability checks are serialized in D1", (
   assert.match(saveOrder, /json_type\(stopped_products_json, \?\)/);
   assert.match(saveOrder, /UPDATE order_idempotency SET order_saved=2[\s\S]*stoplistCheck/);
   assert.match(saveOrder, /await env\.HISTORY_DB\.batch\(statements\)/);
+
+  const publicMenuStart = source.indexOf('if (url.pathname === "/api/menu" && request.method === "GET")');
+  const publicMenuEnd = source.indexOf('if ((url.pathname === "/api/admin/work-mode"', publicMenuStart);
+  const publicMenu = source.slice(publicMenuStart, publicMenuEnd);
+  assert.match(publicMenu, /menu stop-list read failed/);
+  assert.match(publicMenu, /}, 503, allowedOrigin/);
+  const stopReadStart = publicMenu.indexOf("let stoppedProducts = {};");
+  const stopReadEnd = publicMenu.indexOf("const workModeRow", stopReadStart);
+  const stopRead = publicMenu.slice(stopReadStart, stopReadEnd);
+  assert.doesNotMatch(stopRead, /catch \{\s*\}/);
 
   const checkoutStart = source.indexOf('const idempotencyKey = String(body.idempotencyKey || "").trim();');
   const checkout = source.slice(checkoutStart, source.indexOf("await notifyCustomerOrderCreated", checkoutStart));
