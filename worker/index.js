@@ -190,7 +190,17 @@ async function googleDriveArchiveOrders(env, extraOrders = []) {
 
   if (!csvText.trim()) csvText = "\uFEFF" + header + "\r\n";
   const parsedMaster = googleParseCsv(csvText.replace(/^\uFEFF/, ""));
+  // Google Drive is a separate copy of order history: redact customer PII from
+  // every existing CSV row as well as from new rows, so the 24-hour D1 cleanup
+  // policy is not bypassed by the archive.
   let csvChanged = false;
+  for (let i = 1; i < parsedMaster.length; i++) {
+    const row = parsedMaster[i];
+    while (row.length < 16) row.push("");
+    for (const index of [13, 14, 15]) {
+      if (row[index] !== "") { row[index] = ""; csvChanged = true; }
+    }
+  }
   for (let i = 1; i < parsedMaster.length; i++) {
     if (parsedMaster[i].length > 1) {
       const localDate = googleMoscowDate(parsedMaster[i][1]);
@@ -203,7 +213,7 @@ async function googleDriveArchiveOrders(env, extraOrders = []) {
   const newLines = [];
   for (const order of newOrders) for (const item of Array.isArray(order.items) ? order.items : []) newLines.push([
     order.orderId, googleMoscowDate(order.createdAt), order.status, order.mode, order.pickupTime, item.id, item.name, item.qty, item.price,
-    (Number(item.qty) || 0) * (Number(item.price) || 0), order.total, order.paymentMode, order.paymentStatus, order.phone, order.customer, order.telegramId
+    (Number(item.qty) || 0) * (Number(item.price) || 0), order.total, order.paymentMode, order.paymentStatus, "", "", ""
   ].map(googleCsvCell).join(","));
   if (newLines.length) csvText = csvText.replace(/\s*$/, "") + "\r\n" + newLines.join("\r\n") + "\r\n";
 
