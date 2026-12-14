@@ -1625,7 +1625,7 @@ async function saveOrderWithStockReservation(env, order, reservations, userId, i
   const stopBindings = [];
   const nowMs = Date.now();
   for (const productId of [...new Set(stoplistProductIds.map(String))]) {
-    if (!/^\\d+$/.test(productId)) throw new Error("Invalid stop-list product ID");
+    if (!/^\d+$/.test(productId)) throw new Error("Invalid stop-list product ID");
     const path = '$."' + productId + '"';
     const untilPath = path + '.until';
     stopChecks.push("(json_type(stopped_products_json, ?) IS NULL OR (json_type(stopped_products_json, ?)='object' AND json_type(stopped_products_json, ?)='integer' AND CAST(json_extract(stopped_products_json, ?) AS INTEGER) <= ?))");
