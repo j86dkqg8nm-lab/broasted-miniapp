@@ -428,7 +428,7 @@ test("tracked-stock checkout atomically reserves stock and persists the order in
   const checkoutStart = source.indexOf("const stockToReserve = Object.entries(requestedQuantities)");
   const checkoutEnd = source.indexOf("const customerOrderMessage =", checkoutStart);
   const checkout = source.slice(checkoutStart, checkoutEnd);
-  assert.match(checkout, /saveOrderWithStockReservation\(env, orderRecord, stockReservations, user\.id, idempotencyKey\)/);
+  assert.match(checkout, /saveOrderWithStockReservation\(\s*env, orderRecord, stockReservations, user\.id, idempotencyKey, Object\.keys\(requestedQuantities\)\s*\)/);
   assert.doesNotMatch(checkout, /adjustOrderStock\(env, stockToReserve, -1\)/);
 });
 
