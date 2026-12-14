@@ -165,6 +165,15 @@ test("expired order PII cleanup removes precise delivery coordinates and address
   assert.match(cleanup, /"phone"/);
 });
 
+test("expired order PII cleanup does not retain completed orders because another order is active", () => {
+  const start = source.indexOf("async function cleanupExpiredOrderPii(env, now)");
+  const end = source.indexOf("\nasync function cleanupExpiredTestOrders", start);
+  const cleanup = source.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  assert.match(cleanup, /WHERE pii_expires_at IS NOT NULL AND pii_expires_at <= \? LIMIT 100/);
+  assert.doesNotMatch(cleanup, /NOT EXISTS \(SELECT 1 FROM orders active/);
+});
+
 test("scheduled worker runs expired order PII redaction after expiry migration", () => {
   const migration = source.indexOf("await migrateOrderPiiRetention(env)");
   const cleanup = source.indexOf("await cleanupExpiredOrderPii(env, now)", migration);
