@@ -62,7 +62,9 @@ test("admin access endpoint denies a request without valid Telegram initData", a
     body: JSON.stringify({ initData: "" })
   }), env, ctx);
   assert.equal(response.status, 403);
-  assert.equal((await response.json()).allowed, false);
+  const body = await response.json();
+  assert.equal(body.ok, false);
+  assert.match(body.error, /доступ|доступа/i);
 });
 
 test("Telegram webhook rejects a missing or incorrect secret token", async () => {
