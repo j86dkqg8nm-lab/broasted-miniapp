@@ -706,6 +706,16 @@ async function getOrder(env, orderId, reconcileFallback = false) {
         try { primary = JSON.parse(row.order_json); } catch { return null; }
         // A D1 row may predate a newer KV write made while D1 was unavailable.
         // Reconcile only when the fallback carries a provably newer storage/status timestamp.
+        if (primary?.piiRedactedAt) {
+          // A redacted D1 record is an irreversible privacy boundary. Never let
+          // an older KV fallback restore customer-identifying fields into it.
+          if (reconcileFallback && env.PHONE_BOOK) {
+            await env.PHONE_BOOK.delete("order-fallback:" + String(orderId)).catch(error =>
+              console.warn("BROASTED redacted order fallback cleanup deferred:", String(error?.name || "KVError"))
+            );
+          }
+          return primary;
+        }
         if (reconcileFallback && env.PHONE_BOOK) {
           const fallback = await env.PHONE_BOOK.get("order-fallback:" + String(orderId), "json");
           if (fallback) {
@@ -829,14 +839,17 @@ async function archiveAndDeleteOrders(env, rows) {
     if (row.telegram_id) customerIds.add(String(row.telegram_id));
   }
   if (!ids.length) return { deleted: 0, sizeBytes: null };
+  // Remove every KV copy before deleting the canonical D1 rows. If KV
+  // cleanup fails, abort while D1 still preserves the order for a later retry.
+  for (const orderId of ids) {
+    for (const key of ["order:" + orderId, "order-fallback:" + orderId, "accepted:" + orderId, "orders:archive:" + orderId]) {
+      await env.PHONE_BOOK.delete(key);
+    }
+  }
   const placeholders = ids.map(() => "?").join(",");
   const deletion = await env.HISTORY_DB.prepare(
     "DELETE FROM orders WHERE order_id IN (" + placeholders + ")"
   ).bind(...ids).run();
-  for (const orderId of ids) {
-    await env.PHONE_BOOK.delete("order:" + orderId);
-    await env.PHONE_BOOK.delete("accepted:" + orderId);
-  }
   const globalIndex = await env.PHONE_BOOK.get("orders:index", "json");
   if (Array.isArray(globalIndex)) {
     const removed = new Set(ids);
