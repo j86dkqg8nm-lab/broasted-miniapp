@@ -799,3 +799,21 @@ test("concurrent cancellation retries return tracked inventory exactly once", as
   assert.equal(order.stockReleased,true);
   assert.ok(results.every(result=>result.stockReleased===true));
 });
+
+
+test("admin stock edits cannot overwrite concurrent checkout reservations", () => {
+  const stockStart = source.indexOf('if (pathname === "/api/admin/stock")');
+  const stockEnd = source.indexOf('if (pathname === "/api/admin/stoplist")', stockStart);
+  assert.ok(stockStart >= 0 && stockEnd > stockStart);
+  const stockHandler = source.slice(stockStart, stockEnd);
+  assert.match(stockHandler, /UPDATE menu_metadata SET product_stocks_json=json_set/);
+  assert.match(stockHandler, /json_remove\(product_stocks_json, \?\)/);
+  assert.doesNotMatch(stockHandler, /saveSharedMenu\(env, \{ \.\.\.menu, productStocks: stocks \}\)/);
+
+  const menuSave = source.slice(source.indexOf('if (pathname === "/api/admin/menu")'), source.indexOf('if (pathname === "/api/admin/orders")'));
+  assert.match(menuSave, /saveSharedMenu\(env, JSON\.parse\(value\), \{ preserveProductStocks: true \}\)/);
+  const saveStart = source.indexOf("async function saveSharedMenu(env, menu, options = {})");
+  const saveEnd = source.indexOf("\nasync function getSharedMenu", saveStart);
+  const saveHelper = source.slice(saveStart, saveEnd);
+  assert.match(saveHelper, /product_stocks_json=menu_metadata\.product_stocks_json/);
+});
