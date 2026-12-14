@@ -317,3 +317,15 @@ test("scheduled processing prioritizes active orders before terminal history", (
   assert.ok(source.includes("for (const orderIdFromIndex of orderIds) {"));
   assert.ok(!source.includes("for (const orderIdFromIndex of orderIds.slice(-1000)"));
 });
+
+
+test("scheduled fallback order queue paginates KV results across cron runs", () => {
+  const start = source.indexOf("async scheduled");
+  const end = source.indexOf("\n  },\n};", start);
+  const scheduled = source.slice(start, end > start ? end : undefined);
+  assert.ok(start >= 0);
+  assert.match(scheduled, /const cursorKey = "scheduler:order-fallback-cursor"/);
+  assert.match(scheduled, /PHONE_BOOK\.list\(\{ prefix: "order-fallback:", limit: 1000, \...\(cursor \? \{ cursor \} : \{\}\) \}\)/);
+  assert.match(scheduled, /listed\.list_complete \|\| !listed\.cursor/);
+  assert.match(scheduled, /PHONE_BOOK\.put\(cursorKey, listed\.cursor/);
+});
