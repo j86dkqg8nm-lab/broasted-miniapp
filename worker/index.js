@@ -1719,7 +1719,7 @@ async function releaseCancelledOrderStock(env, order) {
     return updated;
   }
 
-  const token = new Date().toISOString() + "#" + crypto.randomUUID();
+  const token = new Date().toISOString();
   const setParts = [];
   const setBindings = [];
   const whereParts = [];
