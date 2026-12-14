@@ -158,7 +158,7 @@ function normalizeGarSearch(value) {
   return String(value || "").toLocaleLowerCase("ru")
     .replace(/ё/g, "е")
     .replace(/[.,;:()"'«»]/g, " ")
-    .replace(/\\s+/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
 }
 
