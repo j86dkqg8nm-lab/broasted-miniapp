@@ -2001,20 +2001,20 @@ async function ensureSharedMenuSchema(env) {
   await env.HISTORY_DB.prepare(
     "CREATE TABLE IF NOT EXISTS menu_metadata (menu_id TEXT PRIMARY KEY, categories_json TEXT NOT NULL, product_stocks_json TEXT NOT NULL, updated_at TEXT NOT NULL)"
   ).run();
-  const columns = await env.HISTORY_DB.prepare("PRAGMA table_info(menu_metadata)").all();
-  if (!(columns.results || []).some(column => String(column.name) === "stopped_products_json")) {
-    try {
-      await env.HISTORY_DB.prepare("ALTER TABLE menu_metadata ADD COLUMN stopped_products_json TEXT NOT NULL DEFAULT '{}'").run();
-    } catch (error) {
-      if (!/duplicate column/i.test(String(error?.message || error))) throw error;
-    }
-  }
   await env.HISTORY_DB.prepare(
     "CREATE TABLE IF NOT EXISTS menu_schema_migrations (migration_key TEXT PRIMARY KEY, completed_at TEXT NOT NULL)"
   ).run();
   const migrationKey = "stoplist-d1-v1";
   const existingMigration = await env.HISTORY_DB.prepare("SELECT migration_key FROM menu_schema_migrations WHERE migration_key=?").bind(migrationKey).first();
   if (!existingMigration) {
+    const columns = await env.HISTORY_DB.prepare("PRAGMA table_info(menu_metadata)").all();
+    if (!(columns.results || []).some(column => String(column.name) === "stopped_products_json")) {
+      try {
+        await env.HISTORY_DB.prepare("ALTER TABLE menu_metadata ADD COLUMN stopped_products_json TEXT NOT NULL DEFAULT '{}'").run();
+      } catch (error) {
+        if (!/duplicate column/i.test(String(error?.message || error))) throw error;
+      }
+    }
     const migrationToken = crypto.randomUUID();
     const legacyStoplist = await env.PHONE_BOOK.get("shared:stoplist", "json").catch(() => ({})) || {};
     await env.HISTORY_DB.batch([
