@@ -289,10 +289,10 @@ test("delivery multipolygon accepts points only inside one of its component poly
 
 test("initial Telegram notification metadata cannot overwrite a fast admin status transition", () => {
   const helperStart = source.indexOf("async function saveOrderNotificationState(env, orderId, updates, clearFields = [])");
-  const helperEnd = source.indexOf("\nasync function getOrder(env, orderId)", helperStart);
+  const helperEnd = source.indexOf("\nasync function getOrder(env, orderId, reconcileFallback = false)", helperStart);
   assert.ok(helperStart >= 0 && helperEnd > helperStart);
   const helper = source.slice(helperStart, helperEnd);
-  assert.match(helper, /const current = await getOrder\(env, orderId\)/);
+  assert.match(helper, /const current = await getOrder\(env, orderId, true\)/);
   assert.match(helper, /saveOrder\(env, next, current\.status\)/);
   assert.match(helper, /attempt < 5/);
   assert.match(helper, /if \(!env\.HISTORY_DB\)/);
@@ -336,11 +336,24 @@ test("order persistence timestamps and reconciles a newer KV fallback after D1 r
   assert.match(save, /_storageUpdatedAt: new Date\(\)\.toISOString\(\)/);
   assert.match(save, /if \(changed\) await clearFallback\(\)/);
   assert.match(save, /await clearFallback\(\);\s*return true;/);
-  const readStart = source.indexOf("async function getOrder(env, orderId)");
+  const readStart = source.indexOf("async function getOrder(env, orderId, reconcileFallback = false)");
   const readEnd = source.indexOf("\nasync function cleanupLegacyCustomerPhoneRecords", readStart);
   const read = source.slice(readStart, readEnd);
   assert.match(read, /PHONE_BOOK\.get\("order-fallback:" \+ String\(orderId\), "json"\)/);
   assert.match(read, /fallbackTime > primaryTime/);
   assert.match(read, /await saveOrder\(env, fallback\)/);
   assert.ok(read.includes('env.PHONE_BOOK.delete("order-fallback:" + String(orderId))'));
+});
+
+test("D1 order reads avoid KV fallback probes unless reconciliation is requested", () => {
+  const readStart = source.indexOf("async function getOrder(env, orderId, reconcileFallback = false)");
+  const readEnd = source.indexOf("\nasync function cleanupLegacyCustomerPhoneRecords", readStart);
+  const read = source.slice(readStart, readEnd);
+  assert.match(read, /if \(reconcileFallback && env\.PHONE_BOOK\)/);
+  assert.match(read, /PHONE_BOOK\.get\("order-fallback:" \+ String\(orderId\), "json"\)/);
+  const scheduledStart = source.indexOf("async scheduled(controller, env, ctx)");
+  const scheduled = source.slice(scheduledStart);
+  assert.match(scheduled, /const fallbackOrderIds = new Set\(\)/);
+  assert.match(scheduled, /fallbackOrderIds\.add\(id\)/);
+  assert.match(scheduled, /getOrder\(env, currentOrderId, fallbackOrderIds\.has\(currentOrderId\)\)/);
 });
