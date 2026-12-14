@@ -98,11 +98,17 @@ placeOrderButton.addEventListener("click",async()=>{
  if(!(await openDemoPayment(total)))return;
  orderSubmissionInProgress=true;placeOrderButton.disabled=true;
  try{
-  const response=await fetch(REGISTRATION_API+"/api/orders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData,customer:customer.value.trim(),phone:phone.value.trim(),address:orderAddress,deliveryAddress,deliveryPoint:selectedDeliveryPoint,comment:[comment.value.trim(),deliveryAddress?.comment||""].filter(Boolean).join(" · "),mode,pickupTime:requestedPickupTime,paymentMode:"demo",demoPaymentConfirmed:true,items:items.map(item=>({id:item.id,qty:item.qty}))})});
+  let idempotencyKey="";
+  try {
+   idempotencyKey=localStorage.getItem("broasted:order-idempotency-key")||"";
+   if(!/^[A-Za-z0-9_-]{16,100}$/.test(idempotencyKey)){idempotencyKey=crypto.randomUUID();localStorage.setItem("broasted:order-idempotency-key",idempotencyKey);}
+  } catch { idempotencyKey=crypto.randomUUID(); }
+  const response=await fetch(REGISTRATION_API+"/api/orders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData,idempotencyKey,customer:customer.value.trim(),phone:phone.value.trim(),address:orderAddress,deliveryAddress,deliveryPoint:selectedDeliveryPoint,comment:[comment.value.trim(),deliveryAddress?.comment||""].filter(Boolean).join(" · "),mode,pickupTime:requestedPickupTime,paymentMode:"demo",demoPaymentConfirmed:true,items:items.map(item=>({id:item.id,qty:item.qty}))})});
   const result=await response.json().catch(()=>({}));
   if(result.pendingNotification&&result.orderId){serverOrderId=result.orderId;window.__broastedOrderNotificationPending=true;}
   else if(!response.ok||!result.ok)throw new Error(result.error||"Сервер не смог отправить заказ.");
   else{serverOrderId=result.orderId;window.__broastedOrderNotificationPending=false;}
+  if(serverOrderId){try{localStorage.removeItem("broasted:order-idempotency-key");}catch{}}
  }catch(error){
   const message=String(error?.message||"");
   if(message.includes("Сначала подтвердите свой номер через Telegram")){
