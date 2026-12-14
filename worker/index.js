@@ -2610,6 +2610,30 @@ async function runScheduledOrderSafely(orderId, processOrder) {
   }
 }
 
+async function processSourceBackupRequest(env) {
+  let sourceBackupRequest = null;
+  try {
+    sourceBackupRequest = await env.PHONE_BOOK.get("google-drive:source-backup-requested");
+  } catch (error) {
+    console.error(
+      "BROASTED source backup request check deferred; scheduled order processing will continue:",
+      String(error?.message || error).slice(0, 180)
+    );
+    return;
+  }
+  if (sourceBackupRequest !== "1") return;
+  try {
+    const backup = await googleDriveSourceBackup(env);
+    await env.PHONE_BOOK.put("google-drive:source-backup-result", JSON.stringify({at:new Date().toISOString(),ok:true,...backup}), {expirationTtl: 7 * 86400});
+    // Keep the request queued until the backup and its success receipt are saved.
+    await env.PHONE_BOOK.delete("google-drive:source-backup-requested").catch(() => {});
+  } catch (error) {
+    const message = String(error?.message || error).slice(0, 300);
+    await env.PHONE_BOOK.put("google-drive:source-backup-result", JSON.stringify({at:new Date().toISOString(),ok:false,error:message}), {expirationTtl: 7 * 86400}).catch(() => {});
+    console.error("BROASTED source backup failed; request remains queued for retry:", message.slice(0, 180));
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -3474,19 +3498,7 @@ export default {
     if (!env.PHONE_BOOK || !env.BOT_TOKEN) return;
     const now = Date.now();
     try { await env.PHONE_BOOK.put("google-drive:cron-last-run", JSON.stringify({at:new Date(now).toISOString(), cron:controller?.cron || ""}), {expirationTtl: 7 * 86400}); } catch {}
-    const sourceBackupRequest = await env.PHONE_BOOK.get("google-drive:source-backup-requested");
-    if (sourceBackupRequest === "1") {
-      try {
-        const backup = await googleDriveSourceBackup(env);
-        await env.PHONE_BOOK.put("google-drive:source-backup-result", JSON.stringify({at:new Date().toISOString(),ok:true,...backup}), {expirationTtl: 7 * 86400});
-        // Keep the request queued until the backup and its success receipt are saved.
-        await env.PHONE_BOOK.delete("google-drive:source-backup-requested").catch(() => {});
-      } catch (error) {
-        const message = String(error?.message || error).slice(0, 300);
-        await env.PHONE_BOOK.put("google-drive:source-backup-result", JSON.stringify({at:new Date().toISOString(),ok:false,error:message}), {expirationTtl: 7 * 86400}).catch(() => {});
-        console.error("BROASTED source backup failed; request remains queued for retry:", message.slice(0, 180));
-      }
-    }
+    await processSourceBackupRequest(env);
     // Keep an off-site Excel snapshot every 15 minutes once the owner has connected Drive.
     if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.HISTORY_DB) {
       try {

@@ -387,3 +387,33 @@ test("archive cleanup KV flag read failure is contained and does not escape the 
   assert.match(warnings.join(" "), /legacy archive cleanup deferred/);
   assert.match(warnings.join(" "), /simulated KV read outage/);
 });
+
+const sourceBackupRequestSource = extractBetween(
+  "async function processSourceBackupRequest(env)",
+  "\nexport default"
+);
+
+test("source backup flag KV read failure does not abort scheduled processing", async () => {
+  let backupCalls = 0;
+  const errors = [];
+  const originalError = console.error;
+  console.error = (...args) => errors.push(args.join(" "));
+  const processSourceBackupRequest = new Function(
+    "googleDriveSourceBackup",
+    sourceBackupRequestSource + "; return processSourceBackupRequest;"
+  )(async () => { backupCalls++; });
+  try {
+    await processSourceBackupRequest({
+      PHONE_BOOK: {
+        async get() { throw new Error("simulated source flag KV outage"); }
+      }
+    });
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.equal(backupCalls, 0, "backup should not run when its request flag cannot be read");
+  assert.match(errors.join(" "), /source backup request check deferred/);
+  assert.match(errors.join(" "), /scheduled order processing will continue/);
+  assert.match(errors.join(" "), /simulated source flag KV outage/);
+});
