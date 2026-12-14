@@ -996,7 +996,7 @@ async function cleanupExpiredOrderPii(env, now) {
   for (const row of rows.results || []) {
     let order;
     try { order = JSON.parse(row.order_json || "{}"); } catch { order = {}; }
-    for (const field of ["customer", "phone", "address", "comment", "message", "adminChatIds", "telegramId", "chatId", "messageId", "messageTargets", "orderUrl"]) {
+    for (const field of ["customer", "phone", "address", "deliveryPoint", "deliveryDetails", "comment", "message", "adminChatIds", "telegramId", "chatId", "messageId", "messageTargets", "orderUrl"]) {
       delete order[field];
     }
     order.piiRedactedAt = new Date(now).toISOString();
