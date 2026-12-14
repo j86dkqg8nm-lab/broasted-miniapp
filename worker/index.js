@@ -2236,9 +2236,13 @@ async function handleAdminApi(request, env, pathname) {
         kbju: String(product.kbju || ""), weight: String(product.w || ""),
         weightUnit: String(product.wu || "г")
       }));
-      const stopList = env.PHONE_BOOK
-        ? await env.PHONE_BOOK.get("shared:stoplist", "json").catch(() => ({}))
-        : {};
+      let stopList = {};
+      if (env.HISTORY_DB) {
+        const stopRow = await env.HISTORY_DB.prepare("SELECT stopped_products_json FROM menu_metadata WHERE menu_id='shared'").first();
+        try { stopList = JSON.parse(stopRow?.stopped_products_json || "{}"); } catch {}
+      } else if (env.PHONE_BOOK) {
+        stopList = await env.PHONE_BOOK.get("shared:stoplist", "json").catch(() => ({})) || {};
+      }
       const exportData = {
         format: "BROASTED_EXPORT",
         schemaVersion: 1,
@@ -2415,11 +2419,6 @@ async function handleAdminApi(request, env, pathname) {
         await env.PHONE_BOOK.put("shared:stoplist", JSON.stringify(stopped));
       }
     } else return { status: 400, data: { ok: false, error: "Неизвестное действие стоп-листа." } };
-    if (env.HISTORY_DB) {
-      try { await env.PHONE_BOOK.put("shared:stoplist", JSON.stringify(stopped)); } catch (error) {
-        console.warn("BROASTED stop-list KV mirror update deferred:", String(error?.message || error).slice(0, 120));
-      }
-    }
     let notificationSent = true;
     const until = stopped[productId]?.until;
     const durationMs = Number(body.durationMs);
