@@ -1667,21 +1667,10 @@ async function saveSharedMenu(env, menu) {
 async function getSharedMenu(env) {
   if (!env.HISTORY_DB) return await env.PHONE_BOOK.get("shared:menu", "json");
   await ensureSharedMenuSchema(env);
-  const [meta, rows, images, kvList, kvImagesUpdatedAt] = await Promise.all([
+  const [meta, rows, images] = await Promise.all([
     env.HISTORY_DB.prepare("SELECT categories_json, product_stocks_json, updated_at FROM menu_metadata WHERE menu_id = 'shared'").first(),
     env.HISTORY_DB.prepare("SELECT product_json FROM menu_products ORDER BY sort_order ASC").all(),
-    env.HISTORY_DB.prepare("SELECT product_id, updated_at FROM menu_product_images").all(),
-    (async () => {
-      try {
-        return await env.PHONE_BOOK.list({ prefix: "menu-image:", limit: 1000 });
-      } catch (error) {
-        // KV.list has a daily free-tier quota. Product photos are indexed in D1,
-        // so an unavailable KV listing must never block menu reads or checkout.
-        console.warn("BROASTED KV menu-image listing unavailable; using D1 image index:", String(error?.message || error).slice(0, 180));
-        return { keys: [] };
-      }
-    })(),
-    env.PHONE_BOOK.get("shared:images-updated-at")
+    env.HISTORY_DB.prepare("SELECT product_id, updated_at FROM menu_product_images").all()
   ]);
   if (meta) {
     let products = (rows.results || []).map(row => JSON.parse(row.product_json));
@@ -1699,15 +1688,26 @@ async function getSharedMenu(env) {
       return getSharedMenu(env);
     }
     const imageRowsById = new Map((images.results || []).map(row => [String(row.product_id), row]));
-    const kvIds = new Set((kvList.keys || []).map(item => String(item.name).slice("menu-image:".length)));
     const dbImageTimes = (images.results || []).map(row => String(row.updated_at || "")).sort();
-    const imagesUpdatedAt = [dbImageTimes[dbImageTimes.length - 1] || "1", kvImagesUpdatedAt || "1"].sort().at(-1);
-    products = products.map(product => {
+    products = await Promise.all(products.map(async product => {
       const id = String(product.id);
       const imageRow = imageRowsById.get(id);
-      const hasImage = Boolean(imageRow || kvIds.has(id));
-      return { ...product, image: hasImage, imageVersion: imageRow?.updated_at || kvImagesUpdatedAt || meta.updated_at || "1" };
-    });
+      // D1 is the primary image index. Probe KV only for a product missing from
+      // D1, preserving the legacy fallback without consuming KV.list quota.
+      let legacyKvImage = false;
+      if (!imageRow && env.PHONE_BOOK) {
+        try { legacyKvImage = Boolean(await env.PHONE_BOOK.get("menu-image:" + id)); }
+        catch (error) {
+          console.warn("BROASTED legacy menu image lookup unavailable:", String(error?.message || error).slice(0, 120));
+        }
+      }
+      return {
+        ...product,
+        image: Boolean(imageRow || legacyKvImage),
+        imageVersion: imageRow?.updated_at || meta.updated_at || "1"
+      };
+    }));
+    const imagesUpdatedAt = dbImageTimes[dbImageTimes.length - 1] || meta.updated_at || "1";
     return {
       products,
       categories: JSON.parse(meta.categories_json || "[]"),
