@@ -535,3 +535,15 @@ test("Google Drive source backups pin the current main commit and use unique nam
     globalThis.fetch = originalFetch;
   }
 });
+
+
+test("server-side staff permissions remain limited to owner and administrator 1141130113", () => {
+  const start = source.indexOf("async function handleAdminApi(request, env, pathname)");
+  const end = source.indexOf("\nasync function handleTelegramWebhook", start);
+  assert.ok(start >= 0 && end > start);
+  const adminApi = source.slice(start, end);
+  assert.ok(adminApi.includes('const sellerAllowedPaths = ["/api/admin/orders", "/api/admin/order", "/api/admin/status", "/api/admin/stoplist", "/api/admin/stock"]'));
+  assert.ok(adminApi.includes('if (!access.allowed || (!access.owner && String(user.id) !== "1141130113"))'));
+  const ownerOrStaffOnly = 'if (!access.owner && String(user.id) !== "1141130113")';
+  assert.ok((adminApi.split(ownerOrStaffOnly).length - 1)  >= 4, "each staff-management action must enforce the owner/1141130113 restriction");
+});
