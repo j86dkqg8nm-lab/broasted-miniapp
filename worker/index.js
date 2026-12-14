@@ -3399,7 +3399,8 @@ export default {
     if (env.HISTORY_DB) {
       try {
         const pending = await env.HISTORY_DB.prepare(
-          "SELECT order_id FROM orders WHERE status IN ('pending', 'accepted', 'preparing', 'ready', 'courier', 'completed', 'cancelled') ORDER BY created_at DESC LIMIT 1000"
+          "SELECT order_id FROM orders WHERE status IN ('pending', 'accepted', 'preparing', 'ready', 'courier', 'completed', 'cancelled') " +
+          "ORDER BY CASE WHEN status IN ('pending', 'accepted', 'preparing', 'ready', 'courier') THEN 0 ELSE 1 END, created_at DESC LIMIT 1000"
         ).all();
         orderIds = (pending.results || []).map(row => String(row.order_id));
       } catch (d1Error) {
@@ -3418,7 +3419,7 @@ export default {
       orderIds = await env.PHONE_BOOK.get("orders:index", "json");
     }
     if (!Array.isArray(orderIds) || !orderIds.length) return;
-    for (const orderIdFromIndex of orderIds.slice(-1000)) {
+    for (const orderIdFromIndex of orderIds) {
       const entry = { name: "order:" + String(orderIdFromIndex) };
       const order = await getOrder(env, String(orderIdFromIndex));
       if (!order) continue;

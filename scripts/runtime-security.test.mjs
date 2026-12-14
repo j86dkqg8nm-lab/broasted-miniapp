@@ -305,3 +305,15 @@ test("initial Telegram notification metadata cannot overwrite a fast admin statu
   assert.equal((checkout.match(/saveOrderNotificationState\(env, orderId,/g) || []).length, 2);
   assert.equal((checkout.match(/await saveOrder\(env, orderRecord\)/g) || []).length, 1);
 });
+
+
+test("scheduled processing prioritizes active orders before terminal history", () => {
+  const activeFirst = source.indexOf("ORDER BY CASE WHEN status IN ('pending', 'accepted', 'preparing', 'ready', 'courier') THEN 0 ELSE 1 END, created_at DESC LIMIT 1000");
+  const scanStart = source.indexOf("let orderIds = [];", source.indexOf("async scheduled"));
+  const scanEnd = source.indexOf("for (const orderIdFromIndex of orderIds)", scanStart);
+  assert.ok(activeFirst >= 0);
+  assert.ok(scanStart >= 0 && scanEnd > scanStart);
+  assert.ok(source.includes("status IN ('pending', 'accepted', 'preparing', 'ready', 'courier', 'completed', 'cancelled')"));
+  assert.ok(source.includes("for (const orderIdFromIndex of orderIds) {"));
+  assert.ok(!source.includes("for (const orderIdFromIndex of orderIds.slice(-1000)"));
+});
