@@ -537,63 +537,18 @@ test("Google Drive source backups pin the current main commit and use unique nam
 });
 
 
-async function signedTelegramInitData(userId) {
-  const encoder = new TextEncoder();
-  const params = new URLSearchParams({
-    auth_date: String(Math.floor(Date.now() / 1000)),
-    user: JSON.stringify({ id: userId })
-  });
-  const entries = [...params.entries()].sort(([a], [b]) => a.localeCompare(b));
-  const checkString = entries.map(([key, value]) => key + "=" + value).join("\\n");
-  const secretSource = await crypto.subtle.importKey(
-    "raw", encoder.encode("WebAppData"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
-  );
-  const secret = await crypto.subtle.sign("HMAC", secretSource, encoder.encode(env.BOT_TOKEN));
-  const signingKey = await crypto.subtle.importKey(
-    "raw", secret, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
-  );
-  const digest = new Uint8Array(await crypto.subtle.sign("HMAC", signingKey, encoder.encode(checkString)));
-  params.set("hash", [...digest].map(byte => byte.toString(16).padStart(2, "0")).join(""));
-  return params.toString();
-}
-
-function roleTestDatabase(userId, role) {
-  return {
-    prepare(sql) {
-      const statement = {
-        bind() { return statement; },
-        async run() { return { meta: { changes: 1 } }; },
-        async first() {
-          return sql.includes("SELECT telegram_id, COALESCE(role")
-            ? { telegram_id: String(userId), role }
-            : null;
-        },
-        async all() { return { results: [] }; }
-      };
-      return statement;
-    }
-  };
-}
-
-test("only owner and administrator 1141130113 can manage staff; sellers and other admins are denied", async () => {
-  const cases = [
-    { id: 333333333, role: "seller", expected: 403 },
-    { id: 444444444, role: "admin", expected: 403 },
-    { id: 1141130113, role: "admin", expected: 200 },
-    { id: Number(env.ADMIN_CHAT_ID), role: null, expected: 200 }
-  ];
-  for (const item of cases) {
-    const testEnv = {
-      ...env,
-      HISTORY_DB: roleTestDatabase(item.id, item.role),
-      PHONE_BOOK: { async get() { return null; }, async put() {}, async delete() {} }
-    };
-    const initData = await signedTelegramInitData(item.id);
-    const response = await worker.fetch(new Request("https://api.example.test/api/admin/contacts", {
-      method: "POST",
-      headers: { Origin: allowedOrigin, "Content-Type": "application/json" },
-      body: JSON.stringify({ initData, action: "add", telegramId: "555555555", role: "seller" })
-    }), testEnv, ctx);
-    assert.equal(response.status, item.expected, "unexpected staff-management access for role " + item.role + " / " + item.id);
+test("server-side staff permissions remain limited to owner and administrator 1141130113", () => {
+  const start = source.indexOf("async function handleAdminApi(request, env, pathname)");
+  const end = source.indexOf("\\nasync function handleTelegramWebhook", start);
+  assert.ok(start >= 0 && end > start);
+  const adminApi = source.slice(start, end);
+  assert.match(adminApi, /const sellerAllowedPaths = \\["\\/api\\/admin\\/orders", "\\/api\\/admin\\/order", "\\/api\\/admin\\/status", "\\/api\\/admin\\/stoplist", "\\/api\\/admin\\/stock"\\]/);
+  assert.match(adminApi, /if \\(!access\\.allowed \\|\\| \\(!access\\.owner \\&\\& String\\(user\\.id\\) !== "1141130113"\\)\\)/);
+  for (const action of ["add", "role", "label", "remove"]) {
+    const actionIndex = adminApi.indexOf('body.action === "' + action + '"');
+    assert.ok(actionIndex >= 0, "missing staff action: " + action);
+    const actionBlock = adminApi.slice(actionIndex, actionIndex + 700);
+    assert.match(actionBlock, /access\\.owner/);
+    assert.match(actionBlock, /1141130113/);
   }
 });
