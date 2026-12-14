@@ -808,7 +808,9 @@ test("admin stock edits cannot overwrite concurrent checkout reservations", () =
   const stockHandler = source.slice(stockStart, stockEnd);
   assert.match(stockHandler, /UPDATE menu_metadata SET product_stocks_json=json_set/);
   assert.match(stockHandler, /json_remove\(product_stocks_json, \?\)/);
-  assert.doesNotMatch(stockHandler, /saveSharedMenu\(env, \{ \.\.\.menu, productStocks: stocks \}\)/);
+  const d1StockPath = stockHandler.slice(0, stockHandler.indexOf("} else {"));
+  assert.doesNotMatch(d1StockPath, /saveSharedMenu/);
+  assert.match(stockHandler, /else \{[\s\S]*saveSharedMenu\(env, \{ \.\.\.menu, productStocks: stocks \}\)/);
 
   const menuSave = source.slice(source.indexOf('if (pathname === "/api/admin/menu")'), source.indexOf('if (pathname === "/api/admin/orders")'));
   assert.match(menuSave, /saveSharedMenu\(env, JSON\.parse\(value\), \{ preserveProductStocks: true \}\)/);
