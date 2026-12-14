@@ -319,7 +319,7 @@ test("initial Telegram notification metadata cannot overwrite a fast admin statu
   assert.match(helper, /attempt < 5/);
   assert.match(helper, /if \(!env\.HISTORY_DB\)/);
 
-  const checkoutStart = source.indexOf("const customerOrderMessage = [");
+  const checkoutStart = source.indexOf("const pendingAdminIds = [...adminChatIds];");
   const ownerTargetStart = source.indexOf("const ownerTarget =", checkoutStart);
   const checkoutEnd = source.indexOf("if (!env.HISTORY_DB) {", ownerTargetStart);
   assert.ok(checkoutStart >= 0 && checkoutEnd > checkoutStart);
