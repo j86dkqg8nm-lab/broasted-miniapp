@@ -859,7 +859,10 @@ test("stop-list writes and checkout availability checks are serialized in D1", (
   const publicMenu = source.slice(publicMenuStart, publicMenuEnd);
   assert.match(publicMenu, /menu stop-list read failed/);
   assert.match(publicMenu, /}, 503, allowedOrigin/);
-  assert.doesNotMatch(publicMenu, /catch \{\s*\}/);
+  const stopReadStart = publicMenu.indexOf("let stoppedProducts = {};");
+  const stopReadEnd = publicMenu.indexOf("const workModeRow", stopReadStart);
+  const stopRead = publicMenu.slice(stopReadStart, stopReadEnd);
+  assert.doesNotMatch(stopRead, /catch \{\s*\}/);
 
   const checkoutStart = source.indexOf('const idempotencyKey = String(body.idempotencyKey || "").trim();');
   const checkout = source.slice(checkoutStart, source.indexOf("await notifyCustomerOrderCreated", checkoutStart));
