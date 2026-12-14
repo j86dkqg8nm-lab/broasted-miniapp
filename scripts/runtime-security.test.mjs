@@ -292,7 +292,7 @@ test("initial Telegram notification metadata cannot overwrite a fast admin statu
   const helperEnd = source.indexOf("\nasync function getOrder(env, orderId, reconcileFallback = false)", helperStart);
   assert.ok(helperStart >= 0 && helperEnd > helperStart);
   const helper = source.slice(helperStart, helperEnd);
-  assert.match(helper, /const current = await getOrder\(env, orderId\)/);
+  assert.match(helper, /const current = await getOrder\(env, orderId, true\)/);
   assert.match(helper, /saveOrder\(env, next, current\.status\)/);
   assert.match(helper, /attempt < 5/);
   assert.match(helper, /if \(!env\.HISTORY_DB\)/);
