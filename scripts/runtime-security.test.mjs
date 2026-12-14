@@ -314,5 +314,6 @@ test("scheduled processing prioritizes active orders before terminal history", (
   assert.ok(activeFirst >= 0);
   assert.ok(scanStart >= 0 && scanEnd > scanStart);
   assert.ok(source.includes("status IN ('pending', 'accepted', 'preparing', 'ready', 'courier', 'completed', 'cancelled')"));
-  assert.ok(!source.includes("orderIds.slice(-1000)"));
+  assert.ok(source.includes("for (const orderIdFromIndex of orderIds) {"));
+  assert.ok(!source.includes("for (const orderIdFromIndex of orderIds.slice(-1000)"));
 });
