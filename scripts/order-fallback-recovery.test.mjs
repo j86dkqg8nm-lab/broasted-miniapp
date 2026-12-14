@@ -1,0 +1,204 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const source = readFileSync(new URL("../worker/index.js", import.meta.url), "utf8");
+
+function extractBetween(startMarker, endMarker) {
+  const start = source.indexOf(startMarker);
+  const end = source.indexOf(endMarker, start + startMarker.length);
+  assert.ok(start >= 0 && end > start, `Could not extract ${startMarker}`);
+  return source.slice(start, end);
+}
+
+const listSource = extractBetween(
+  "async function listFallbackOrderIds(env, limit = 1000)",
+  "\nasync function getOrder("
+);
+const saveSource = extractBetween(
+  "async function saveOrder(env, order, expectedStatus = null)",
+  "\n\n// Merge initial Telegram"
+);
+const getSource = extractBetween(
+  "async function getOrder(env, orderId, reconcileFallback = false)",
+  "\nasync function cleanupLegacyCustomerPhoneRecords"
+);
+const listFallbackOrderIds = new Function(listSource + "; return listFallbackOrderIds;")();
+const { saveOrder, getOrder } = new Function(
+  saveSource + "\n" + getSource + "; return { saveOrder, getOrder };"
+)();
+
+function makeKv(initial = new Map(), options = {}) {
+  const values = new Map(initial);
+  const calls = { list: 0, deletes: [], puts: [] };
+  return {
+    values,
+    calls,
+    async get(key, type) {
+      const value = values.get(key);
+      if (value === undefined) return null;
+      if (type === "json") return typeof value === "string" ? JSON.parse(value) : value;
+      return value;
+    },
+    async put(key, value, metadata) {
+      calls.puts.push({ key, metadata });
+      if (options.failPuts) throw new Error("simulated KV write outage");
+      values.set(key, typeof value === "string" ? value : JSON.stringify(value));
+    },
+    async delete(key) {
+      calls.deletes.push(key);
+      values.delete(key);
+    },
+    async list({ prefix, limit, cursor }) {
+      calls.list++;
+      if (options.failList) throw new Error("simulated KV list outage");
+      const names = [...values.keys()].filter(key => key.startsWith(prefix)).sort();
+      const offset = cursor ? Number(cursor) : 0;
+      const keys = names.slice(offset, offset + limit).map(name => ({ name }));
+      const next = offset + keys.length;
+      const complete = next >= names.length;
+      return {
+        keys,
+        list_complete: complete,
+        ...(complete ? {} : { cursor: String(next) })
+      };
+    }
+  };
+}
+
+function makeD1(initialRows = new Map(), options = {}) {
+  const rows = new Map(initialRows);
+  const calls = { reads: 0, writes: 0 };
+  return {
+    rows,
+    calls,
+    prepare(sql) {
+      let bindings = [];
+      return {
+        bind(...args) { bindings = args; return this; },
+        async first() {
+          calls.reads++;
+          if (options.failReads) throw new Error("simulated D1 read outage");
+          if (sql.includes("SELECT order_json FROM orders WHERE order_id = ?")) {
+            const row = rows.get(String(bindings[0]));
+            return row ? { order_json: row } : null;
+          }
+          throw new Error("Unexpected mocked D1 first(): " + sql);
+        },
+        async run() {
+          calls.writes++;
+          if (options.failWrites) throw new Error("simulated D1 write outage");
+          if (sql.startsWith("INSERT INTO orders")) {
+            rows.set(String(bindings[0]), String(bindings[5]));
+            return { meta: { changes: 1 } };
+          }
+          throw new Error("Unexpected mocked D1 run(): " + sql);
+        }
+      };
+    }
+  };
+}
+
+function order(orderId, storageUpdatedAt, extra = {}) {
+  return {
+    orderId,
+    status: "pending",
+    createdAt: "2026-12-14T10:00:00.000Z",
+    _storageUpdatedAt: storageUpdatedAt,
+    ...extra
+  };
+}
+
+test("fallback queue paginates 1,505 keys across cron-sized pages without skipping or duplicating", async () => {
+  const initial = new Map();
+  for (let i = 0; i < 1505; i++) {
+    initial.set("order-fallback:BR-" + String(i).padStart(5, "0"), "{}");
+  }
+  const kv = makeKv(initial);
+  const env = { PHONE_BOOK: kv };
+
+  const first = await listFallbackOrderIds(env);
+  const second = await listFallbackOrderIds(env);
+
+  assert.equal(first.length, 1000);
+  assert.equal(second.length, 505);
+  assert.equal(new Set([...first, ...second]).size, 1505);
+  assert.equal(kv.calls.list, 2);
+  assert.equal(kv.values.has("scheduler:order-fallback-cursor"), false);
+});
+
+test("KV list failure leaves the saved pagination cursor untouched for retry", async () => {
+  const kv = makeKv(new Map([["scheduler:order-fallback-cursor", "500"]]), { failList: true });
+  await assert.rejects(() => listFallbackOrderIds({ PHONE_BOOK: kv }), /simulated KV list outage/);
+  assert.equal(await kv.get("scheduler:order-fallback-cursor"), "500");
+  assert.deepEqual(kv.calls.deletes, []);
+});
+
+test("D1 outage reads the fallback order without deleting the only durable copy", async () => {
+  const saved = order("BR-OUTAGE", "2026-12-14T10:05:00.000Z");
+  const kv = makeKv(new Map([["order-fallback:BR-OUTAGE", JSON.stringify(saved)]]));
+  const db = makeD1(new Map(), { failReads: true });
+  const result = await getOrder({ HISTORY_DB: db, PHONE_BOOK: kv }, saved.orderId, true);
+
+  assert.deepEqual(result, saved);
+  assert.equal(await kv.get("order-fallback:BR-OUTAGE", "json") !== null, true);
+  assert.deepEqual(kv.calls.deletes, []);
+  assert.equal(db.calls.writes, 0);
+});
+
+test("D1 recovery replays a fallback order and removes its KV copy only after persistence", async () => {
+  const saved = order("BR-RECOVER", "2026-12-14T10:05:00.000Z");
+  const kv = makeKv(new Map([["order-fallback:BR-RECOVER", JSON.stringify(saved)]]));
+  const db = makeD1();
+  const result = await getOrder({ HISTORY_DB: db, PHONE_BOOK: kv }, saved.orderId, true);
+
+  assert.equal(result.orderId, saved.orderId);
+  assert.equal(JSON.parse(db.rows.get(saved.orderId)).orderId, saved.orderId);
+  assert.equal(await kv.get("order-fallback:BR-RECOVER"), null);
+  assert.equal(db.calls.writes, 1);
+});
+
+test("a newer KV fallback wins over an older D1 snapshot during reconciliation", async () => {
+  const older = order("BR-NEWER-KV", "2026-12-14T10:00:00.000Z", { note: "old" });
+  const newer = order("BR-NEWER-KV", "2026-12-14T10:10:00.000Z", { note: "new" });
+  const kv = makeKv(new Map([["order-fallback:BR-NEWER-KV", JSON.stringify(newer)]]));
+  const db = makeD1(new Map([[older.orderId, JSON.stringify(older)]]));
+  const result = await getOrder({ HISTORY_DB: db, PHONE_BOOK: kv }, older.orderId, true);
+
+  assert.equal(result.note, "new");
+  assert.equal(JSON.parse(db.rows.get(older.orderId)).note, "new");
+  assert.equal(await kv.get("order-fallback:BR-NEWER-KV"), null);
+});
+
+test("an older KV fallback is discarded when D1 already contains the newer snapshot", async () => {
+  const newer = order("BR-NEWER-D1", "2026-12-14T10:10:00.000Z", { note: "primary" });
+  const older = order("BR-NEWER-D1", "2026-12-14T10:00:00.000Z", { note: "stale" });
+  const kv = makeKv(new Map([["order-fallback:BR-NEWER-D1", JSON.stringify(older)]]));
+  const db = makeD1(new Map([[newer.orderId, JSON.stringify(newer)]]));
+  const result = await getOrder({ HISTORY_DB: db, PHONE_BOOK: kv }, newer.orderId, true);
+
+  assert.equal(result.note, "primary");
+  assert.equal(await kv.get("order-fallback:BR-NEWER-D1"), null);
+  assert.equal(db.calls.writes, 0);
+});
+
+test("failed D1 replay and failed KV fallback write never trigger fallback deletion", async () => {
+  const saved = order("BR-KEEP-FALLBACK", "2026-12-14T10:05:00.000Z");
+  const kv = makeKv(new Map([["order-fallback:BR-KEEP-FALLBACK", JSON.stringify(saved)]]), { failPuts: true });
+  const db = makeD1(new Map(), { failWrites: true });
+
+  await assert.rejects(
+    () => getOrder({ HISTORY_DB: db, PHONE_BOOK: kv }, saved.orderId, true),
+    /Не удалось сохранить заказ/
+  );
+  assert.notEqual(await kv.get("order-fallback:BR-KEEP-FALLBACK"), null);
+  assert.deepEqual(kv.calls.deletes, []);
+});
+
+test("scheduler consumes the extracted fallback pager and keeps the existing D1/KV read gate", () => {
+  const schedulerStart = source.indexOf("async scheduled(controller, env, ctx)");
+  const scheduler = source.slice(schedulerStart);
+  assert.ok(scheduler.includes("const fallbackIds = await listFallbackOrderIds(env)"));
+  assert.ok(scheduler.includes("fallbackOrderIds.add(id)"));
+  assert.ok(scheduler.includes("getOrder(env, currentOrderId, fallbackOrderIds.has(currentOrderId))"));
+});
