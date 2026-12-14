@@ -560,19 +560,17 @@ async function signedTelegramInitData(userId) {
 function roleTestDatabase(userId, role) {
   return {
     prepare(sql) {
-      return {
-        bind() {
-          return {
-            async run() { return { meta: { changes: 1 } }; },
-            async first() {
-              return sql.includes("SELECT telegram_id, COALESCE(role")
-                ? { telegram_id: String(userId), role }
-                : null;
-            },
-            async all() { return { results: [] }; }
-          };
-        }
+      const statement = {
+        bind() { return statement; },
+        async run() { return { meta: { changes: 1 } }; },
+        async first() {
+          return sql.includes("SELECT telegram_id, COALESCE(role")
+            ? { telegram_id: String(userId), role }
+            : null;
+        },
+        async all() { return { results: [] }; }
       };
+      return statement;
     }
   };
 }
