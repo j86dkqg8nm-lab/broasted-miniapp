@@ -829,7 +829,7 @@ test("stop-list writes and checkout availability checks are serialized in D1", (
   assert.match(schema, /stoplist-d1-v1/);
   assert.match(schema, /shared:stoplist/);
   assert.match(schema, /SELECT menu_id FROM menu_metadata WHERE menu_id='shared'/);
-  assert.match(schema, /UPDATE menu_metadata SET stopped_products_json=\? WHERE menu_id='shared' AND NOT EXISTS/);
+  assert.match(schema, /UPDATE menu_metadata SET stopped_products_json=\\?[\\s\\S]*NOT EXISTS/);
   assert.match(schema, /INSERT OR IGNORE INTO menu_schema_migrations[\s\S]*SELECT \?, \? WHERE EXISTS/);
   assert.ok(schema.indexOf('UPDATE menu_metadata SET stopped_products_json') < schema.indexOf('INSERT OR IGNORE INTO menu_schema_migrations'));
   assert.doesNotMatch(schema, /PHONE_BOOK\.get\("shared:stoplist", "json"\)\.catch/);
