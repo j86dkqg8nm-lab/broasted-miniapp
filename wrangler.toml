@@ -25,7 +25,7 @@ database_id = "95778d98-ff3a-446b-826d-77e9c27428d5"
 [observability]
 enabled = true
 head_sampling_rate = 1.0
-redact_query_string = false
+redact_query_string = true
 
 [observability.logs]
 enabled = true
