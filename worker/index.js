@@ -13,6 +13,8 @@ const corsHeaders = (origin) => ({
 });
 
 const MAX_ORDER_REQUEST_BYTES = 64 * 1024;
+// A single customer may place multiple legitimate orders close together; this high ceiling only blocks scripted bursts.
+const MAX_NEW_ORDERS_PER_MINUTE = 20;
 // Admin image uploads are capped at 8 MiB; leave a small margin for JSON/base64 overhead.
 const MAX_ADMIN_REQUEST_BYTES = 9 * 1024 * 1024;
 
@@ -3450,6 +3452,7 @@ export default {
     const claimNow = Date.now();
     try {
       await env.HISTORY_DB.prepare("CREATE TABLE IF NOT EXISTS order_idempotency (telegram_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, order_id TEXT NOT NULL, request_hash TEXT NOT NULL, created_at TEXT NOT NULL, lease_until INTEGER NOT NULL, order_saved INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (telegram_id, idempotency_key))").run();
+      await env.HISTORY_DB.prepare("CREATE TABLE IF NOT EXISTS order_creation_limits (telegram_id TEXT PRIMARY KEY NOT NULL, window_start INTEGER NOT NULL, order_count INTEGER NOT NULL DEFAULT 0)").run();
       const inserted = await env.HISTORY_DB.prepare("INSERT OR IGNORE INTO order_idempotency (telegram_id,idempotency_key,order_id,request_hash,created_at,lease_until) VALUES (?,?,?,?,?,?)")
         .bind(String(user.id), idempotencyKey, orderId, requestHash, new Date(claimNow).toISOString(), claimNow + 120000).run();
       if (Number(inserted.meta?.changes || 0) !== 1) {
@@ -3463,6 +3466,20 @@ export default {
         const reclaimed = await env.HISTORY_DB.prepare("UPDATE order_idempotency SET order_id=?,created_at=?,lease_until=? WHERE telegram_id=? AND idempotency_key=? AND request_hash=? AND lease_until<=?")
           .bind(orderId, new Date(claimNow).toISOString(), claimNow + 120000, String(user.id), idempotencyKey, requestHash, claimNow).run();
         if (Number(reclaimed.meta?.changes || 0) !== 1) return json({ ok: false, processing: true, error: "Этот заказ уже обрабатывается. Подождите несколько секунд и повторите проверку." }, 409, allowedOrigin);
+      }
+      const rateWindowStart = Math.floor(claimNow / 60000) * 60000;
+      const rateLimit = await env.HISTORY_DB.prepare(
+        "INSERT INTO order_creation_limits (telegram_id,window_start,order_count) VALUES (?,?,1) " +
+        "ON CONFLICT(telegram_id) DO UPDATE SET " +
+        "window_start=CASE WHEN order_creation_limits.window_start=excluded.window_start THEN order_creation_limits.window_start ELSE excluded.window_start END, " +
+        "order_count=CASE WHEN order_creation_limits.window_start=excluded.window_start THEN order_creation_limits.order_count+1 ELSE 1 END " +
+        "WHERE order_creation_limits.window_start<>excluded.window_start OR order_creation_limits.order_count<? " +
+        "RETURNING order_count"
+      ).bind(String(user.id), rateWindowStart, MAX_NEW_ORDERS_PER_MINUTE).first();
+      if (!rateLimit) {
+        await env.HISTORY_DB.prepare("DELETE FROM order_idempotency WHERE telegram_id=? AND idempotency_key=? AND order_id=?")
+          .bind(String(user.id), idempotencyKey, orderId).run();
+        return json({ ok: false, error: "Слишком много новых заказов за короткое время. Подождите минуту и попробуйте снова." }, 429, allowedOrigin);
       }
     } catch (error) {
       console.error("BROASTED idempotency claim failed:", String(error?.message || error).slice(0, 180));
