@@ -76,6 +76,30 @@ async function googleDriveSourceBackup(env) {
 }
 
 function googleCsvCell(value) { return '"'+String(value??"").replace(/"/g,'""')+'"'; }
+function googleParseCsv(input) {
+  const rows = []; let row = [], cell = "", quoted = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (quoted) {
+      if (ch === '"' && input[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"' && cell === "") quoted = true;
+    else if (ch === ",") { row.push(cell); cell = ""; }
+    else if (ch === "\n") { row.push(cell.replace(/\r$/, "")); if (row.some(v => v !== "")) rows.push(row); row = []; cell = ""; }
+    else cell += ch;
+  }
+  if (cell !== "" || row.length) { row.push(cell.replace(/\r$/, "")); if (row.some(v => v !== "")) rows.push(row); }
+  return rows;
+}
+function googleMoscowDate(value) {
+  const time = Date.parse(String(value || ""));
+  if (!Number.isFinite(time)) return value;
+  return new Intl.DateTimeFormat("ru-RU", {
+    timeZone:"Europe/Moscow",day:"2-digit",month:"2-digit",year:"numeric",
+    hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"
+  }).format(new Date(time));
+}
 async function googleDriveArchiveOrders(env, extraOrders = []) {
   const token = await googleDriveAccessToken(env);
   const columns = ["Номер заказа","Дата и время","Статус заказа","Способ получения","Время получения","Артикул товара","Наименование товара","Количество","Цена за единицу, ₽","Сумма позиции, ₽","Итого по заказу, ₽","Способ оплаты","Статус оплаты","Телефон покупателя","Имя покупателя","Telegram ID"];
@@ -137,14 +161,20 @@ async function googleDriveArchiveOrders(env, extraOrders = []) {
   }
 
   if (!csvText.trim()) csvText = "\uFEFF" + header + "\r\n";
-  const archivedIds = new Set(csvText.split(/\r?\n/).slice(1).map(line => {
-    const match = line.match(/^"((?:[^"]|"")*)"/);
-    return match ? match[1].replace(/""/g, '"') : "";
-  }).filter(Boolean));
+  const parsedMaster = googleParseCsv(csvText.replace(/^\uFEFF/, ""));
+  let csvChanged = false;
+  for (let i = 1; i < parsedMaster.length; i++) {
+    if (parsedMaster[i].length > 1) {
+      const localDate = googleMoscowDate(parsedMaster[i][1]);
+      if (localDate !== parsedMaster[i][1]) { parsedMaster[i][1] = localDate; csvChanged = true; }
+    }
+  }
+  if (csvChanged) csvText = "\uFEFF" + parsedMaster.map(row => row.map(googleCsvCell).join(",")).join("\r\n") + "\r\n";
+  const archivedIds = new Set(parsedMaster.slice(1).map(row => String(row[0] || "")).filter(Boolean));
   const newOrders = orders.filter(order => !archivedIds.has(String(order.orderId)));
   const newLines = [];
   for (const order of newOrders) for (const item of Array.isArray(order.items) ? order.items : []) newLines.push([
-    order.orderId, order.createdAt, order.status, order.mode, order.pickupTime, item.id, item.name, item.qty, item.price,
+    order.orderId, googleMoscowDate(order.createdAt), order.status, order.mode, order.pickupTime, item.id, item.name, item.qty, item.price,
     (Number(item.qty) || 0) * (Number(item.price) || 0), order.total, order.paymentMode, order.paymentStatus, order.phone, order.customer, order.telegramId
   ].map(googleCsvCell).join(","));
   if (newLines.length) csvText = csvText.replace(/\s*$/, "") + "\r\n" + newLines.join("\r\n") + "\r\n";
@@ -158,7 +188,7 @@ async function googleDriveArchiveOrders(env, extraOrders = []) {
     if (!created.ok || !result.id) throw new Error("Не удалось создать постоянный CSV-архив (" + String(result.error?.message || created.status) + ").");
     csvFileId = result.id;
     await env.PHONE_BOOK.put(csvIdKey, csvFileId);
-  } else if (newLines.length) {
+  } else if (newLines.length || csvChanged) {
     const boundary = "broasted_csv_update_" + crypto.randomUUID().replace(/-/g, "");
     const metadata = JSON.stringify({ name: "BROASTED_orders_archive.csv", mimeType: "text/csv" });
     const body = new Blob(["--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + metadata + "\r\n--" + boundary + "\r\nContent-Type: text/csv; charset=UTF-8\r\n\r\n", csvText, "\r\n--" + boundary + "--"]);
@@ -168,23 +198,7 @@ async function googleDriveArchiveOrders(env, extraOrders = []) {
   }
 
   // Create a single Excel workbook with three searchable sheets.
-  const parseCsv = input => {
-    const rows = []; let row = [], cell = "", quoted = false;
-    for (let i = 0; i < input.length; i++) {
-      const ch = input[i];
-      if (quoted) {
-        if (ch === '"' && input[i + 1] === '"') { cell += '"'; i++; }
-        else if (ch === '"') quoted = false;
-        else cell += ch;
-      } else if (ch === '"' && cell === "") quoted = true;
-      else if (ch === ",") { row.push(cell); cell = ""; }
-      else if (ch === "\n") { row.push(cell.replace(/\r$/, "")); if (row.some(v => v !== "")) rows.push(row); row = []; cell = ""; }
-      else cell += ch;
-    }
-    if (cell !== "" || row.length) { row.push(cell.replace(/\r$/, "")); if (row.some(v => v !== "")) rows.push(row); }
-    return rows;
-  };
-  const rows = parseCsv(csvText.replace(/^\uFEFF/, "")).slice(1).map(row => { while (row.length < 16) row.push(""); return row; });
+  const rows = googleParseCsv(csvText.replace(/^\uFEFF/, "")).slice(1).map(row => { while (row.length < 16) row.push(""); return row; });
   const ordersById = new Map(), customers = new Map();
   const positions = [["Номер заказа","Телефон покупателя","Дата и время","Товар","Артикул","Количество","Цена за единицу, ₽","Сумма позиции, ₽"]];
   for (const r of rows) {
