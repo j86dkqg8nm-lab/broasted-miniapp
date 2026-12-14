@@ -206,7 +206,7 @@ async function handleGarAddressSearch(url, env, origin) {
 
 
 function normalizeAddressPart(value) {
-  return String(value || "").toLocaleLowerCase("ru").replace(/ё/g,"е").replace(/[.,;:()"'«»]/g," ").replace(/\\s+/g," ").trim();
+  return String(value || "").toLocaleLowerCase("ru").replace(/ё/g,"е").replace(/[.,;:()"'«»]/g," ").replace(/\s+/g," ").trim();
 }
 async function resolveGarManualAddress(env, streetId, houseId) {
   const safeStreetId=String(streetId||"").trim().slice(0,80);
