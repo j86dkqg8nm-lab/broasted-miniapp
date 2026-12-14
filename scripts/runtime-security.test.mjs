@@ -158,6 +158,16 @@ test("stock reservation helper merges duplicate product IDs before atomic D1 upd
   assert.ok(source.includes("const entries = [...quantitiesByProduct].map(([productId, qty]) => ({ productId, qty }))"));
 });
 
+test("shared menu avoids quota-consuming KV list and probes legacy images by product ID", () => {
+  const start = source.indexOf("async function getSharedMenu(env)");
+  const end = source.indexOf("async function handleAdminApi", start);
+  const helper = source.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  assert.ok(!helper.includes("PHONE_BOOK.list("));
+  assert.ok(helper.includes('PHONE_BOOK.get("menu-image:" + id)'));
+  assert.ok(helper.includes("imageRowsById.get(id)"));
+});
+
 test("scheduled order scan includes courier status for delivery notifications", () => {
   assert.ok(source.includes("status IN ('pending', 'accepted', 'preparing', 'ready', 'courier', 'completed', 'cancelled')"));
   assert.ok(source.includes('telegram-order-status:'));
