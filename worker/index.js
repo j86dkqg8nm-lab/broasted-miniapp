@@ -1667,10 +1667,11 @@ async function saveSharedMenu(env, menu) {
 async function getSharedMenu(env) {
   if (!env.HISTORY_DB) return await env.PHONE_BOOK.get("shared:menu", "json");
   await ensureSharedMenuSchema(env);
-  const [meta, rows, images] = await Promise.all([
+  const [meta, rows, images, kvImagesUpdatedAt] = await Promise.all([
     env.HISTORY_DB.prepare("SELECT categories_json, product_stocks_json, updated_at FROM menu_metadata WHERE menu_id = 'shared'").first(),
     env.HISTORY_DB.prepare("SELECT product_json FROM menu_products ORDER BY sort_order ASC").all(),
-    env.HISTORY_DB.prepare("SELECT product_id, updated_at FROM menu_product_images").all()
+    env.HISTORY_DB.prepare("SELECT product_id, updated_at FROM menu_product_images").all(),
+    env.PHONE_BOOK.get("shared:images-updated-at")
   ]);
   if (meta) {
     let products = (rows.results || []).map(row => JSON.parse(row.product_json));
@@ -1704,10 +1705,10 @@ async function getSharedMenu(env) {
       return {
         ...product,
         image: Boolean(imageRow || legacyKvImage),
-        imageVersion: imageRow?.updated_at || meta.updated_at || "1"
+        imageVersion: imageRow?.updated_at || kvImagesUpdatedAt || meta.updated_at || "1"
       };
     }));
-    const imagesUpdatedAt = dbImageTimes[dbImageTimes.length - 1] || meta.updated_at || "1";
+    const imagesUpdatedAt = [dbImageTimes[dbImageTimes.length - 1] || "1", kvImagesUpdatedAt || "1"].sort().at(-1);
     return {
       products,
       categories: JSON.parse(meta.categories_json || "[]"),
