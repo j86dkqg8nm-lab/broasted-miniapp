@@ -89,6 +89,11 @@ test("order endpoint rejects oversized JSON bodies before parsing or storage acc
 });
 
 
+test("admin menu rejects unsafe product IDs and invalid prices", () => {
+  assert.ok(source.includes('!/^\\\\d{1,24}$/.test(String(p?.id ?? ""))'));
+  assert.ok(source.includes('!Number.isFinite(Number(p?.p)) || Number(p.p) < 1'));
+});
+
 test("scheduled order scan includes courier status for delivery notifications", () => {
   assert.ok(source.includes("status IN ('pending', 'accepted', 'preparing', 'ready', 'courier', 'completed', 'cancelled')"));
   assert.ok(source.includes('telegram-order-status:'));
