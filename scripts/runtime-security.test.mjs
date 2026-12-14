@@ -334,22 +334,22 @@ test("customer order-created notifications are durably retried until Telegram co
   const helperEnd = source.indexOf("\nasync function updateTelegramOrderMessages", helperStart);
   assert.ok(helperStart >= 0 && helperEnd > helperStart);
   const helper = source.slice(helperStart, helperEnd);
-  assert.match(helper, /customerOrderNotificationSentAt/);
-  assert.match(helper, /customerOrderNotificationAttempts/);
-  assert.match(helper, /lastCustomerOrderNotificationError/);
-  assert.match(helper, /saveOrderNotificationState/);
+  assert.ok(helper.includes("customerOrderNotificationSentAt"));
+  assert.ok(helper.includes("customerOrderNotificationAttempts"));
+  assert.ok(helper.includes("lastCustomerOrderNotificationError"));
+  assert.ok(helper.includes("saveOrderNotificationState"));
   const scheduled = source.slice(source.indexOf("async scheduled(controller, env, ctx)"));
-  assert.match(scheduled, /notifyCustomerOrderCreated\\(env, order\\)/);
-  assert.match(scheduled, /customerOrderCreatedDelivered/);
+  assert.ok(scheduled.includes("await notifyCustomerOrderCreated(env, order)"));
+  assert.ok(scheduled.includes("customerOrderCreatedDelivered"));
 });
 
 test("admin order notification delivery is checkpointed per recipient and retries only pending recipients", () => {
-  assert.match(source, /adminNotificationPendingChatIds: \\[\.\.\.adminChatIds\\]/);
-  assert.match(source, /adminNotificationPendingChatIds: \\[\.\.\.pendingAdminIds\\]/);
-  assert.match(source, /saveOrderNotificationState\\(env, orderId, updates/);
+  assert.ok(source.includes("adminNotificationPendingChatIds: [...adminChatIds]"));
+  assert.ok(source.includes("adminNotificationPendingChatIds: [...pendingAdminIds]"));
+  assert.ok(source.includes("saveOrderNotificationState(env, orderId, updates"));
   const scheduled = source.slice(source.indexOf("async scheduled(controller, env, ctx)"));
-  assert.match(scheduled, /Array\\.isArray\\(order\.adminNotificationPendingChatIds\\)/);
-  assert.match(scheduled, /saveOrderNotificationState\\(env, order\.orderId, updates/);
+  assert.ok(scheduled.includes("Array.isArray(order.adminNotificationPendingChatIds)"));
+  assert.ok(scheduled.includes("saveOrderNotificationState(env, order.orderId, updates"));
 });
 test("scheduled processing prioritizes active orders and rotates through all D1 pages", () => {
   const pagerStart = source.indexOf("async function listScheduledD1OrderIds(env, limit = 1000)");
