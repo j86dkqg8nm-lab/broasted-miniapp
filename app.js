@@ -141,6 +141,9 @@ window.addEventListener("message",event=>{
 });
 document.getElementById("demoPaymentCancel")?.addEventListener("click",()=>closeDemoPayment(false));
 placeOrderButton.addEventListener("click",async()=>{
+ if(orderSubmissionInProgress)return;
+ orderSubmissionInProgress=true;
+ updateWorkStatus();
  try {
 
  if(!isRestaurantOpen()){alert("Сейчас ресторан закрыт. Приём заказов — ежедневно с 11:30 до 22:30 по московскому времени.");return;}
@@ -191,7 +194,7 @@ placeOrderButton.addEventListener("click",async()=>{
    alert("Заказ не отправлен. "+(message||"Проверь подключение и попробуй ещё раз."));
   }
   return;
- }finally{orderSubmissionInProgress=false;updateWorkStatus();}
+ }
  const order={id:serverOrderId,createdAt:new Date().toLocaleString("ru-RU"),status:"Новый",mode,customer:customer.value.trim(),phone:phone.value.trim(),address:orderAddress,comment:[comment.value.trim(),deliveryAddress?.comment||""].filter(Boolean).join(" · "),deliveryPoint:selectedDeliveryPoint,items,total};
  try{localStorage.removeItem(CHECKOUT_DRAFT_KEY);}catch{}addOrderToAccountHistory(order);recordOrderedItems(items);for(const item of items){const stock=getStock(item.id);if(stock!==null)productStocks[String(item.id)]=Math.max(0,stock-item.qty);}saveStocks();cart={};updateCart();renderMenu();renderStockManager();document.getElementById("checkout").classList.add("hidden");
  showNotificationReminder();
