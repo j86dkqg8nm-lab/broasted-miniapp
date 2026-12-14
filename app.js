@@ -248,6 +248,17 @@ document.getElementById("connectGoogleDrive")?.addEventListener("click",async ev
  try{const result=await adminApi("/api/admin/google-drive/connect");if(!result.authUrl)throw new Error("Google не вернул ссылку авторизации.");window.location.href=result.authUrl;}
  catch(error){alert(error.message||"Не удалось подключить Google Drive.");button.disabled=false;button.textContent=original;}
 });
+document.getElementById("uploadGarSpb")?.addEventListener("click",async event=>{
+ const button=event.currentTarget,original=button.textContent;
+ if(!confirm("Загрузить официальный архив ГАР Санкт-Петербурга (78apt.zip) в корень Google Drive?"))return;
+ button.disabled=true;button.textContent="Скачиваем и загружаем ГАР…";
+ try{
+  const result=await adminApi("/api/admin/google-drive/gar-spb");
+  showToast("Архив ГАР загружен и проверен",result.name+" · "+(Number(result.sizeBytes)/1024/1024).toFixed(1)+" МБ");
+  if(result.webViewLink)window.open(result.webViewLink,"_blank","noopener");
+ }catch(error){alert(error.message||"Не удалось загрузить архив ГАР.");}
+ finally{button.disabled=false;button.textContent=original;}
+});
 document.getElementById("archiveGoogleDrive")?.addEventListener("click",async event=>{
  const button=event.currentTarget,original=button.textContent;button.disabled=true;button.textContent="Обновляем Excel…";
  try{const result=await adminApi("/api/admin/google-drive/archive");showToast("Excel-архив обновлён","Заказов: "+result.orders+" · строк: "+result.rows);}

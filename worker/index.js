@@ -126,6 +126,87 @@ async function googleDriveSourceBackup(env) {
   return { name: verified.name, fileId: verified.id, mimeType: verified.mimeType, sizeBytes: Number(verified.size || archive.byteLength), webViewLink: verified.webViewLink || null, verified: true, sourceBranch: branch, sourceCommitSha };
 }
 
+async function googleDriveUploadSaintPetersburgGar(env) {
+  const token = await googleDriveAccessToken(env);
+  const sourceUrl = "https://its.1c.ru/download/fias/downloadgarapt?id=78";
+  const source = await fetch(sourceUrl, { redirect: "follow", headers: { "Accept": "application/zip, application/octet-stream, */*" } });
+  if (!source.ok || !source.body) throw new Error("Официальный сервер ФИАС не отдал архив (HTTP " + source.status + ").");
+  const contentType = String(source.headers.get("Content-Type") || "").toLowerCase();
+  const size = Number(source.headers.get("Content-Length") || 0);
+  if (!size || size < 1024 * 1024 || size > 100 * 1024 * 1024) {
+    await source.body.cancel().catch(() => {});
+    throw new Error("Размер архива ФИАС не подтверждён или выходит за допустимые пределы.");
+  }
+  if (contentType.includes("text/html") || contentType.includes("application/json")) {
+    await source.body.cancel().catch(() => {});
+    throw new Error("Вместо ZIP официальный сервер вернул страницу или JSON.");
+  }
+  const probe = source.clone();
+  const probeReader = probe.body.getReader();
+  const first = await probeReader.read();
+  await probeReader.cancel().catch(() => {});
+  if (!first.value || first.value[0] !== 0x50 || first.value[1] !== 0x4b) {
+    await source.body.cancel().catch(() => {});
+    throw new Error("Загруженный файл не похож на ZIP-архив.");
+  }
+  const metadata = {
+    name: "78apt.zip",
+    mimeType: "application/zip",
+    description: "Официальный региональный архив ФИАС/ГАР Санкт-Петербурга с помещениями. Источник: its.1c.ru, downloadgarapt?id=78."
+  };
+  const start = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size,md5Checksum,webViewLink", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + token,
+      "Content-Type": "application/json; charset=UTF-8",
+      "X-Upload-Content-Type": "application/zip",
+      "X-Upload-Content-Length": String(size)
+    },
+    body: JSON.stringify(metadata)
+  });
+  if (!start.ok) {
+    await source.body.cancel().catch(() => {});
+    const error = await start.json().catch(() => ({}));
+    throw new Error("Google Drive не создал сессию загрузки (" + String(error.error?.message || start.status) + ").");
+  }
+  const uploadUrl = start.headers.get("Location");
+  if (!uploadUrl) {
+    await source.body.cancel().catch(() => {});
+    throw new Error("Google Drive не вернул адрес resumable-загрузки.");
+  }
+  const uploaded = await fetch(uploadUrl, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/zip",
+      "Content-Length": String(size),
+      "Content-Range": "bytes 0-" + (size - 1) + "/" + size
+    },
+    body: source.body
+  });
+  const result = await uploaded.json().catch(() => ({}));
+  if (!uploaded.ok || !result.id) {
+    throw new Error("Google Drive не завершил загрузку архива (" + String(result.error?.message || uploaded.status) + ").");
+  }
+  const check = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(result.id) + "?fields=id,name,mimeType,size,md5Checksum,webViewLink", {
+    headers: { Authorization: "Bearer " + token }
+  });
+  const verified = await check.json().catch(() => ({}));
+  if (!check.ok || verified.id !== result.id || verified.name !== "78apt.zip" ||
+      verified.mimeType !== "application/zip" || Number(verified.size) !== size || !verified.md5Checksum) {
+    throw new Error("Файл появился в Google Drive, но проверка размера и контрольной суммы не прошла. ID: " + result.id);
+  }
+  return {
+    name: verified.name,
+    fileId: verified.id,
+    mimeType: verified.mimeType,
+    sizeBytes: Number(verified.size),
+    md5Checksum: verified.md5Checksum,
+    webViewLink: verified.webViewLink || null,
+    sourceUrl,
+    verified: true
+  };
+}
+
 function googleCsvCell(value) { return '"'+String(value??"").replace(/"/g,'""')+'"'; }
 function googleParseCsv(input) {
   const rows = []; let row = [], cell = "", quoted = false;
@@ -2232,6 +2313,11 @@ async function handleAdminApi(request, env, pathname) {
     const params=new URLSearchParams({client_id:env.GOOGLE_CLIENT_ID,redirect_uri:redirectUri,response_type:"code",
       scope:"https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/spreadsheets",access_type:"offline",prompt:"consent",state});
     return {status:200,data:{ok:true,authUrl:"https://accounts.google.com/o/oauth2/v2/auth?"+params.toString()}};
+  }
+  if (pathname === "/api/admin/google-drive/gar-spb") {
+    if (!access.owner) return {status:403,data:{ok:false,error:"Загрузка архива ФИАС доступна только владельцу."}};
+    try { return {status:200,data:{ok:true,...await googleDriveUploadSaintPetersburgGar(env)}}; }
+    catch(error) { console.error("GAR Saint Petersburg upload failed:",String(error?.message||error).slice(0,240)); return {status:503,data:{ok:false,error:String(error?.message||"Ошибка загрузки ГАР").slice(0,240)}}; }
   }
   if (pathname === "/api/admin/google-drive/archive") {
     if (!access.owner) return {status:403,data:{ok:false,error:"Только владелец может обновлять архив."}};
