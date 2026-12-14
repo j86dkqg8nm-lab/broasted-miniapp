@@ -342,5 +342,5 @@ test("order persistence timestamps and reconciles a newer KV fallback after D1 r
   assert.match(read, /PHONE_BOOK\.get\("order-fallback:" \+ String\(orderId\), "json"\)/);
   assert.match(read, /fallbackTime > primaryTime/);
   assert.match(read, /await saveOrder\(env, fallback\)/);
-  assert.match(read, /order-fallback:" \+ String\(orderId\).*delete/);
+  assert.match(read, /PHONE_BOOK\\.delete\\("order-fallback:" \\+ String\\(orderId\\)\\)/);
 });
