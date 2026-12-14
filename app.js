@@ -1144,8 +1144,6 @@ async function verifyManualDeliveryAddress(){
 function setDeliveryAddressMode(next){
  addressMode=next==="map"?"map":"manual";
  document.querySelectorAll("[data-address-mode]").forEach(button=>button.classList.toggle("selected",button.dataset.addressMode===addressMode));
- const mapButton=document.getElementById("openDeliveryMap");
- if(mapButton)mapButton.classList.toggle("hidden",addressMode!=="map");
  [streetInput,houseInput].forEach(input=>{input.readOnly=false;input.disabled=false;input.removeAttribute("readonly");input.removeAttribute("disabled");input.setAttribute("aria-readonly","false");});
  const status=document.getElementById("mapAddressStatus");
  if(addressMode==="map"){selectedHouseId="";selectedDeliveryProof="";if(status)status.textContent=selectedDeliveryPoint?"✓ Адрес выбран на карте.":"Выбери точку внутри зоны доставки.";}
