@@ -183,6 +183,14 @@ test("scheduled worker runs expired order PII redaction after expiry migration",
   assert.ok(nextTask > cleanup);
 });
 
+test("stock reservation rejects tracked products missing from the current stock record", () => {
+  const start = source.indexOf("async function adjustOrderStock(env, reservations, delta)");
+  const end = source.indexOf("\nasync function updateOrderStatus", start);
+  const helper = source.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  assert.equal((helper.match(/if \(delta < 0 && applicable.length !== entries.length\) return null;/g) || []).length, 2);
+});
+
 test("stock reservation helper merges duplicate product IDs before atomic D1 updates", () => {
   assert.ok(source.includes("const quantitiesByProduct = new Map()"));
   assert.ok(source.includes("const combined = (quantitiesByProduct.get(productId) || 0) + qty"));
