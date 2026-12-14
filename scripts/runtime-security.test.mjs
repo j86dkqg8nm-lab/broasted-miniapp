@@ -687,3 +687,115 @@ test("cancelled-order stock release treats a concurrent successful retry as alre
 });
 
 // Regression coverage intentionally exercises valid numeric stock product IDs.
+
+
+test("concurrent tracked-stock checkouts cannot oversell the same inventory", async () => {
+  const helperStart = source.indexOf("async function saveOrderWithStockReservation(env, order, reservations, userId, idempotencyKey)");
+  const helperEnd = source.indexOf("\nasync function updateOrderStatus", helperStart);
+  const helperSource = source.slice(helperStart, helperEnd);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  let stock = 5;
+  const idempotency = new Map();
+  const orders = new Map();
+  let batchTail = Promise.resolve();
+  const db = {
+    prepare(sql) {
+      return {
+        sql,
+        bindings: [],
+        bind(...bindings) { this.bindings = bindings; return this; }
+      };
+    },
+    async batch(statements) {
+      let release;
+      const previous = batchTail;
+      batchTail = new Promise(resolve => { release = resolve; });
+      await previous;
+      try {
+        const [claim, reserve, markSaved, insertOrder] = statements;
+        assert.match(claim.sql, /order_saved=2/);
+        assert.match(claim.sql, /CAST\(json_extract\(product_stocks_json/);
+        assert.match(reserve.sql, /product_stocks_json=json_set/);
+        assert.match(reserve.sql, /order_saved=2/);
+        assert.match(markSaved.sql, /order_saved=1/);
+        assert.match(insertOrder.sql, /INSERT INTO orders/);
+        const [, userId, key, orderId] = claim.bindings;
+        const id = userId + ":" + key;
+        if (idempotency.has(id) || stock < 4) return [{meta:{changes:0}},{meta:{changes:0}},{meta:{changes:0}},{meta:{changes:0}}];
+        idempotency.set(id, {orderId, saved:2});
+        stock -= 4;
+        idempotency.get(id).saved = 1;
+        orders.set(orderId, true);
+        return [{meta:{changes:1}},{meta:{changes:1}},{meta:{changes:1}},{meta:{changes:1}}];
+      } finally {
+        release();
+      }
+    }
+  };
+  const reserveStock = new Function(helperSource + "; return saveOrderWithStockReservation;")();
+  const makeOrder = id => ({
+    orderId:id, createdAt:"2026-12-14T10:00:00.000Z",
+    status:"pending", total:400, items:[{id:"12",qty:4,price:100}]
+  });
+  const results = await Promise.all([
+    reserveStock({HISTORY_DB:db},makeOrder("BR-STRESS-A"),[{productId:"12",qty:4}],"111","key-a"),
+    reserveStock({HISTORY_DB:db},makeOrder("BR-STRESS-B"),[{productId:"12",qty:4}],"222","key-b")
+  ]);
+  assert.equal(results.filter(Boolean).length,1);
+  assert.equal(stock,1);
+  assert.equal(orders.size,1);
+  assert.equal([...idempotency.values()].filter(row=>row.saved===1).length,1);
+});
+
+test("concurrent cancellation retries return tracked inventory exactly once", async () => {
+  const helperStart = source.indexOf("async function releaseCancelledOrderStock(env, order)");
+  const helperEnd = source.indexOf("\nasync function updateOrderStatus", helperStart);
+  const helperSource = source.slice(helperStart, helperEnd);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  let stock = 3;
+  const order = {
+    orderId:"BR-STRESS-CANCEL", status:"cancelled", stockReleased:false,
+    stockReservations:[{productId:"12",qty:2}], createdAt:"2026-12-14T10:00:00.000Z", total:200
+  };
+  let batchTail = Promise.resolve();
+  const db = {
+    prepare(sql) {
+      return {
+        sql, bindings:[],
+        bind(...bindings) { this.bindings=bindings; return this; },
+        async first() {
+          assert.match(sql,/SELECT product_stocks_json FROM menu_metadata/);
+          return {product_stocks_json:JSON.stringify({"12":stock})};
+        }
+      };
+    },
+    async batch(statements) {
+      let release;
+      const previous=batchTail;
+      batchTail=new Promise(resolve=>{release=resolve;});
+      await previous;
+      try {
+        assert.match(statements[0].sql,/COALESCE\(json_extract\(order_json,'\$\.stockReleased'\),0\)=0/);
+        assert.match(statements[1].sql,/COALESCE\(json_extract\(order_json,'\$\.stockReleased'\),0\)=0/);
+        if (order.stockReleased) return [{meta:{changes:0}},{meta:{changes:0}}];
+        stock += 2;
+        order.stockReleased=true;
+        return [{meta:{changes:1}},{meta:{changes:1}}];
+      } finally {
+        release();
+      }
+    }
+  };
+  const releaseStock = new Function(
+    "getOrder","saveOrder","adjustOrderStock",
+    helperSource + "; return releaseCancelledOrderStock;"
+  )(async()=>({...order}),async()=>true,async()=>[]);
+  const initial={...order,stockReleased:false};
+  const results=await Promise.all([
+    releaseStock({HISTORY_DB:db},initial),
+    releaseStock({HISTORY_DB:db},initial)
+  ]);
+  assert.equal(stock,5);
+  assert.equal(order.stockReleased,true);
+  assert.ok(results.every(result=>result.stockReleased===true));
+});
