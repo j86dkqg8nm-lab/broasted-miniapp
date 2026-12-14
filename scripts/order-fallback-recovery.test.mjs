@@ -290,3 +290,32 @@ test("admin Telegram message update retries after failure and caches only confir
   assert.equal(await updateTelegramOrderMessages(env, order), true);
   assert.equal(edits, 2, "confirmed message update should be served from the marker");
 });
+
+
+test("customer notification does not misclassify a persistence failure as Telegram failure", async () => {
+  let sends = 0;
+  let saves = 0;
+  const notifyCustomerStatus = new Function(
+    "telegramCall",
+    "saveOrder",
+    notifySource + "; return notifyCustomerStatus;"
+  )(
+    async () => { sends++; return { message_id: 43 }; },
+    async () => { saves++; throw new Error("simulated D1 write failure"); }
+  );
+  const order = {
+    orderId: "BR-NOTIFY-D1-FAIL",
+    telegramId: "12345",
+    statusHistory: [{ status: "accepted" }]
+  };
+
+  await assert.rejects(
+    () => notifyCustomerStatus({}, order),
+    /simulated D1 write failure/
+  );
+  assert.equal(sends, 1, "Telegram send should occur only once in this invocation");
+  assert.equal(saves, 1);
+  assert.ok(order.statusHistory[0].notifiedAt, "successful Telegram response is recorded in memory");
+  assert.equal(order.statusHistory[0].notificationError, undefined,
+    "storage failure must not be reported as a Telegram send failure");
+});
