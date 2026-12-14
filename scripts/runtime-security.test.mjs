@@ -819,3 +819,33 @@ test("admin stock edits cannot overwrite concurrent checkout reservations", () =
   const saveHelper = source.slice(saveStart, saveEnd);
   assert.match(saveHelper, /product_stocks_json=menu_metadata\.product_stocks_json/);
 });
+
+
+test("stop-list writes and checkout availability checks are serialized in D1", () => {
+  const schemaStart = source.indexOf("async function ensureSharedMenuSchema(env)");
+  const schemaEnd = source.indexOf("\nasync function saveSharedMenu", schemaStart);
+  const schema = source.slice(schemaStart, schemaEnd);
+  assert.match(schema, /ADD COLUMN stopped_products_json TEXT NOT NULL DEFAULT '\{\}'/);
+  assert.match(schema, /stoplist-d1-v1/);
+  assert.match(schema, /shared:stoplist/);
+
+  const stopStart = source.indexOf('if (pathname === "/api/admin/stoplist")');
+  const stopEnd = source.indexOf('if (pathname === "/api/admin/optimize-menu-images")', stopStart);
+  const stopHandler = source.slice(stopStart, stopEnd);
+  assert.match(stopHandler, /UPDATE menu_metadata SET stopped_products_json=json_set/);
+  assert.match(stopHandler, /UPDATE menu_metadata SET stopped_products_json=json_remove/);
+  assert.match(stopHandler, /stop-list KV mirror update deferred/);
+
+  const orderStart = source.indexOf("async function saveOrderWithStockReservation");
+  const orderEnd = source.indexOf("\nasync function releaseCancelledOrderStock", orderStart);
+  const saveOrder = source.slice(orderStart, orderEnd);
+  assert.match(saveOrder, /stoplistCheck/);
+  assert.match(saveOrder, /json_type\(stopped_products_json, \?\)/);
+  assert.match(saveOrder, /UPDATE order_idempotency SET order_saved=2[\s\S]*stoplistCheck/);
+  assert.match(saveOrder, /await env\.HISTORY_DB\.batch\(statements\)/);
+
+  const checkout = source.slice(source.indexOf('if (url.pathname === "/api/orders"'), source.indexOf('if (url.pathname === "/api/order-status"'));
+  assert.match(checkout, /SELECT stopped_products_json FROM menu_metadata/);
+  assert.match(checkout, /stockReservations, user\.id, idempotencyKey, Object\.keys\(requestedQuantities\)/);
+  assert.doesNotMatch(checkout, /if \(stockReservations\.length\)[\s\S]*saveOrder\(env, orderRecord\)/);
+});
