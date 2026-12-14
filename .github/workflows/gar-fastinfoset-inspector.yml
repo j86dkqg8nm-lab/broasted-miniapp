@@ -1,0 +1,20 @@
+name: GAR Fast Infoset inspector
+on:
+  pull_request:
+    paths:
+      - "tools/gar-fastinfoset-inspector/**"
+      - ".github/workflows/gar-fastinfoset-inspector.yml"
+  workflow_dispatch:
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Compile inspector
+        working-directory: tools/gar-fastinfoset-inspector
+        run: mvn -B -DskipTests package
