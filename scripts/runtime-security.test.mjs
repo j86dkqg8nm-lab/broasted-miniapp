@@ -152,6 +152,12 @@ test("scheduled worker runs expired order PII redaction after expiry migration",
   assert.ok(nextTask > cleanup);
 });
 
+test("stock reservation helper merges duplicate product IDs before atomic D1 updates", () => {
+  assert.ok(source.includes("const quantitiesByProduct = new Map()"));
+  assert.ok(source.includes("const combined = (quantitiesByProduct.get(productId) || 0) + qty"));
+  assert.ok(source.includes("const entries = [...quantitiesByProduct].map(([productId, qty]) => ({ productId, qty }))"));
+});
+
 test("scheduled order scan includes courier status for delivery notifications", () => {
   assert.ok(source.includes("status IN ('pending', 'accepted', 'preparing', 'ready', 'courier', 'completed', 'cancelled')"));
   assert.ok(source.includes('telegram-order-status:'));
