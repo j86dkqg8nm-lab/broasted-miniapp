@@ -1374,6 +1374,7 @@ async function adjustOrderStock(env, reservations, delta) {
     let stocks = {};
     try { stocks = JSON.parse(row?.product_stocks_json || "{}"); } catch {}
     const applicable = entries.filter(item => Number.isInteger(stocks[item.productId]));
+    if (delta < 0 && applicable.length !== entries.length) return null;
     if (!applicable.length) return [];
 
     const setParts = [];
@@ -1405,6 +1406,7 @@ async function adjustOrderStock(env, reservations, delta) {
   if (!menu) throw new Error("Menu storage is unavailable");
   const stocks = { ...(menu.productStocks || {}) };
   const applicable = entries.filter(item => Number.isInteger(stocks[item.productId]));
+  if (delta < 0 && applicable.length !== entries.length) return null;
   if (!applicable.length) return [];
   for (const item of applicable) {
     if (delta < 0 && stocks[item.productId] < item.qty) return null;
