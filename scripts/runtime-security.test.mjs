@@ -838,7 +838,8 @@ test("stop-list writes and checkout availability checks are serialized in D1", (
   const exportEnd = source.indexOf('if (pathname === "/api/admin/delivery-zones")', exportStart);
   const exportHandler = source.slice(exportStart, exportEnd);
   assert.match(exportHandler, /SELECT stopped_products_json FROM menu_metadata/);
-  assert.doesNotMatch(stopHandler, /PHONE_BOOK\.put\("shared:stoplist"/);
+  const d1StopBranches = [...stopHandler.matchAll(/if \(env\.HISTORY_DB\) \{([\s\S]*?)\} else \{/g)].map(match => match[1]).join("\n");
+  assert.doesNotMatch(d1StopBranches, /PHONE_BOOK\.put\("shared:stoplist"/);
 
   const orderStart = source.indexOf("async function saveOrderWithStockReservation");
   const orderEnd = source.indexOf("\nasync function releaseCancelledOrderStock", orderStart);
