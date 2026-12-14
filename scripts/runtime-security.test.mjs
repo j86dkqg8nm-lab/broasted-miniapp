@@ -415,7 +415,7 @@ test("D1 order reads avoid KV fallback probes unless reconciliation is requested
 });
 
 test("tracked-stock checkout atomically reserves stock and persists the order in one D1 batch", () => {
-  const helperStart = source.indexOf("async function saveOrderWithStockReservation(env, order, reservations, userId, idempotencyKey)");
+  const helperStart = source.indexOf("async function saveOrderWithStockReservation(");
   const helperEnd = source.indexOf("\nasync function updateOrderStatus", helperStart);
   assert.ok(helperStart >= 0 && helperEnd > helperStart);
   const helper = source.slice(helperStart, helperEnd);
@@ -690,7 +690,7 @@ test("cancelled-order stock release treats a concurrent successful retry as alre
 
 
 test("concurrent tracked-stock checkouts cannot oversell the same inventory", async () => {
-  const helperStart = source.indexOf("async function saveOrderWithStockReservation(env, order, reservations, userId, idempotencyKey)");
+  const helperStart = source.indexOf("async function saveOrderWithStockReservation(");
   const helperEnd = source.indexOf("\nasync function updateOrderStatus", helperStart);
   const helperSource = source.slice(helperStart, helperEnd);
   assert.ok(helperStart >= 0 && helperEnd > helperStart);
@@ -738,8 +738,8 @@ test("concurrent tracked-stock checkouts cannot oversell the same inventory", as
     status:"pending", total:400, items:[{id:"12",qty:4,price:100}]
   });
   const results = await Promise.all([
-    reserveStock({HISTORY_DB:db},makeOrder("BR-STRESS-A"),[{productId:"12",qty:4}],"111","key-a"),
-    reserveStock({HISTORY_DB:db},makeOrder("BR-STRESS-B"),[{productId:"12",qty:4}],"222","key-b")
+    reserveStock({HISTORY_DB:db},makeOrder("BR-STRESS-A"),[{productId:"12",qty:4}],"111","key-a",["12"]),
+    reserveStock({HISTORY_DB:db},makeOrder("BR-STRESS-B"),[{productId:"12",qty:4}],"222","key-b",["12"])
   ]);
   assert.equal(results.filter(Boolean).length,1);
   assert.equal(stock,1);
