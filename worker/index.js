@@ -430,6 +430,7 @@ async function getVerifiedPhoneRecord(env, userId) {
 
 async function saveOrder(env, order, expectedStatus = null) {
   if (!order?.orderId) return false;
+  if (!env.HISTORY_DB && expectedStatus !== null) throw new Error("Conditional status update requires D1 availability.");
   const savedOrder = { ...order };
   delete savedOrder.retentionMs;
   const serialized = JSON.stringify(savedOrder);
@@ -3055,7 +3056,7 @@ export default {
       await saveOrder(env, orderRecord);
       try {
         await env.HISTORY_DB.prepare("UPDATE order_idempotency SET order_saved=1,lease_until=? WHERE telegram_id=? AND idempotency_key=? AND order_id=?")
-          .bind(Date.now() + 365 * 24 * 60 * 60 * 1000, String(user.id), idempotencyKey, orderId).run();
+          .bind(Date.now() + 24 * 60 * 60 * 1000, String(user.id), idempotencyKey, orderId).run();
       } catch (markError) {
         console.warn("BROASTED idempotency saved marker deferred; order lookup remains the fallback:", String(markError?.message || markError).slice(0, 120));
       }
@@ -3162,6 +3163,10 @@ export default {
         console.error("BROASTED scheduled Google Drive archive failed:", message.slice(0, 180));
         try { await env.PHONE_BOOK.put("google-drive:last-archive-error", JSON.stringify({at:new Date().toISOString(),stage:"scheduled-sync",message}), {expirationTtl: 7 * 86400}); } catch {}
       }
+    }
+    if (env.HISTORY_DB) {
+      try { await env.HISTORY_DB.prepare("DELETE FROM order_idempotency WHERE order_saved=1 AND lease_until<?").bind(now).run(); }
+      catch (error) { console.warn("BROASTED idempotency receipt cleanup deferred:", String(error?.message || error).slice(0, 120)); }
     }
     await cleanupLegacyOrderStatusMarkers(env).catch(error => console.error("BROASTED legacy status-marker cleanup deferred:", String(error?.message || error).slice(0, 180)));
     await cleanupOldOrders(env, now).catch(() => {});
