@@ -3192,6 +3192,18 @@ export default {
     if (!env.PHONE_BOOK || !env.BOT_TOKEN) return;
     const now = Date.now();
     try { await env.PHONE_BOOK.put("google-drive:cron-last-run", JSON.stringify({at:new Date(now).toISOString(), cron:controller?.cron || ""}), {expirationTtl: 7 * 86400}); } catch {}
+    const sourceBackupRequest = await env.PHONE_BOOK.get("google-drive:source-backup-requested");
+    if (sourceBackupRequest === "1") {
+      await env.PHONE_BOOK.delete("google-drive:source-backup-requested").catch(() => {});
+      try {
+        const backup = await googleDriveSourceBackup(env);
+        await env.PHONE_BOOK.put("google-drive:source-backup-result", JSON.stringify({at:new Date().toISOString(),ok:true,...backup}), {expirationTtl: 7 * 86400});
+      } catch (error) {
+        const message = String(error?.message || error).slice(0, 300);
+        await env.PHONE_BOOK.put("google-drive:source-backup-result", JSON.stringify({at:new Date().toISOString(),ok:false,error:message}), {expirationTtl: 7 * 86400}).catch(() => {});
+        console.error("BROASTED source backup failed:", message.slice(0, 180));
+      }
+    }
     // Keep an off-site Excel snapshot every 15 minutes once the owner has connected Drive.
     if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.HISTORY_DB) {
       try {
