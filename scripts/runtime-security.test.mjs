@@ -577,6 +577,8 @@ test("cancelled tracked-stock orders recover inventory atomically and scheduler 
   assert.match(helper, /UPDATE menu_metadata SET product_stocks_json=json_set/);
   assert.match(helper, /COALESCE\(json_extract\(order_json,'\$\.stockReleased'\),0\)=0/);
   assert.match(helper, /updated_at=\?/);
+  assert.match(helper, /const token = new Date\(\)\.toISOString\(\)/);
+  assert.doesNotMatch(helper, /crypto\.randomUUID/);
   assert.match(helper, /stockReleased: true/);
 
   const updateStart = source.indexOf("async function updateOrderStatus");
