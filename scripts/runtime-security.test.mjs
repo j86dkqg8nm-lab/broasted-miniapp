@@ -87,3 +87,8 @@ test("order endpoint rejects oversized JSON bodies before parsing or storage acc
   assert.equal(response.status, 413);
   assert.match((await response.json()).error, /слишком большой/i);
 });
+
+
+test("scheduled order scan includes courier status for delivery notifications", () => {
+  assert.match(source, /status IN \\('pending', 'accepted', 'preparing', 'ready', 'courier', 'completed', 'cancelled'\\)/);
+});
