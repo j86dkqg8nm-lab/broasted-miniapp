@@ -1459,6 +1459,82 @@ async function adjustOrderStock(env, reservations, delta) {
   return applicable;
 }
 
+
+async function saveOrderWithStockReservation(env, order, reservations, userId, idempotencyKey) {
+  if (!env.HISTORY_DB || !Array.isArray(reservations) || !reservations.length) {
+    throw new Error("Atomic stock reservation requires D1 and tracked stock items.");
+  }
+  const entries = [];
+  const quantities = new Map();
+  for (const item of reservations) {
+    const productId = String(item?.productId || "");
+    const qty = Number(item?.qty);
+    if (!/^\d+$/.test(productId) || !Number.isSafeInteger(qty) || qty < 1) {
+      throw new Error("Invalid stock reservation quantity");
+    }
+    const combined = (quantities.get(productId) || 0) + qty;
+    if (!Number.isSafeInteger(combined)) throw new Error("Invalid stock reservation quantity");
+    quantities.set(productId, combined);
+  }
+  for (const [productId, qty] of quantities) entries.push({ productId, qty });
+  if (!entries.length) return null;
+
+  const checks = [];
+  const checkBindings = [];
+  const setParts = [];
+  const setBindings = [];
+  for (const item of entries) {
+    const path = '$."' + item.productId + '"';
+    checks.push("json_type(product_stocks_json, ?) = 'integer' AND CAST(json_extract(product_stocks_json, ?) AS INTEGER) >= ?");
+    checkBindings.push(path, path, item.qty);
+    setParts.push("?, CAST(CAST(json_extract(product_stocks_json, ?) AS INTEGER) - ? AS INTEGER)");
+    setBindings.push(path, path, item.qty);
+  }
+  const stockCheck = checks.join(" AND ");
+  const savedOrder = { ...order, _storageUpdatedAt: new Date().toISOString() };
+  delete savedOrder.retentionMs;
+  const serialized = JSON.stringify(savedOrder);
+  const orderId = String(savedOrder.orderId);
+  const telegramId = String(userId);
+  const idempotencyKeyValue = String(idempotencyKey);
+  const leaseUntil = Date.now() + 24 * 60 * 60 * 1000;
+
+  // D1 batch is transactional: if any SQL statement fails, both stock changes
+  // and order persistence roll back together. The 0 -> 2 -> 1 marker sequence
+  // gates each step so insufficient stock cannot create an order.
+  const statements = [
+    env.HISTORY_DB.prepare(
+      "UPDATE order_idempotency SET order_saved=2, lease_until=? WHERE telegram_id=? AND idempotency_key=? AND order_id=? " +
+      "AND EXISTS (SELECT 1 FROM menu_metadata WHERE menu_id='shared' AND " + stockCheck + ")"
+    ).bind(leaseUntil, telegramId, idempotencyKeyValue, orderId, ...checkBindings),
+    env.HISTORY_DB.prepare(
+      "UPDATE menu_metadata SET product_stocks_json=json_set(product_stocks_json, " + setParts.join(", ") + "), updated_at=? " +
+      "WHERE menu_id='shared' AND EXISTS (SELECT 1 FROM order_idempotency WHERE telegram_id=? AND idempotency_key=? AND order_id=? AND order_saved=2) " +
+      "AND " + stockCheck
+    ).bind(...setBindings, new Date().toISOString(), telegramId, idempotencyKeyValue, orderId, ...checkBindings),
+    env.HISTORY_DB.prepare(
+      "UPDATE order_idempotency SET order_saved=1, lease_until=? WHERE telegram_id=? AND idempotency_key=? AND order_id=? AND order_saved=2"
+    ).bind(leaseUntil, telegramId, idempotencyKeyValue, orderId),
+    env.HISTORY_DB.prepare(
+      "INSERT INTO orders (order_id, telegram_id, created_at, status, total, order_json, expires_at, pii_expires_at) " +
+      "SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM order_idempotency WHERE telegram_id=? AND idempotency_key=? AND order_id=? AND order_saved=1)"
+    ).bind(
+      orderId, telegramId, String(savedOrder.createdAt || new Date().toISOString()),
+      String(savedOrder.status || "pending"), Number(savedOrder.total) || 0, serialized,
+      savedOrder.expiresAt ? String(savedOrder.expiresAt) : null,
+      savedOrder.piiExpiresAt ? String(savedOrder.piiExpiresAt) : null,
+      telegramId, idempotencyKeyValue, orderId
+    )
+  ];
+  const results = await env.HISTORY_DB.batch(statements);
+  const changes = results.map(result => Number(result?.meta?.changes || 0));
+  if (changes[0] === 0) return null;
+  if (changes.some(value => value !== 1)) {
+    throw new Error("Atomic stock reservation and order persistence did not complete.");
+  }
+  return entries;
+}
+
 async function updateOrderStatus(env, orderId, nextStatus, sourceMessageTarget = null) {
   const allowedStatuses = ["pending", "accepted", "preparing", "ready", "courier", "completed", "cancelled"];
   if (!allowedStatuses.includes(nextStatus)) return { ok: false, error: "Неизвестный статус заказа." };
@@ -3248,25 +3324,10 @@ export default {
     const orderUrl = "https://t.me/BroastedZakaz_bot?startapp=order_" + orderId;
     const adminChatIds = await getAdminChatIds(env);
     const messageTargets = [];
-    let stockReservations = [];
     const stockToReserve = Object.entries(requestedQuantities)
       .filter(([id]) => Number.isInteger(liveStocks[id]))
       .map(([productId, qty]) => ({ productId, qty }));
-    if (stockToReserve.length) {
-      try {
-        const reserved = await adjustOrderStock(env, stockToReserve, -1);
-        if (reserved === null) {
-          await releaseIdempotencyClaim();
-          return json({ ok: false, error: "Остаток одной из позиций уже изменился. Обновите меню и повторите заказ." }, 409, allowedOrigin);
-        }
-        stockReservations = reserved;
-      } catch (error) {
-        console.error("BROASTED stock reservation failed:", String(error?.message || error).slice(0, 180));
-        await releaseIdempotencyClaim();
-        return json({ ok: false, error: "Не удалось проверить и зарезервировать остатки. Попробуйте ещё раз." }, 503, allowedOrigin);
-      }
-    }
-
+    const stockReservations = stockToReserve;
     const orderRecord = {
       orderId, status: "pending", createdAt: new Date().toISOString(),
       telegramId: String(user.id), statusHistory: [],
@@ -3277,20 +3338,25 @@ export default {
       lastReminderAt: Date.now(), reminderCount: 0,
       expiresAt: isAdminTestOrder ? new Date(Date.now() + 60 * 60 * 1000).toISOString() : null
     };
-    // Persist the order before any Telegram send. If delivery fails, cron retries from this durable outbox record.
+    // Tracked stock and its order row are committed in one D1 batch. A D1
+    // outage cannot leave stock decremented without a durable order record.
     try {
-      await saveOrder(env, orderRecord);
-      try {
-        await env.HISTORY_DB.prepare("UPDATE order_idempotency SET order_saved=1,lease_until=? WHERE telegram_id=? AND idempotency_key=? AND order_id=?")
-          .bind(Date.now() + 24 * 60 * 60 * 1000, String(user.id), idempotencyKey, orderId).run();
-      } catch (markError) {
-        console.warn("BROASTED idempotency saved marker deferred; order lookup remains the fallback:", String(markError?.message || markError).slice(0, 120));
+      if (stockReservations.length) {
+        const reserved = await saveOrderWithStockReservation(env, orderRecord, stockReservations, user.id, idempotencyKey);
+        if (reserved === null) {
+          await releaseIdempotencyClaim();
+          return json({ ok: false, error: "Остаток одной из позиций уже изменился. Обновите меню и повторите заказ." }, 409, allowedOrigin);
+        }
+      } else {
+        await saveOrder(env, orderRecord);
+        try {
+          await env.HISTORY_DB.prepare("UPDATE order_idempotency SET order_saved=1,lease_until=? WHERE telegram_id=? AND idempotency_key=? AND order_id=?")
+            .bind(Date.now() + 24 * 60 * 60 * 1000, String(user.id), idempotencyKey, orderId).run();
+        } catch (markError) {
+          console.warn("BROASTED idempotency saved marker deferred; order lookup remains the fallback:", String(markError?.message || markError).slice(0, 120));
+        }
       }
     } catch (error) {
-      if (stockReservations.length) {
-        try { await adjustOrderStock(env, stockReservations, 1); }
-        catch (rollbackError) { console.error("BROASTED stock rollback after failed order save:", String(rollbackError?.message || rollbackError).slice(0, 180)); }
-      }
       await releaseIdempotencyClaim();
       throw error;
     }

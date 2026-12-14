@@ -297,13 +297,13 @@ test("initial Telegram notification metadata cannot overwrite a fast admin statu
   assert.match(helper, /attempt < 5/);
   assert.match(helper, /if \(!env\.HISTORY_DB\)/);
 
-  const checkoutStart = source.indexOf("// Persist the order before any Telegram send.");
+  const checkoutStart = source.indexOf("const customerOrderMessage = [");
   const ownerTargetStart = source.indexOf("const ownerTarget =", checkoutStart);
   const checkoutEnd = source.indexOf("if (!env.HISTORY_DB) {", ownerTargetStart);
   assert.ok(checkoutStart >= 0 && checkoutEnd > checkoutStart);
   const checkout = source.slice(checkoutStart, checkoutEnd);
   assert.equal((checkout.match(/saveOrderNotificationState\(env, orderId,/g) || []).length, 2);
-  assert.equal((checkout.match(/await saveOrder\(env, orderRecord\)/g) || []).length, 1);
+  assert.equal((checkout.match(/await saveOrder\(env, orderRecord\)/g) || []).length, 0);
 });
 
 
@@ -356,4 +356,22 @@ test("D1 order reads avoid KV fallback probes unless reconciliation is requested
   assert.match(scheduled, /const fallbackOrderIds = new Set\(\)/);
   assert.match(scheduled, /fallbackOrderIds\.add\(id\)/);
   assert.match(scheduled, /getOrder\(env, currentOrderId, fallbackOrderIds\.has\(currentOrderId\)\)/);
+});
+
+test("tracked-stock checkout atomically reserves stock and persists the order in one D1 batch", () => {
+  const helperStart = source.indexOf("async function saveOrderWithStockReservation(env, order, reservations, userId, idempotencyKey)");
+  const helperEnd = source.indexOf("\nasync function updateOrderStatus", helperStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const helper = source.slice(helperStart, helperEnd);
+  assert.match(helper, /HISTORY_DB\.batch\(statements\)/);
+  assert.match(helper, /UPDATE order_idempotency SET order_saved=2/);
+  assert.match(helper, /UPDATE menu_metadata SET product_stocks_json=json_set/);
+  assert.match(helper, /UPDATE order_idempotency SET order_saved=1/);
+  assert.match(helper, /INSERT INTO orders/);
+  assert.match(helper, /if \(changes\[0\] === 0\) return null/);
+  const checkoutStart = source.indexOf("const stockToReserve = Object.entries(requestedQuantities)");
+  const checkoutEnd = source.indexOf("const customerOrderMessage =", checkoutStart);
+  const checkout = source.slice(checkoutStart, checkoutEnd);
+  assert.match(checkout, /saveOrderWithStockReservation\(env, orderRecord, stockReservations, user\.id, idempotencyKey\)/);
+  assert.doesNotMatch(checkout, /adjustOrderStock\(env, stockToReserve, -1\)/);
 });
