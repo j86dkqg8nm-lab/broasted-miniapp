@@ -350,7 +350,7 @@ test("one scheduled order failure does not stop processing later orders", async 
 
 const archiveCleanupSource = extractBetween(
   "async function cleanupUnusedArchiveCopies(env)",
-  "\\nasync function monitorOrderHistory"
+  "\nasync function monitorOrderHistory"
 );
 
 test("archive cleanup KV flag read failure is contained and does not escape the scheduler task", async () => {
