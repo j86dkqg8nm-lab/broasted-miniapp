@@ -2596,6 +2596,20 @@ async function runIntegrityAudit(env) {
   };
 }
 
+async function runScheduledOrderSafely(orderId, processOrder) {
+  try {
+    await processOrder();
+    return true;
+  } catch (error) {
+    console.error(
+      "BROASTED scheduled order processing failed; remaining orders will continue:",
+      String(orderId),
+      String(error?.message || error).slice(0, 180)
+    );
+    return false;
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -3533,10 +3547,11 @@ export default {
     }
     if (!Array.isArray(orderIds) || !orderIds.length) return;
     for (const orderIdFromIndex of orderIds) {
-      const entry = { name: "order:" + String(orderIdFromIndex) };
       const currentOrderId = String(orderIdFromIndex);
+      await runScheduledOrderSafely(currentOrderId, async () => {
+      const entry = { name: "order:" + String(orderIdFromIndex) };
       const order = await getOrder(env, currentOrderId, fallbackOrderIds.has(currentOrderId));
-      if (!order) continue;
+      if (!order) return;
       const customerNotificationsDelivered = !order.telegramId || await notifyCustomerStatus(env, order);
       const adminMessageDelivered = await updateTelegramOrderMessages(env, order);
       if (["completed", "cancelled"].includes(order.status)) {
@@ -3559,7 +3574,7 @@ export default {
         if (archived && adminMessageDelivered && customerNotificationsDelivered) {
           try { await deleteFinishedOrder(env, order); } catch (error) { console.error("BROASTED scheduled final cleanup deferred:", String(error?.message || error).slice(0, 180)); }
         }
-        continue;
+        return;
       }
       if (!order.adminNotificationSentAt) {
         const orderStatusLabels = {
@@ -3605,11 +3620,11 @@ export default {
           order.lastAdminNotificationError = "Telegram пока не подтвердил доставку уведомления владельцу";
         }
         await saveOrder(env, order);
-        if (!ownerDelivered) continue;
+        if (!ownerDelivered) return;
       }
-      if (order.status !== "pending" || now - Number(order.lastReminderAt || 0) < 30000) continue;
+      if (order.status !== "pending" || now - Number(order.lastReminderAt || 0) < 30000) return;
       const orderId = order.orderId || entry.name.slice("order:".length);
-      if (!env.HISTORY_DB && await env.PHONE_BOOK.get("accepted:" + orderId)) continue;
+      if (!env.HISTORY_DB && await env.PHONE_BOOK.get("accepted:" + orderId)) return;
       const reminder = `🔔 <b>ЗАКАЗ ВСЁ ЕЩЁ НЕ ПРИНЯТ</b>
 Заказ: <b>${escapeHtml(orderId)}</b>
 Сумма: <b>${Number(order.total || 0).toLocaleString("ru-RU")} ₽</b>
@@ -3649,7 +3664,7 @@ export default {
           current.lastReminderErrorAt = new Date(now).toISOString();
         }
         await saveOrder(env, current);
-      }
+      }      });
     }
   }
 };
