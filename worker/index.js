@@ -64,20 +64,30 @@ async function googleDriveAccessToken(env) {
 }
 async function googleDriveSourceBackup(env) {
   const token = await googleDriveAccessToken(env);
-  const branch = "backup/production-2026-12-14";
-  const archiveUrl = "https://api.github.com/repos/j86dkqg8nm-lab/broasted-miniapp/zipball/" + encodeURIComponent(branch);
+  const branch = "main";
+  const commitResponse = await fetch("https://api.github.com/repos/j86dkqg8nm-lab/broasted-miniapp/commits/" + encodeURIComponent(branch), {
+    headers: { "Accept": "application/vnd.github+json", "User-Agent": "BROASTED-source-backup" }
+  });
+  const commitInfo = await commitResponse.json().catch(() => ({}));
+  const sourceCommitSha = String(commitInfo.sha || "");
+  if (!commitResponse.ok || !/^[a-f0-9]{40}$/i.test(sourceCommitSha)) {
+    throw new Error("Не удалось определить актуальную версию исходников на GitHub.");
+  }
+  // Pin the ZIP to the resolved commit so its contents cannot change mid-backup.
+  const archiveUrl = "https://api.github.com/repos/j86dkqg8nm-lab/broasted-miniapp/zipball/" + sourceCommitSha;
   const archiveResponse = await fetch(archiveUrl, {
     headers: { "Accept": "application/vnd.github+json", "User-Agent": "BROASTED-source-backup" }
   });
   if (!archiveResponse.ok) throw new Error("GitHub archive download failed: " + archiveResponse.status);
   const archive = await archiveResponse.arrayBuffer();
   if (!archive.byteLength || archive.byteLength > 20 * 1024 * 1024) throw new Error("Архив исходников пустой или превышает лимит 20 МБ.");
-  const name = "BROASTED_backup_2026-12-14.zip";
+  const backupTimestamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const name = "BROASTED_source_" + backupTimestamp + ".zip";
   const boundary = "broasted_source_" + crypto.randomUUID().replace(/-/g, "");
   const metadata = JSON.stringify({
     name,
     mimeType: "application/zip",
-    description: "Исходный код BROASTED. GitHub branch: " + branch + ". Без секретов и персональных данных покупателей."
+    description: "Исходный код BROASTED. GitHub branch: " + branch + ", commit: " + sourceCommitSha + ". Без секретов и персональных данных покупателей."
   });
   const body = new Blob([
     "--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n",
@@ -100,7 +110,7 @@ async function googleDriveSourceBackup(env) {
   if (!check.ok || verified.id !== result.id || verified.name !== name || verified.mimeType !== "application/zip") {
     throw new Error("Google Drive не подтвердил сохранение ZIP-архива.");
   }
-  return { name: verified.name, fileId: verified.id, mimeType: verified.mimeType, sizeBytes: Number(verified.size || archive.byteLength), webViewLink: verified.webViewLink || null, verified: true, sourceBranch: branch };
+  return { name: verified.name, fileId: verified.id, mimeType: verified.mimeType, sizeBytes: Number(verified.size || archive.byteLength), webViewLink: verified.webViewLink || null, verified: true, sourceBranch: branch, sourceCommitSha };
 }
 
 function googleCsvCell(value) { return '"'+String(value??"").replace(/"/g,'""')+'"'; }
