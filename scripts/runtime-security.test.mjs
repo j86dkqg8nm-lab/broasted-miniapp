@@ -91,4 +91,8 @@ test("order endpoint rejects oversized JSON bodies before parsing or storage acc
 
 test("scheduled order scan includes courier status for delivery notifications", () => {
   assert.ok(source.includes("status IN ('pending', 'accepted', 'preparing', 'ready', 'courier', 'completed', 'cancelled')"));
+  assert.ok(source.includes('telegram-order-status:'));
+  assert.ok(source.includes('expectedMarker'));
+  assert.ok(source.includes('if (await env.PHONE_BOOK.get(markerKey) === expectedMarker) return true'));
+  assert.ok(source.includes('expirationTtl: 30 * 86400'));
 });
