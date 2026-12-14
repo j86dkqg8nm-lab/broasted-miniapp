@@ -3286,7 +3286,7 @@ export default {
     if (env.HISTORY_DB) {
       try {
         const pending = await env.HISTORY_DB.prepare(
-          "SELECT order_id FROM orders WHERE status IN ('pending', 'accepted', 'preparing', 'ready', 'completed', 'cancelled') ORDER BY created_at DESC LIMIT 1000"
+          "SELECT order_id FROM orders WHERE status IN ('pending', 'accepted', 'preparing', 'ready', 'courier', 'completed', 'cancelled') ORDER BY created_at DESC LIMIT 1000"
         ).all();
         orderIds = (pending.results || []).map(row => String(row.order_id));
       } catch (d1Error) {
