@@ -1993,7 +1993,7 @@ async function ensureSharedMenuSchema(env) {
   ).run();
 }
 
-async function saveSharedMenu(env, menu) {
+async function saveSharedMenu(env, menu, options = {}) {
   const incoming = Array.isArray(menu?.products) ? menu.products : [];
   const categories = Array.isArray(menu?.categories) ? menu.categories : [];
   const productStocks = menu?.productStocks && typeof menu.productStocks === "object" ? menu.productStocks : {};
@@ -2029,7 +2029,9 @@ async function saveSharedMenu(env, menu) {
   }
   statements.push(env.HISTORY_DB.prepare(
     "INSERT INTO menu_metadata (menu_id, categories_json, product_stocks_json, updated_at) VALUES ('shared', ?, ?, ?) " +
-    "ON CONFLICT(menu_id) DO UPDATE SET categories_json=excluded.categories_json, product_stocks_json=excluded.product_stocks_json, updated_at=excluded.updated_at"
+    (options.preserveProductStocks
+      ? "ON CONFLICT(menu_id) DO UPDATE SET categories_json=excluded.categories_json, product_stocks_json=menu_metadata.product_stocks_json, updated_at=excluded.updated_at"
+      : "ON CONFLICT(menu_id) DO UPDATE SET categories_json=excluded.categories_json, product_stocks_json=excluded.product_stocks_json, updated_at=excluded.updated_at")
   ).bind(JSON.stringify(categories), JSON.stringify(productStocks), updatedAt));
   await env.HISTORY_DB.batch(statements);
   return { products: cleanProducts, categories, productStocks, updatedAt };
@@ -2327,9 +2329,21 @@ async function handleAdminApi(request, env, pathname) {
     if (!menu || !(menu.products || []).some(item => String(item.id) === productId)) return { status: 404, data: { ok: false, error: "Товар не найден." } };
     const raw = body.stock;
     if (raw !== null && (!Number.isInteger(raw) || raw < 0)) return { status: 400, data: { ok: false, error: "Остаток должен быть целым неотрицательным числом." } };
-    const stocks = { ...(menu.productStocks || {}) };
-    if (raw === null) delete stocks[productId]; else stocks[productId] = raw;
-    await saveSharedMenu(env, { ...menu, productStocks: stocks });
+    let stocks = { ...(menu.productStocks || {}) };
+    if (env.HISTORY_DB) {
+      await ensureSharedMenuSchema(env);
+      const path = '$."' + productId + '"';
+      const statement = raw === null
+        ? env.HISTORY_DB.prepare("UPDATE menu_metadata SET product_stocks_json=json_remove(product_stocks_json, ?), updated_at=? WHERE menu_id='shared'").bind(path, new Date().toISOString())
+        : env.HISTORY_DB.prepare("UPDATE menu_metadata SET product_stocks_json=json_set(product_stocks_json, ?, ?), updated_at=? WHERE menu_id='shared'").bind(path, raw, new Date().toISOString());
+      const saved = await statement.run();
+      if (!Number(saved?.meta?.changes)) return { status: 503, data: { ok: false, error: "Не удалось обновить остаток. Повторите попытку." } };
+      const current = await env.HISTORY_DB.prepare("SELECT product_stocks_json FROM menu_metadata WHERE menu_id='shared'").first();
+      try { stocks = JSON.parse(current?.product_stocks_json || "{}"); } catch {}
+    } else {
+      if (raw === null) delete stocks[productId]; else stocks[productId] = raw;
+      await saveSharedMenu(env, { ...menu, productStocks: stocks });
+    }
     try { await caches.default.delete(new Request(new URL(request.url).origin + "/api/menu?edge-cache=v6", { method: "GET" })); } catch {}
     return { status: 200, data: { ok: true, productStocks: stocks, updatedAt: new Date().toISOString() } };
   }
@@ -2476,7 +2490,7 @@ async function handleAdminApi(request, env, pathname) {
         return { status: 413, data: { ok: false, error: "Фотография одного товара слишком большая для хранения. Уменьши её размер." } };
       }
     }
-    await saveSharedMenu(env, JSON.parse(value));
+    await saveSharedMenu(env, JSON.parse(value), { preserveProductStocks: true });
     return { status: 200, data: { ok: true, updatedAt: new Date().toISOString() } };
   }
   if (pathname === "/api/admin/orders") {
