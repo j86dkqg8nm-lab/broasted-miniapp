@@ -1264,8 +1264,8 @@ async function notifyCustomerStatus(env, order) {
   for (const event of order.statusHistory) {
     if (event.notifiedAt || !labels[event.status]) continue;
     const [title, description] = labels[event.status];
+    const completedMessage = event.status === "completed";
     try {
-      const completedMessage = event.status === "completed";
       await telegramCall(env, "sendMessage", {
         chat_id: order.telegramId,
         text: title + "\nЗаказ: " + order.orderId + "\n\n" + (completedMessage
@@ -1281,16 +1281,17 @@ async function notifyCustomerStatus(env, order) {
           }
         } : {})
       });
-      event.notifiedAt = new Date().toISOString();
-      delete event.notificationError;
-      changed = true;
-      await saveOrder(env, order);
     } catch (error) {
       event.notificationError = String(error?.message || "Telegram notification failed").slice(0, 180);
-      changed = true;
       await saveOrder(env, order);
       break;
     }
+
+    // Telegram accepted the message. Persist that fact outside the send catch:
+    // a D1/KV write failure is a storage error, not a Telegram delivery failure.
+    event.notifiedAt = new Date().toISOString();
+    delete event.notificationError;
+    await saveOrder(env, order);
   }
   return order.statusHistory.filter(event => labels[event.status]).every(event => Boolean(event.notifiedAt));
 }
