@@ -775,8 +775,8 @@ test("concurrent cancellation retries return tracked inventory exactly once", as
       batchTail=new Promise(resolve=>{release=resolve;});
       await previous;
       try {
-        assert.match(statements[0].sql,/COALESCE\(json_extract\(order_json,'\\$\.stockReleased'\),0\)=0/);
-        assert.match(statements[1].sql,/COALESCE\(json_extract\(order_json,'\\$\.stockReleased'\),0\)=0/);
+        assert.match(statements[0].sql,/COALESCE\(json_extract\(order_json,'\$\.stockReleased'\),0\)=0/);
+        assert.match(statements[1].sql,/COALESCE\(json_extract\(order_json,'\$\.stockReleased'\),0\)=0/);
         if (order.stockReleased) return [{meta:{changes:0}},{meta:{changes:0}}];
         stock += 2;
         order.stockReleased=true;
