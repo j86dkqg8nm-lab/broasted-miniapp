@@ -1342,9 +1342,19 @@ async function deleteFinishedOrder(env, order) {
 }
 
 async function adjustOrderStock(env, reservations, delta) {
-  const entries = (Array.isArray(reservations) ? reservations : [])
-    .map(item => ({ productId: String(item?.productId || ""), qty: Number(item?.qty) }))
-    .filter(item => /^\d+$/.test(item.productId) && Number.isInteger(item.qty) && item.qty > 0);
+  // Merge repeated product IDs before building the D1 json_set expression.
+  // SQLite evaluates each json_extract against the original column value, so
+  // duplicate paths would otherwise overwrite one another instead of summing.
+  const quantitiesByProduct = new Map();
+  for (const item of (Array.isArray(reservations) ? reservations : [])) {
+    const productId = String(item?.productId || "");
+    const qty = Number(item?.qty);
+    if (!/^\d+$/.test(productId) || !Number.isSafeInteger(qty) || qty < 1) continue;
+    const combined = (quantitiesByProduct.get(productId) || 0) + qty;
+    if (!Number.isSafeInteger(combined)) throw new Error("Invalid stock reservation quantity");
+    quantitiesByProduct.set(productId, combined);
+  }
+  const entries = [...quantitiesByProduct].map(([productId, qty]) => ({ productId, qty }));
   if (!entries.length) return [];
   if (delta !== -1 && delta !== 1) throw new Error("Invalid stock adjustment");
 
