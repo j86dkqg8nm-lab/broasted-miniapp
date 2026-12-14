@@ -149,13 +149,31 @@ async function googleDriveUploadSaintPetersburgGar(env) {
     await source.body.cancel().catch(() => {});
     throw new Error("Загруженный файл не похож на ZIP-архив.");
   }
+
+  // Reuse the oldest existing copy so repeated runs update the same Drive file
+  // instead of creating another file with the same name.
+  const query = "name = '78apt.zip' and mimeType = 'application/zip' and trashed = false";
+  const lookup = await fetch("https://www.googleapis.com/drive/v3/files?q=" + encodeURIComponent(query) +
+    "&pageSize=100&orderBy=createdTime&fields=files(id,name,mimeType,createdTime),nextPageToken", {
+      headers: { Authorization: "Bearer " + token }
+    });
+  const found = await lookup.json().catch(() => ({}));
+  if (!lookup.ok) {
+    await source.body.cancel().catch(() => {});
+    throw new Error("Не удалось проверить существующий архив в Google Drive (" +
+      String(found.error?.message || lookup.status) + ").");
+  }
+  const existing = Array.isArray(found.files) ? found.files[0] : null;
   const metadata = {
     name: "78apt.zip",
     mimeType: "application/zip",
     description: "Официальный региональный архив ФИАС/ГАР Санкт-Петербурга с помещениями. Источник: its.1c.ru, downloadgarapt?id=78."
   };
-  const start = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size,md5Checksum,webViewLink", {
-    method: "POST",
+  const uploadEndpoint = existing
+    ? "https://www.googleapis.com/upload/drive/v3/files/" + encodeURIComponent(existing.id) + "?uploadType=resumable&fields=id,name,mimeType,size,md5Checksum,webViewLink"
+    : "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size,md5Checksum,webViewLink";
+  const start = await fetch(uploadEndpoint, {
+    method: existing ? "PATCH" : "POST",
     headers: {
       Authorization: "Bearer " + token,
       "Content-Type": "application/json; charset=UTF-8",
@@ -203,6 +221,7 @@ async function googleDriveUploadSaintPetersburgGar(env) {
     md5Checksum: verified.md5Checksum,
     webViewLink: verified.webViewLink || null,
     sourceUrl,
+    updatedExisting: Boolean(existing),
     verified: true
   };
 }
