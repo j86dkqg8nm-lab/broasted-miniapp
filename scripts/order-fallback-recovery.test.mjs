@@ -201,6 +201,7 @@ test("scheduler consumes the extracted fallback pager and keeps the existing D1/
   assert.ok(scheduler.includes("const fallbackIds = await listFallbackOrderIds(env)"));
   assert.ok(scheduler.includes("fallbackOrderIds.add(id)"));
   assert.ok(scheduler.includes("getOrder(env, currentOrderId, fallbackOrderIds.has(currentOrderId))"));
+  assert.ok(scheduler.includes("await runScheduledOrderSafely(currentOrderId, async () => {"));
 });
 
 
