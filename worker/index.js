@@ -217,11 +217,16 @@ async function resolveGarManualAddress(env, streetId, houseId, streetText, house
   if(!street||!house){
     const wantedStreet=normalizeAddressPart(streetText),wantedHouse=normalizeAddressPart(houseText);
     if(!wantedStreet||!wantedHouse) throw Object.assign(new Error("Введи улицу и номер дома."),{status:400});
-    street=index.streets.find(item=>normalizeAddressPart(String(item.name||"")+" "+String(item.type||""))===wantedStreet);
-    if(!street) throw Object.assign(new Error("Такую улицу не удалось найти в ГАР Санкт-Петербурга. Проверь написание."),{status:422});
+    const streetMatches=index.streets.filter(item=>{
+      const name=normalizeAddressPart(item.name),full=normalizeAddressPart(String(item.name||"")+" "+String(item.type||""));
+      return wantedStreet===name||wantedStreet===full;
+    });
+    street=streetMatches.length===1?streetMatches[0]:streetMatches.find(item=>normalizeAddressPart(item.name)===wantedStreet);
+    if(!street) throw Object.assign(new Error(streetMatches.length>1?"Уточни тип улицы, чтобы однозначно определить адрес.":"Такую улицу не удалось найти в ГАР Санкт-Петербурга. Проверь написание."),{status:422});
     house=(Array.isArray(street.houses)?street.houses:[]).find(item=>{
       const number=normalizeAddressPart(item.n),label=normalizeAddressPart(item.a);
-      return wantedHouse===number||wantedHouse===label||wantedHouse===normalizeAddressPart("д. "+item.n)||wantedHouse===normalizeAddressPart("дом "+item.n);
+      const wantedDigits=wantedHouse.replace(/^(дом|д)\\s*/,"");
+      return wantedHouse===number||wantedHouse===label||wantedDigits===number||wantedHouse===normalizeAddressPart("д. "+item.n)||wantedHouse===normalizeAddressPart("дом "+item.n);
     });
     if(!house) throw Object.assign(new Error("Дом не найден на этой улице в ГАР. Проверь номер дома."),{status:422});
     safeStreetId=String(street.id);safeHouseId=String(house.id);
