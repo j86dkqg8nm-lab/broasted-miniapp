@@ -3188,6 +3188,7 @@ export default {
     }
 
     if (url.pathname === "/api/menu-live" && request.method === "GET") {
+      if (env.HISTORY_DB) await ensureSharedMenuSchema(env);
       const [meta, legacyStoppedProducts] = await Promise.all([
         env.HISTORY_DB ? env.HISTORY_DB.prepare("SELECT product_stocks_json, stopped_products_json FROM menu_metadata WHERE menu_id = 'shared'").first() : Promise.resolve(null),
         env.HISTORY_DB ? Promise.resolve(null) : env.PHONE_BOOK.get("shared:stoplist", "json")
