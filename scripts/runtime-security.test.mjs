@@ -566,3 +566,34 @@ test("new-order burst protection allows normal repeat purchases and caps only ne
   assert.match(checkout, /Math\.floor\(claimNow \/ 60000\) \* 60000/);
   assert.match(checkout, /DELETE FROM order_idempotency WHERE telegram_id=\? AND idempotency_key=\? AND order_id=\?/);
 });
+
+
+test("cancelled tracked-stock orders recover inventory atomically and scheduler retries interrupted releases", () => {
+  const helperStart = source.indexOf("async function releaseCancelledOrderStock(env, order)");
+  const helperEnd = source.indexOf("\\nasync function updateOrderStatus", helperStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart, "atomic cancellation stock helper should exist");
+  const helper = source.slice(helperStart, helperEnd);
+  assert.match(helper, /HISTORY_DB\.batch\(statements\)/);
+  assert.match(helper, /UPDATE menu_metadata SET product_stocks_json=json_set/);
+  assert.match(helper, /COALESCE\(json_extract\(order_json,'\$\.stockReleased'\),0\)=0/);
+  assert.match(helper, /updated_at=\?/);
+  assert.match(helper, /stockReleased: true/);
+
+  const updateStart = source.indexOf("async function updateOrderStatus");
+  const updateEnd = source.indexOf("\\nasync function getAdminChatIds", updateStart);
+  const update = source.slice(updateStart, updateEnd);
+  assert.match(update, /releaseCancelledOrderStock\(env, order\)/);
+  assert.match(update, /current === nextStatus/);
+  assert.match(update, /stockReleaseRecovered/);
+
+  const schedulerStart = source.indexOf("async scheduled(controller, env, ctx)");
+  const scheduler = source.slice(schedulerStart);
+  assert.match(scheduler, /order\.status === "cancelled" && !order\.stockReleased/);
+  assert.match(scheduler, /order = await releaseCancelledOrderStock\(env, order\)/);
+});
+
+test("per-customer order rate-limit counters are periodically pruned", () => {
+  assert.match(source, /DELETE FROM order_creation_limits WHERE window_start < \?/);
+  assert.match(source, /orders:rate-limit-cleanup-date/);
+  assert.match(source, /now - 24 \* 60 \* 60 \* 1000/);
+});
