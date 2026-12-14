@@ -2004,24 +2004,49 @@ async function ensureSharedMenuSchema(env) {
   await env.HISTORY_DB.prepare(
     "CREATE TABLE IF NOT EXISTS menu_schema_migrations (migration_key TEXT PRIMARY KEY, completed_at TEXT NOT NULL)"
   ).run();
-  const migrationKey = "stoplist-d1-v1";
-  const existingMigration = await env.HISTORY_DB.prepare("SELECT migration_key FROM menu_schema_migrations WHERE migration_key=?").bind(migrationKey).first();
-  if (!existingMigration) {
-    const columns = await env.HISTORY_DB.prepare("PRAGMA table_info(menu_metadata)").all();
-    if (!(columns.results || []).some(column => String(column.name) === "stopped_products_json")) {
-      try {
-        await env.HISTORY_DB.prepare("ALTER TABLE menu_metadata ADD COLUMN stopped_products_json TEXT NOT NULL DEFAULT '{}'").run();
-      } catch (error) {
-        if (!/duplicate column/i.test(String(error?.message || error))) throw error;
-      }
+
+  // Keep the schema check independent from the data-migration marker. A prior
+  // interrupted deployment must never leave the column missing permanently.
+  const columns = await env.HISTORY_DB.prepare("PRAGMA table_info(menu_metadata)").all();
+  if (!(columns.results || []).some(column => String(column.name) === "stopped_products_json")) {
+    try {
+      await env.HISTORY_DB.prepare("ALTER TABLE menu_metadata ADD COLUMN stopped_products_json TEXT NOT NULL DEFAULT '{}'").run();
+    } catch (error) {
+      if (!/duplicate column/i.test(String(error?.message || error))) throw error;
     }
-    const migrationToken = crypto.randomUUID();
-    const legacyStoplist = await env.PHONE_BOOK.get("shared:stoplist", "json").catch(() => ({})) || {};
-    await env.HISTORY_DB.batch([
-      env.HISTORY_DB.prepare("INSERT OR IGNORE INTO menu_schema_migrations (migration_key, completed_at) VALUES (?, ?)").bind(migrationKey, migrationToken),
-      env.HISTORY_DB.prepare("UPDATE menu_metadata SET stopped_products_json=? WHERE menu_id='shared' AND EXISTS (SELECT 1 FROM menu_schema_migrations WHERE migration_key=? AND completed_at=?)").bind(JSON.stringify(legacyStoplist), migrationKey, migrationToken)
-    ]);
   }
+
+  const migrationKey = "stoplist-d1-v1";
+  const existingMigration = await env.HISTORY_DB.prepare(
+    "SELECT migration_key FROM menu_schema_migrations WHERE migration_key=?"
+  ).bind(migrationKey).first();
+  if (!existingMigration) {
+    // Do not complete the migration until the shared menu row exists. This
+    // lets a later menu initialization retry the legacy KV import safely.
+    const sharedMenu = await env.HISTORY_DB.prepare(
+      "SELECT menu_id FROM menu_metadata WHERE menu_id='shared'"
+    ).first();
+    if (sharedMenu) {
+      // A KV read failure must abort migration rather than silently importing
+      // an empty stop-list and permanently losing the legacy data.
+      const legacyValue = await env.PHONE_BOOK.get("shared:stoplist", "json");
+      const legacyStoplist = legacyValue && typeof legacyValue === "object" && !Array.isArray(legacyValue)
+        ? legacyValue
+        : {};
+      const migrationToken = crypto.randomUUID();
+      await env.HISTORY_DB.batch([
+        env.HISTORY_DB.prepare(
+          "UPDATE menu_metadata SET stopped_products_json=? WHERE menu_id='shared' " +
+          "AND NOT EXISTS (SELECT 1 FROM menu_schema_migrations WHERE migration_key=?)"
+        ).bind(JSON.stringify(legacyStoplist), migrationKey),
+        env.HISTORY_DB.prepare(
+          "INSERT OR IGNORE INTO menu_schema_migrations (migration_key, completed_at) " +
+          "SELECT ?, ? WHERE EXISTS (SELECT 1 FROM menu_metadata WHERE menu_id='shared')"
+        ).bind(migrationKey, migrationToken)
+      ]);
+    }
+  }
+
   await env.HISTORY_DB.prepare(
     "CREATE TABLE IF NOT EXISTS menu_product_images (product_id TEXT PRIMARY KEY, image_data TEXT NOT NULL, content_type TEXT NOT NULL, updated_at TEXT NOT NULL)"
   ).run();
@@ -3226,10 +3251,23 @@ export default {
       if (env.HISTORY_DB) {
         try {
           const stopRow = await env.HISTORY_DB.prepare("SELECT stopped_products_json FROM menu_metadata WHERE menu_id='shared'").first();
-          stoppedProducts = JSON.parse(stopRow?.stopped_products_json || "{}");
-        } catch {}
+          const parsedStops = JSON.parse(stopRow?.stopped_products_json || "{}");
+          if (!parsedStops || typeof parsedStops !== "object" || Array.isArray(parsedStops)) {
+            throw new Error("Invalid D1 stop-list shape");
+          }
+          stoppedProducts = parsedStops;
+        } catch (error) {
+          console.error("BROASTED menu stop-list read failed:", String(error?.message || error).slice(0, 160));
+          return json({ ok: false, error: "Не удалось проверить доступность позиций. Попробуйте позже." }, 503, allowedOrigin);
+        }
       } else {
-        stoppedProducts = await env.PHONE_BOOK.get("shared:stoplist", "json") || {};
+        try {
+          const legacyStops = await env.PHONE_BOOK.get("shared:stoplist", "json");
+          stoppedProducts = legacyStops && typeof legacyStops === "object" && !Array.isArray(legacyStops) ? legacyStops : {};
+        } catch (error) {
+          console.error("BROASTED menu stop-list read failed:", String(error?.message || error).slice(0, 160));
+          return json({ ok: false, error: "Не удалось проверить доступность позиций. Попробуйте позже." }, 503, allowedOrigin);
+        }
       }
       const workModeRow = env.HISTORY_DB
         ? await env.HISTORY_DB.prepare("SELECT value_json FROM app_settings WHERE setting_key = 'work_mode'").first()
