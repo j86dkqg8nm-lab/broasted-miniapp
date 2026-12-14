@@ -347,3 +347,43 @@ test("one scheduled order failure does not stop processing later orders", async 
     console.error = originalError;
   }
 });
+
+const archiveCleanupSource = extractBetween(
+  "async function cleanupUnusedArchiveCopies(env)",
+  "\nasync function monitorOrderHistory"
+);
+
+test("archive cleanup KV flag read failure is contained and does not escape the scheduler task", async () => {
+  const cleanupUnusedArchiveCopies = new Function(
+    "TEMPORARY_DATA_RETENTION_SECONDS",
+    archiveCleanupSource + "; return cleanupUnusedArchiveCopies;"
+  )(86400);
+  let listCalls = 0;
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(" "));
+  try {
+    await cleanupUnusedArchiveCopies({
+      PHONE_BOOK: {
+        async get(key) {
+          if (key === "orders:archive-cleanup:done") {
+            throw new Error("simulated KV read outage");
+          }
+          return null;
+        },
+        async list() {
+          listCalls++;
+          return { keys: [], list_complete: true };
+        },
+        async put() {},
+        async delete() {}
+      }
+    });
+  } finally {
+    console.warn = originalWarn;
+  }
+
+  assert.equal(listCalls, 0, "cleanup should stop after its initial KV read fails");
+  assert.match(warnings.join(" "), /legacy archive cleanup deferred/);
+  assert.match(warnings.join(" "), /simulated KV read outage/);
+});
