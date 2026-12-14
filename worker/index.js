@@ -1693,7 +1693,7 @@ async function releaseCancelledOrderStock(env, order) {
   for (const item of reservations) {
     const productId = String(item?.productId || "");
     const qty = Number(item?.qty);
-    if (!/^\\d+$/.test(productId) || !Number.isSafeInteger(qty) || qty < 1) {
+    if (!/^\d+$/.test(productId) || !Number.isSafeInteger(qty) || qty < 1) {
       throw new Error("Invalid cancelled-order stock reservation");
     }
     const combined = (quantities.get(productId) || 0) + qty;
