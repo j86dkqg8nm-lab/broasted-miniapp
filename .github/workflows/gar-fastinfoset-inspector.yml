@@ -15,6 +15,12 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: maven
-      - name: Compile inspector
+      - name: Build standalone inspector
         working-directory: tools/gar-fastinfoset-inspector
         run: mvn -B -DskipTests package
+      - name: Upload runnable inspector
+        uses: actions/upload-artifact@v4
+        with:
+          name: gar-fastinfoset-inspector
+          path: tools/gar-fastinfoset-inspector/target/*-shaded.jar
+          if-no-files-found: error
