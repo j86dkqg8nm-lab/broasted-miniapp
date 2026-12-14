@@ -145,7 +145,7 @@ async function googleDriveInspectGarHeaders(env, folderId) {
       sizeBytes: file.size,
       sampleBytes: total,
       hex: Array.from(bytes.subarray(0, Math.min(64, bytes.length)), b => b.toString(16).padStart(2, "0")).join(" "),
-      textPreview: preview.replace(/[^\\x20-\\x7E\\x0A\\x0D\\x09\\u0400-\\u04FF]/g, "·").slice(0, 1200)
+      textPreview: preview.replace(/[^\x20-\x7E\x0A\x0D\x09\u0400-\u04FF]/g, "·").slice(0, 1200)
     });
   }
   return { folderId: String(folderId), inspected: samples.length, samples };
