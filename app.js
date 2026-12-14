@@ -56,47 +56,63 @@ async function restoreCustomerProfileFromServer(){
 }
 
 const REGISTRATION_API="https://broasted-orders-api.j86dkqg8nm.workers.dev";
-/* Connectivity feedback: keep the locally saved cart usable and retry server sync after reconnect. */
-let connectivityBanner=null;
+/* Connectivity feedback: preserve local checkout state and verify the API before hiding the warning. */
+let connectivityBanner=null,connectivityRetryPromise=null;
 function setConnectivityState(connected,message){
  if(connected){connectivityBanner?.classList.add("hidden");return;}
  if(!connectivityBanner){
   const style=document.createElement("style");
-  style.textContent=".broasted-connectivity{position:fixed;z-index:1000;top:calc(env(safe-area-inset-top) + 10px);left:12px;right:12px;max-width:520px;margin:0 auto;padding:13px 14px;border:1px solid #8b3540;border-radius:14px;background:#28171a;color:#fff;box-shadow:0 8px 28px #0009;display:flex;align-items:center;gap:12px}.broasted-connectivity.hidden{display:none}.broasted-connectivity-copy{flex:1;min-width:0;font-size:13px;line-height:1.35}.broasted-connectivity-copy b{display:block;margin-bottom:3px}.broasted-connectivity button{flex:0 0 auto;border:0;border-radius:10px;padding:9px 11px;background:#e21b35;color:#111;font-weight:800;font-size:12px}";
+  style.textContent=".broasted-connectivity{position:fixed;z-index:1000;top:calc(env(safe-area-inset-top) + 10px);left:12px;right:12px;max-width:520px;margin:0 auto;padding:13px 14px;border:1px solid #8b3540;border-radius:14px;background:#28171a;color:#fff;box-shadow:0 8px 28px #0009;display:flex;align-items:center;gap:12px}.broasted-connectivity.hidden{display:none}.broasted-connectivity-copy{flex:1;min-width:0;font-size:13px;line-height:1.35}.broasted-connectivity-copy b{display:block;margin-bottom:3px}.broasted-connectivity button{flex:0 0 auto;border:0;border-radius:10px;padding:9px 11px;background:#e21b35;color:#111;font-weight:800;font-size:12px}.broasted-connectivity button:disabled{opacity:.6}";
   document.head.appendChild(style);
   connectivityBanner=document.createElement("div");
   connectivityBanner.className="broasted-connectivity hidden";
   connectivityBanner.setAttribute("role","status");
   connectivityBanner.setAttribute("aria-live","polite");
-  connectivityBanner.innerHTML='<div class="broasted-connectivity-copy"><b>Нет подключения</b><span data-connectivity-message>Проверь интернет. Корзина сохранена.</span></div><button type="button" data-connectivity-retry>Повторить</button>';
+  connectivityBanner.innerHTML='<div class="broasted-connectivity-copy"><b>Нет подключения к интернету</b><span data-connectivity-message>Корзина и оформление сохранены на устройстве.</span></div><button type="button" data-connectivity-retry>Повторить</button>';
   document.body.appendChild(connectivityBanner);
-  connectivityBanner.querySelector("[data-connectivity-retry]").addEventListener("click",()=>{
-   if(!navigator.onLine){setConnectivityState(false,"Интернет всё ещё недоступен. Корзина сохранена.");return;}
-   connectivityBanner.querySelector("[data-connectivity-message]").textContent="Проверяем соединение и обновляем данные…";
-   if(typeof loadSharedMenu==="function")loadSharedMenu(true);
-   if(typeof restoreCustomerProfileFromServer==="function")restoreCustomerProfileFromServer();
-   if(typeof syncServerOrderStatuses==="function")syncServerOrderStatuses();
-   if(typeof syncCustomerOrderStatuses==="function")syncCustomerOrderStatuses();
-  });
+  connectivityBanner.querySelector("[data-connectivity-retry]").addEventListener("click",retryConnectivity);
  }
- connectivityBanner.querySelector("[data-connectivity-message]").textContent=message||"Проверь интернет. Корзина сохранена.";
+ connectivityBanner.querySelector("[data-connectivity-message]").textContent=message||"Корзина и оформление сохранены на устройстве.";
  connectivityBanner.classList.remove("hidden");
 }
-function reportNetworkFailure(error){
- if(!navigator.onLine||error instanceof TypeError||/failed to fetch|networkerror|load failed|network request failed/i.test(String(error?.message||""))){
-  setConnectivityState(false,"Проверь интернет. Корзина и незавершённое оформление остаются на устройстве.");
- }
+function isNetworkFailure(error){
+ return !navigator.onLine||error instanceof TypeError||/failed to fetch|networkerror|load failed|network request failed/i.test(String(error?.message||""));
 }
-window.addEventListener("offline",()=>setConnectivityState(false,"Интернет пропал. Корзина сохранена на устройстве."));
-window.addEventListener("online",()=>{
- setConnectivityState(true);
- showToast("Подключение восстановлено","Обновляем меню и статусы заказов.");
- if(typeof loadSharedMenu==="function")loadSharedMenu(true);
- if(typeof restoreCustomerProfileFromServer==="function")restoreCustomerProfileFromServer();
- if(typeof syncServerOrderStatuses==="function")syncServerOrderStatuses();
- if(typeof syncCustomerOrderStatuses==="function")syncCustomerOrderStatuses();
-});
-if(!navigator.onLine)setConnectivityState(false,"Интернет пропал. Корзина сохранена на устройстве.");
+function reportNetworkFailure(error){
+ if(isNetworkFailure(error))setConnectivityState(false,"Нет подключения к интернету. Корзина и незавершённое оформление сохранены.");
+}
+async function retryConnectivity(){
+ if(connectivityRetryPromise)return connectivityRetryPromise;
+ if(!navigator.onLine){setConnectivityState(false,"Интернет всё ещё недоступен. Корзина и оформление сохранены.");return;}
+ const button=connectivityBanner?.querySelector("[data-connectivity-retry]");
+ const message=connectivityBanner?.querySelector("[data-connectivity-message]");
+ if(button)button.disabled=true;
+ if(message)message.textContent="Проверяем соединение с BROASTED…";
+ connectivityRetryPromise=(async()=>{
+  try{
+   const response=await fetch(REGISTRATION_API+"/api/menu",{cache:"no-store"});
+   const result=await response.json().catch(()=>({}));
+   if(!response.ok||!result.ok)throw new Error(result.error||"Сервер пока не отвечает.");
+   setConnectivityState(true);
+   showToast("Подключение восстановлено","Обновляем меню и статусы заказов.");
+   await Promise.allSettled([
+    typeof loadSharedMenu==="function"?loadSharedMenu(true):Promise.resolve(),
+    typeof restoreCustomerProfileFromServer==="function"?restoreCustomerProfileFromServer():Promise.resolve(),
+    typeof syncServerOrderStatuses==="function"?syncServerOrderStatuses():Promise.resolve(),
+    typeof syncCustomerOrderStatuses==="function"?syncCustomerOrderStatuses():Promise.resolve()
+   ]);
+  }catch(error){
+   setConnectivityState(false,isNetworkFailure(error)?"Нет подключения к интернету. Корзина и оформление сохранены.":"Сервер BROASTED пока не отвечает. Нажми «Повторить» ещё раз.");
+  }finally{
+   connectivityRetryPromise=null;
+   if(button)button.disabled=false;
+  }
+ })();
+ return connectivityRetryPromise;
+}
+window.addEventListener("offline",()=>setConnectivityState(false,"Нет подключения к интернету. Корзина и оформление сохранены на устройстве."));
+window.addEventListener("online",()=>{setConnectivityState(false,"Интернет появился. Проверяем доступность BROASTED…");retryConnectivity();});
+if(!navigator.onLine)setConnectivityState(false,"Нет подключения к интернету. Корзина и оформление сохранены на устройстве.");
 
 /* Checkout handler is registered early so later UI initialization cannot leave the button inert. */
 let orderSubmissionInProgress=false;
@@ -171,12 +187,13 @@ placeOrderButton.addEventListener("click",async()=>{
     setPhoneVerificationStatus(promptError.message||"Не удалось подтвердить номер прямо в приложении.",true);
    }
   }else{
+   reportNetworkFailure(error);
    alert("Заказ не отправлен. "+(message||"Проверь подключение и попробуй ещё раз."));
   }
   return;
  }finally{orderSubmissionInProgress=false;updateWorkStatus();}
  const order={id:serverOrderId,createdAt:new Date().toLocaleString("ru-RU"),status:"Новый",mode,customer:customer.value.trim(),phone:phone.value.trim(),address:orderAddress,comment:[comment.value.trim(),deliveryAddress?.comment||""].filter(Boolean).join(" · "),deliveryPoint:selectedDeliveryPoint,items,total};
- addOrderToAccountHistory(order);recordOrderedItems(items);for(const item of items){const stock=getStock(item.id);if(stock!==null)productStocks[String(item.id)]=Math.max(0,stock-item.qty);}saveStocks();cart={};updateCart();renderMenu();renderStockManager();document.getElementById("checkout").classList.add("hidden");
+ try{localStorage.removeItem(CHECKOUT_DRAFT_KEY);}catch{}addOrderToAccountHistory(order);recordOrderedItems(items);for(const item of items){const stock=getStock(item.id);if(stock!==null)productStocks[String(item.id)]=Math.max(0,stock-item.qty);}saveStocks();cart={};updateCart();renderMenu();renderStockManager();document.getElementById("checkout").classList.add("hidden");
  showNotificationReminder();
  if(window.__broastedOrderNotificationPending){showToast("Заказ сохранён","Telegram пока не подтвердил доставку уведомления заведению. Не оформляйте его повторно — бот повторит отправку автоматически.");window.__broastedOrderNotificationPending=false;}else{showToast("Заказ отправлен","Ваш заказ поступил в BROASTED. Ожидайте подтверждения.");}await syncServerOrderStatuses();
 
@@ -941,7 +958,7 @@ if(cartChicken&&cartTracks){
  cartChicken.addEventListener("click",event=>{if(Number.parseFloat(getComputedStyle(cartChicken).opacity)<.15)return;event.preventDefault();event.stopPropagation();scareChicken();});
  cartChicken.addEventListener("keydown",event=>{if((event.key==="Enter"||event.key===" ")&&Number.parseFloat(getComputedStyle(cartChicken).opacity)>=.15){event.preventDefault();event.stopPropagation();scareChicken();}});
 }
-document.querySelectorAll("[data-mode]").forEach(b=>b.onclick=()=>{mode=b.dataset.mode;document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("selected",x===b));addressWrap.classList.toggle("hidden",mode!=="delivery");if(mode==="delivery"&&namedAddresses.length===1)applyNamedAddress(0)});
+document.querySelectorAll("[data-mode]").forEach(b=>b.onclick=()=>{mode=b.dataset.mode;document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("selected",x===b));addressWrap.classList.toggle("hidden",mode!=="delivery");if(mode==="delivery"&&namedAddresses.length===1)applyNamedAddress(0);saveCheckoutDraft();});
 const streetInput=document.getElementById("streetInput"),houseInput=document.getElementById("houseInput");
 const corpusInput=document.getElementById("corpusInput"),entranceInput=document.getElementById("entranceInput"),floorInput=document.getElementById("floorInput"),apartmentInput=document.getElementById("apartmentInput"),deliveryCommentInput=document.getElementById("deliveryCommentInput");
 let selectedStreet="",selectedHouse="",selectedDeliveryPoint=null,deliveryMap=null,deliveryZoneLayer=null,deliveryZones=[];
@@ -950,6 +967,44 @@ const addressFieldIds=["streetInput","houseInput","corpusInput","entranceInput",
 function saveDeliveryAddress(){try{const values={};addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el)values[id]=el.value;});values.selectedStreet=selectedStreet;values.deliveryPoint=selectedDeliveryPoint;localStorage.setItem(DELIVERY_ADDRESS_KEY,JSON.stringify(values));}catch{}}
 function restoreDeliveryAddress(){try{const saved=JSON.parse(localStorage.getItem(DELIVERY_ADDRESS_KEY)||"null");if(!saved||typeof saved!=="object")return;addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el&&typeof saved[id]==="string")el.value=saved[id];});selectedStreet=typeof saved.selectedStreet==="string"?saved.selectedStreet:streetInput.value.trim();selectedHouse=houseInput.value.trim();selectedDeliveryPoint=saved.deliveryPoint&&Number.isFinite(Number(saved.deliveryPoint.lat))&&Number.isFinite(Number(saved.deliveryPoint.lon))?{lat:Number(saved.deliveryPoint.lat),lon:Number(saved.deliveryPoint.lon)}:null;}catch{}}
 restoreDeliveryAddress();
+const CHECKOUT_DRAFT_KEY="broasted_checkout_draft_v1"+identitySuffix();
+function saveCheckoutDraft(){
+ try{
+  const draft={version:1,mode,pickupTimeMode,pickupTime:document.getElementById("pickupTime")?.value||"",customer:document.getElementById("customer")?.value||"",comment:document.getElementById("comment")?.value||"",address:captureAddress(),selectedAddress:document.getElementById("savedAddressSelect")?.value||""};
+  localStorage.setItem(CHECKOUT_DRAFT_KEY,JSON.stringify(draft));
+ }catch(error){console.warn("BROASTED checkout draft could not be saved:",String(error?.name||"Error"));}
+}
+function restoreCheckoutDraft(){
+ try{
+  const draft=JSON.parse(localStorage.getItem(CHECKOUT_DRAFT_KEY)||"null");
+  if(!draft||draft.version!==1)return false;
+  if(draft.mode==="pickup"||draft.mode==="delivery")mode=draft.mode;
+  if(draft.pickupTimeMode==="ASAP"||draft.pickupTimeMode==="scheduled")pickupTimeMode=draft.pickupTimeMode;
+  if(typeof draft.pickupTime==="string")document.getElementById("pickupTime").value=draft.pickupTime;
+  if(typeof draft.customer==="string")document.getElementById("customer").value=draft.customer;
+  if(typeof draft.comment==="string")document.getElementById("comment").value=draft.comment;
+  if(draft.address&&typeof draft.address==="object"){
+   addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el&&typeof draft.address[id]==="string")el.value=draft.address[id];});
+   selectedStreet=typeof draft.address.selectedStreet==="string"?draft.address.selectedStreet:streetInput.value.trim();
+   selectedHouse=houseInput.value.trim();
+   const point=draft.address.deliveryPoint;
+   selectedDeliveryPoint=point&&Number.isFinite(Number(point.lat))&&Number.isFinite(Number(point.lon))?{lat:Number(point.lat),lon:Number(point.lon)}:null;
+  }
+  document.querySelectorAll("[data-mode]").forEach(button=>button.classList.toggle("selected",button.dataset.mode===mode));
+  addressWrap.classList.toggle("hidden",mode!=="delivery");
+  renderPickupTimeOptions();
+  const savedAddressSelect=document.getElementById("savedAddressSelect");
+  if(savedAddressSelect&&typeof draft.selectedAddress==="string")savedAddressSelect.value=draft.selectedAddress;
+  const hasCart=Object.values(cart).some(quantity=>quantity>0);
+  if(hasCart)document.getElementById("checkout").classList.remove("hidden");
+  return true;
+ }catch(error){console.warn("BROASTED checkout draft restore failed:",String(error?.name||"Error"));return false;}
+}
+restoreCheckoutDraft();
+["customer","comment","pickupTime"].forEach(id=>{const field=document.getElementById(id);if(field){field.addEventListener("input",saveCheckoutDraft);field.addEventListener("change",saveCheckoutDraft);}});
+addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el)el.addEventListener("input",saveCheckoutDraft);});
+document.querySelectorAll("[data-mode],[data-pickup-mode]").forEach(button=>button.addEventListener("click",saveCheckoutDraft));
+window.addEventListener("pagehide",saveCheckoutDraft);
 addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el)el.addEventListener("input",saveDeliveryAddress);});
 [corpusInput,entranceInput,floorInput,apartmentInput].forEach(el=>el.addEventListener("input",()=>{const value=el.value.replace(/[^0-9А-Яа-яA-Za-z]/g,"");const match=/^(\d+)([А-Яа-яA-Za-z]?)/.exec(value);el.value=match?match[1]+match[2]:"";saveDeliveryAddress();}));
 window.addEventListener("pagehide",saveDeliveryAddress);
