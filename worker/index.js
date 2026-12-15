@@ -578,15 +578,22 @@ async function googleDriveArchiveOrders(env, extraOrders = []) {
 
   if (!csvText.trim()) csvText = "\uFEFF" + header + "\r\n";
   const parsedMaster = googleParseCsv(csvText.replace(/^\uFEFF/, ""));
-  // Google Drive is a separate copy of order history: redact customer PII from
-  // every existing CSV row as well as from new rows, so the 24-hour D1 cleanup
-  // policy is not bypassed by the archive.
+  // The persistent Google Drive archive is the customer's long-term order history.
+  // Keep customer identity here even though operational D1 records have a shorter
+  // retention window. Restore missing fields on previously archived rows whenever
+  // the full order record is still available in D1/KV.
   let csvChanged = false;
+  const customerByOrderId = new Map(orders.map(order => [String(order.orderId), order]));
   for (let i = 1; i < parsedMaster.length; i++) {
     const row = parsedMaster[i];
     while (row.length < 16) row.push("");
-    for (const index of [13, 14, 15]) {
-      if (row[index] !== "") { row[index] = ""; csvChanged = true; }
+    const source = customerByOrderId.get(String(row[0] || ""));
+    if (source) {
+      const identity = [String(source.phone || ""), String(source.customer || ""), String(source.telegramId || "")];
+      for (let offset = 0; offset < identity.length; offset++) {
+        const index = 13 + offset;
+        if (!row[index] && identity[offset]) { row[index] = identity[offset]; csvChanged = true; }
+      }
     }
   }
   for (let i = 1; i < parsedMaster.length; i++) {
@@ -601,7 +608,8 @@ async function googleDriveArchiveOrders(env, extraOrders = []) {
   const newLines = [];
   for (const order of newOrders) for (const item of Array.isArray(order.items) ? order.items : []) newLines.push([
     order.orderId, googleMoscowDate(order.createdAt), order.status, order.mode, order.pickupTime, item.id, item.name, item.qty, item.price,
-    (Number(item.qty) || 0) * (Number(item.price) || 0), order.total, order.paymentMode, order.paymentStatus, "", "", ""
+    (Number(item.qty) || 0) * (Number(item.price) || 0), order.total, order.paymentMode, order.paymentStatus,
+    String(order.phone || ""), String(order.customer || ""), String(order.telegramId || "")
   ].map(googleCsvCell).join(","));
   if (newLines.length) csvText = csvText.replace(/\s*$/, "") + "\r\n" + newLines.join("\r\n") + "\r\n";
 
