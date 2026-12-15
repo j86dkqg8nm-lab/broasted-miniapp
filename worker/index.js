@@ -217,11 +217,21 @@ async function resolveGarManualAddress(env, streetId, houseId, streetText, house
   if(!street||!house){
     const wantedStreet=normalizeAddressPart(streetText),wantedHouse=normalizeAddressPart(houseText);
     if(!wantedStreet||!wantedHouse) throw Object.assign(new Error("Введи улицу и номер дома."),{status:400});
+    const streetTypeWords=new Set(["улица","ул","ул.","проспект","просп","пр","пр-кт","шоссе","ш","переулок","пер","пер.","проезд","бульвар","бул","наб","набережная","площадь","пл","аллея","ал","линия","тупик","тракт","дорога","дор"]);
+    const streetCore=value=>normalizeAddressPart(value).split(" ").filter(word=>word&&!streetTypeWords.has(word)).join(" ");
+    const wantedCore=streetCore(wantedStreet);
     const streetMatches=index.streets.filter(item=>{
-      const name=normalizeAddressPart(item.name),full=normalizeAddressPart(String(item.name||"")+" "+String(item.type||""));
-      return wantedStreet===name||wantedStreet===full;
+      const name=normalizeAddressPart(item.name);
+      const full=normalizeAddressPart(String(item.name||"")+" "+String(item.type||""));
+      const reversed=normalizeAddressPart(String(item.type||"")+" "+String(item.name||""));
+      return wantedStreet===name||wantedStreet===full||wantedStreet===reversed||(wantedCore&&wantedCore===streetCore(item.name));
     });
-    street=streetMatches.length===1?streetMatches[0]:streetMatches.find(item=>normalizeAddressPart(item.name)===wantedStreet);
+    if(streetMatches.length===1) street=streetMatches[0];
+    else if(streetMatches.length>1) {
+      const typedType=wantedStreet.split(" ").find(word=>streetTypeWords.has(word));
+      const typedMatches=typedType?streetMatches.filter(item=>normalizeAddressPart(item.type).split(" ").some(word=>word===typedType)):streetMatches;
+      if(typedMatches.length===1) street=typedMatches[0];
+    }
     if(!street) throw Object.assign(new Error(streetMatches.length>1?"Уточни тип улицы, чтобы однозначно определить адрес.":"Такую улицу не удалось найти в ГАР Санкт-Петербурга. Проверь написание."),{status:422});
     house=(Array.isArray(street.houses)?street.houses:[]).find(item=>{
       const number=normalizeAddressPart(item.n),label=normalizeAddressPart(item.a);
