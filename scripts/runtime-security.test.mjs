@@ -911,3 +911,92 @@ test("Telegram privacy notice discloses the separate long-term Drive order archi
   assert.ok(source.includes("телефон, имя и Telegram ID"));
   assert.ok(source.includes("история заказов удалены из основной базы приложения"));
 });
+
+
+test("order retention never deletes D1 rows until Google Drive confirms the archive", async () => {
+  const helperStart = source.indexOf("async function archiveAndDeleteOrders(env, rows)");
+  const helperEnd = source.indexOf("\n\nasync function", helperStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const helperSource = source.slice(helperStart, helperEnd);
+  let d1Deletes = 0;
+  let kvDeletes = 0;
+  const makeEnv = () => ({
+    HISTORY_DB: {
+      prepare(sql) {
+        return {
+          bind() {
+            return { async run() {
+              if (sql.startsWith("DELETE FROM orders")) {
+                d1Deletes++;
+                return { meta: { changes: 1, size_after: 12345 } };
+              }
+              return { meta: { changes: 1 } };
+            }};
+          }
+        };
+      }
+    },
+    PHONE_BOOK: {
+      async delete() { kvDeletes++; },
+      async get() { return null; },
+      async put() {}
+    }
+  });
+  const row = {
+    order_id: "BR-ARCHIVE-1234",
+    telegram_id: "123456789",
+    order_json: JSON.stringify({
+      orderId: "BR-ARCHIVE-1234", status: "completed",
+      items: [{ id: "1", name: "Test", qty: 1, price: 100 }]
+    })
+  };
+  const failedArchive = new Function("googleDriveArchiveOrders", helperSource + "; return archiveAndDeleteOrders;")(
+    async () => { throw new Error("Drive unavailable"); }
+  );
+  let result = await failedArchive(makeEnv(), [row]);
+  assert.equal(result.deleted, 0);
+  assert.equal(result.archivePending, true);
+  assert.equal(d1Deletes, 0);
+  assert.equal(kvDeletes, 0);
+
+  const unconfirmedArchive = new Function("googleDriveArchiveOrders", helperSource + "; return archiveAndDeleteOrders;")(
+    async () => ({ confirmedOrderIds: [] })
+  );
+  result = await unconfirmedArchive(makeEnv(), [row]);
+  assert.equal(result.deleted, 0);
+  assert.equal(d1Deletes, 0);
+  assert.equal(kvDeletes, 0);
+
+  const confirmedArchive = new Function("googleDriveArchiveOrders", helperSource + "; return archiveAndDeleteOrders;")(
+    async (_env, orders) => ({ confirmedOrderIds: orders.map(order => order.orderId) })
+  );
+  result = await confirmedArchive(makeEnv(), [row]);
+  assert.equal(result.deleted, 1);
+  assert.equal(result.archivePending, false);
+  assert.equal(d1Deletes, 1);
+  assert.equal(kvDeletes, 4);
+});
+
+test("order retention skips active and malformed orders", async () => {
+  const helperStart = source.indexOf("async function archiveAndDeleteOrders(env, rows)");
+  const helperEnd = source.indexOf("\n\nasync function", helperStart);
+  const helperSource = source.slice(helperStart, helperEnd);
+  let archiveCalls = 0;
+  const retain = new Function("googleDriveArchiveOrders", helperSource + "; return archiveAndDeleteOrders;")(
+    async () => { archiveCalls++; return { confirmedOrderIds: [] }; }
+  );
+  const env = {
+    HISTORY_DB: { prepare() { throw new Error("D1 delete must not run"); } },
+    PHONE_BOOK: { async delete() { throw new Error("KV delete must not run"); } }
+  };
+  const result = await retain(env, [{
+    order_id: "BR-ACTIVE-1234",
+    order_json: JSON.stringify({ orderId: "BR-ACTIVE-1234", status: "preparing", items: [{ id: "1" }] })
+  }, {
+    order_id: "BR-BAD-12345",
+    order_json: "{broken"
+  }]);
+  assert.equal(result.deleted, 0);
+  assert.equal(result.archivePending, true);
+  assert.equal(archiveCalls, 0);
+});
