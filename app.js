@@ -149,10 +149,10 @@ placeOrderButton.addEventListener("click",async()=>{
  if(!isRestaurantOpen()){alert("Сейчас ресторан закрыт. Приём заказов — ежедневно с 11:30 до 22:30 по московскому времени.");return;}
  let requestedPickupTime;try{requestedPickupTime=getRequestedPickupTime();}catch(error){alert(error.message);if(pickupTimeMode==="scheduled")document.getElementById("pickupTime").focus();return;}
  if(!Object.values(cart).some(x=>x>0)){alert("Добавьте блюда в корзину");return;}for(const [id,qty] of Object.entries(cart)){const stock=getStock(id);if(stock!==null&&qty>stock){alert((products.find(p=>String(p.id)===id)?.n||"Позиция")+" — доступно только "+stock+" шт. Обновите корзину.");return;}}
- if(mode==="delivery"&&namedAddresses.length===1){applyNamedAddress(0);}if(mode==="delivery"&&namedAddresses.length>1&&document.getElementById("savedAddressSelect").value===""){alert("У вас сохранено несколько адресов. Выберите, куда доставить заказ.");document.getElementById("savedAddressSelect").focus();return;}if(mode==="delivery"&&(!selectedDeliveryPoint||!streetInput.value.trim()||!houseInput.value.trim())){alert("Для доставки выбери точку внутри зоны на карте и укажи улицу и дом.");return;}const lockedProfile=loadCustomerProfile();if(!lockedProfile||!lockedProfile.phone){alert("Номер телефона подтверждается через Telegram. Перезапустите приложение из бота.");return;}phone.value=lockedProfile.phone;phone.readOnly=true;if(!customer.value.trim()){alert("Заполните имя.");return;}
+ if(mode==="delivery"&&namedAddresses.length===1){applyNamedAddress(0);}if(mode==="delivery"&&namedAddresses.length>1&&document.getElementById("savedAddressSelect").value===""){alert("У вас сохранено несколько адресов. Выберите, куда доставить заказ.");document.getElementById("savedAddressSelect").focus();return;}if(mode==="delivery"&&addressMode==="manual"){if(!streetInput.value.trim()||!houseInput.value.trim()){alert("Введи улицу и номер дома.");return;}if(!selectedDeliveryProof&&!await verifyManualDeliveryAddress()){alert(document.getElementById("mapAddressStatus")?.textContent||"Адрес не подтверждён. Проверь улицу и дом.");return;}}if(mode==="delivery"&&(!selectedDeliveryPoint||!streetInput.value.trim()||!houseInput.value.trim())){alert("Подтверди адрес на карте или через ручной ввод.");return;}const lockedProfile=loadCustomerProfile();if(!lockedProfile||!lockedProfile.phone){alert("Номер телефона подтверждается через Telegram. Перезапустите приложение из бота.");return;}phone.value=lockedProfile.phone;phone.readOnly=true;if(!customer.value.trim()){alert("Заполните имя.");return;}
  const items=Object.entries(cart).filter(([id,qty])=>qty>0).map(([id,qty])=>{const product=products.find(x=>String(x.id)===String(id));if(!product)return null;return {id:Number(id),name:product.n||"Товар",price:Number(product.p)||0,qty};}).filter(Boolean);if(!items.length){alert("Не удалось найти товары из корзины. Обновите меню и добавьте товары заново.");cart={};updateCart();return;}
  const total=items.reduce((sum,item)=>sum+item.price*item.qty,0);
- const deliveryAddress=mode==="delivery"?{street:streetInput.value.trim(),house:houseInput.value.trim(),entrance:entranceInput.value.trim(),floor:floorInput.value.trim(),apartment:apartmentInput.value.trim(),comment:deliveryCommentInput.value.trim()}:null;
+ const deliveryAddress=mode==="delivery"?{street:streetInput.value.trim(),house:houseInput.value.trim(),addressMode,streetId:selectedStreetId,houseId:selectedHouseId,deliveryProof:selectedDeliveryProof,entrance:entranceInput.value.trim(),floor:floorInput.value.trim(),apartment:apartmentInput.value.trim(),comment:deliveryCommentInput.value.trim()}:null;
  const orderAddress=mode==="delivery"?[deliveryAddress.street,"дом "+deliveryAddress.house,deliveryAddress.entrance?"парадная "+deliveryAddress.entrance:"",deliveryAddress.floor?"этаж "+deliveryAddress.floor:"",deliveryAddress.apartment?"кв. "+deliveryAddress.apartment:""].filter(Boolean).join(", "):"";
  let serverOrderId="";
  const initData=window.Telegram?.WebApp?.initData;
@@ -1016,12 +1016,53 @@ if(cartChicken&&cartTracks){
 document.querySelectorAll("[data-mode]").forEach(b=>b.onclick=()=>{mode=b.dataset.mode;document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("selected",x===b));addressWrap.classList.toggle("hidden",mode!=="delivery");if(mode==="delivery"&&namedAddresses.length===1)applyNamedAddress(0);saveCheckoutDraft();});
 const streetInput=document.getElementById("streetInput"),houseInput=document.getElementById("houseInput");
 const entranceInput=document.getElementById("entranceInput"),floorInput=document.getElementById("floorInput"),apartmentInput=document.getElementById("apartmentInput"),deliveryCommentInput=document.getElementById("deliveryCommentInput");
-let selectedStreet="",selectedHouse="",selectedDeliveryPoint=null,deliveryMap=null,deliveryZoneLayer=null,deliveryZones=[];
+let selectedStreet="",selectedHouse="",selectedHouseId="",selectedDeliveryProof="",addressMode="map",selectedDeliveryPoint=null,deliveryMap=null,deliveryZoneLayer=null,deliveryZones=[];
 const DELIVERY_ADDRESS_KEY="broasted_delivery_address_v2"+identitySuffix();
 const addressFieldIds=["streetInput","houseInput","entranceInput","floorInput","apartmentInput","deliveryCommentInput"];
-function saveDeliveryAddress(){try{const values={};addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el)values[id]=el.value;});values.selectedStreet=selectedStreet;values.deliveryPoint=selectedDeliveryPoint;localStorage.setItem(DELIVERY_ADDRESS_KEY,JSON.stringify(values));}catch{}if(typeof saveCheckoutDraft==="function")saveCheckoutDraft();}
-function restoreDeliveryAddress(){try{const saved=JSON.parse(localStorage.getItem(DELIVERY_ADDRESS_KEY)||"null");if(!saved||typeof saved!=="object")return;addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el&&typeof saved[id]==="string")el.value=saved[id];});selectedStreet=typeof saved.selectedStreet==="string"?saved.selectedStreet:streetInput.value.trim();selectedHouse=houseInput.value.trim();selectedDeliveryPoint=saved.deliveryPoint&&Number.isFinite(Number(saved.deliveryPoint.lat))&&Number.isFinite(Number(saved.deliveryPoint.lon))?{lat:Number(saved.deliveryPoint.lat),lon:Number(saved.deliveryPoint.lon)}:null;}catch{}}
+function saveDeliveryAddress(){try{const values={};addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el)values[id]=el.value;});values.selectedStreet=selectedStreet;values.selectedStreetId=selectedStreetId;values.selectedHouseId=selectedHouseId;values.addressMode=addressMode;values.deliveryPoint=selectedDeliveryPoint;localStorage.setItem(DELIVERY_ADDRESS_KEY,JSON.stringify(values));}catch{}if(typeof saveCheckoutDraft==="function")saveCheckoutDraft();}
+function restoreDeliveryAddress(){try{const saved=JSON.parse(localStorage.getItem(DELIVERY_ADDRESS_KEY)||"null");if(!saved||typeof saved!=="object")return;addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el&&typeof saved[id]==="string")el.value=saved[id];});selectedStreet=typeof saved.selectedStreet==="string"?saved.selectedStreet:streetInput.value.trim();selectedStreetId=typeof saved.selectedStreetId==="string"?saved.selectedStreetId:"";selectedHouse=houseInput.value.trim();selectedHouseId=typeof saved.selectedHouseId==="string"?saved.selectedHouseId:"";addressMode=saved.addressMode==="manual"?"manual":"map";selectedDeliveryPoint=saved.deliveryPoint&&Number.isFinite(Number(saved.deliveryPoint.lat))&&Number.isFinite(Number(saved.deliveryPoint.lon))?{lat:Number(saved.deliveryPoint.lat),lon:Number(saved.deliveryPoint.lon)}:null;}catch{}}
+let selectedStreetId="";
 restoreDeliveryAddress();
+const streetSuggestions=document.createElement("div"),houseSuggestions=document.createElement("div");
+function setupAddressSuggestions(input,box){box.className="gar-suggestions hidden";box.setAttribute("role","listbox");input.insertAdjacentElement("afterend",box);}
+setupAddressSuggestions(streetInput,streetSuggestions);setupAddressSuggestions(houseInput,houseSuggestions);
+let streetSearchTimer=0,houseSearchTimer=0,streetSearchAbort=null,houseSearchAbort=null;
+function hideGarSuggestions(box){box.classList.add("hidden");box.replaceChildren();}
+function renderGarSuggestions(box,items,onSelect,emptyText){
+ box.replaceChildren();
+ if(!items.length){const empty=document.createElement("div");empty.className="gar-suggestion-empty";empty.textContent=emptyText;box.append(empty);}
+ for(const item of items){const button=document.createElement("button");button.type="button";button.className="gar-suggestion";button.setAttribute("role","option");button.textContent=item.label;button.addEventListener("click",()=>{onSelect(item);hideGarSuggestions(box);});box.append(button);}
+ box.classList.remove("hidden");
+}
+async function searchGarStreets(query){
+ if(streetSearchAbort)streetSearchAbort.abort();streetSearchAbort=new AbortController();
+ const response=await fetch(REGISTRATION_API+"/api/address/search?type=street&q="+encodeURIComponent(query),{headers:{"Accept":"application/json"},cache:"no-store",signal:streetSearchAbort.signal});
+ const data=await response.json().catch(()=>({}));if(!response.ok||!data.ok)throw new Error(data.error||"Поиск улиц временно недоступен.");return Array.isArray(data.results)?data.results:[];
+}
+async function searchGarHouses(query){
+ if(!selectedStreetId)throw new Error("Сначала выбери улицу из подсказок.");
+ if(houseSearchAbort)houseSearchAbort.abort();houseSearchAbort=new AbortController();
+ const params=new URLSearchParams({type:"house",streetId:selectedStreetId,q:query});
+ const response=await fetch(REGISTRATION_API+"/api/address/search?"+params.toString(),{headers:{"Accept":"application/json"},cache:"no-store",signal:houseSearchAbort.signal});
+ const data=await response.json().catch(()=>({}));if(!response.ok||!data.ok)throw new Error(data.error||"Поиск домов временно недоступен.");return Array.isArray(data.results)?data.results:[];
+}
+streetInput.disabled=false;streetInput.readOnly=false;streetInput.removeAttribute("disabled");streetInput.removeAttribute("readonly");streetInput.setAttribute("aria-disabled","false");
+houseInput.disabled=false;houseInput.readOnly=false;houseInput.removeAttribute("disabled");houseInput.removeAttribute("readonly");houseInput.setAttribute("aria-disabled","false");
+streetInput.placeholder="Начни вводить улицу";
+houseInput.placeholder="Сначала выбери улицу";
+streetInput.addEventListener("input",()=>{
+ const query=streetInput.value.trim();selectedStreetId="";selectedStreet="";selectedHouse="";selectedHouseId="";selectedDeliveryPoint=null;selectedDeliveryProof="";houseInput.value="";hideGarSuggestions(houseSuggestions);saveDeliveryAddress();
+ clearTimeout(streetSearchTimer);if(query.length<2){hideGarSuggestions(streetSuggestions);return;}
+ streetSearchTimer=setTimeout(async()=>{try{const results=await searchGarStreets(query);renderGarSuggestions(streetSuggestions,results.map(x=>({...x,label:x.label||x.name+" "+x.type})),item=>{selectedStreetId=item.id;selectedStreet=item.name+" "+item.type;streetInput.value=item.label||selectedStreet;houseInput.value="";selectedHouse="";selectedHouseId="";selectedDeliveryPoint=null;saveDeliveryAddress();houseInput.focus();},"Улица не найдена.");}catch(error){if(error.name!=="AbortError")showToast("Поиск улиц",error.message||"Не удалось выполнить поиск.");}},220);
+});
+houseInput.addEventListener("focus",()=>{if(addressMode!=="manual"&&!selectedStreetId&&streetInput.value.trim())showToast("Выбери улицу","В режиме карты сначала выбери улицу из подсказок.");});
+houseInput.addEventListener("input",()=>{
+ const query=houseInput.value.trim();selectedHouse="";selectedHouseId="";selectedDeliveryPoint=null;saveDeliveryAddress();
+ clearTimeout(houseSearchTimer);if(!query||!selectedStreetId){hideGarSuggestions(houseSuggestions);return;}
+ houseSearchTimer=setTimeout(async()=>{try{const results=await searchGarHouses(query);renderGarSuggestions(houseSuggestions,results.map(x=>({...x,label:x.label||"д. "+x.number})),item=>{selectedHouse=item.label||"д. "+item.number;selectedHouseId=item.id;houseInput.value=selectedHouse;selectedDeliveryPoint=null;selectedDeliveryProof="";saveDeliveryAddress();if(addressMode==="manual")verifyManualDeliveryAddress();},"Дом не найден.");}catch(error){if(error.name!=="AbortError")showToast("Поиск домов",error.message||"Не удалось выполнить поиск.");}},180);
+});
+document.addEventListener("click",event=>{if(!streetSuggestions.contains(event.target)&&event.target!==streetInput)hideGarSuggestions(streetSuggestions);if(!houseSuggestions.contains(event.target)&&event.target!==houseInput)hideGarSuggestions(houseSuggestions);});
+
 const CHECKOUT_DRAFT_KEY="broasted_checkout_draft_v1"+identitySuffix();
 function saveCheckoutDraft(){
  try{
@@ -1041,7 +1082,10 @@ function restoreCheckoutDraft(){
   if(draft.address&&typeof draft.address==="object"){
    addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el&&typeof draft.address[id]==="string")el.value=draft.address[id];});
    selectedStreet=typeof draft.address.selectedStreet==="string"?draft.address.selectedStreet:streetInput.value.trim();
+   selectedStreetId=typeof draft.address.selectedStreetId==="string"?draft.address.selectedStreetId:"";
    selectedHouse=houseInput.value.trim();
+   selectedHouseId=typeof draft.address.selectedHouseId==="string"?draft.address.selectedHouseId:"";
+   addressMode=draft.address.addressMode==="manual"?"manual":"map";
    const point=draft.address.deliveryPoint;
    selectedDeliveryPoint=point&&Number.isFinite(Number(point.lat))&&Number.isFinite(Number(point.lon))?{lat:Number(point.lat),lon:Number(point.lon)}:null;
   }
@@ -1056,6 +1100,8 @@ function restoreCheckoutDraft(){
  }catch(error){console.warn("BROASTED checkout draft restore failed:",String(error?.name||"Error"));return false;}
 }
 restoreCheckoutDraft();
+// Always open the address editor in manual mode; do not inherit a stale map-only lock from saved drafts.
+setDeliveryAddressMode("manual");
 ["customer","comment","pickupTime"].forEach(id=>{const field=document.getElementById(id);if(field){field.addEventListener("input",saveCheckoutDraft);field.addEventListener("change",saveCheckoutDraft);}});
 addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el)el.addEventListener("input",saveCheckoutDraft);});
 document.querySelectorAll("[data-mode],[data-pickup-mode]").forEach(button=>button.addEventListener("click",saveCheckoutDraft));
@@ -1067,9 +1113,9 @@ const SAVED_ADDRESSES_KEY="broasted_saved_addresses_v1"+identitySuffix();
 function loadNamedAddresses(){try{const list=JSON.parse(localStorage.getItem(SAVED_ADDRESSES_KEY)||"[]");return Array.isArray(list)?list.filter(x=>x&&typeof x.name==="string"&&x.values&&typeof x.values==="object"):[];}catch{return [];}}
 let namedAddresses=loadNamedAddresses();
 function persistNamedAddresses(){try{localStorage.setItem(SAVED_ADDRESSES_KEY,JSON.stringify(namedAddresses));}catch{alert("Не удалось сохранить адреса на этом устройстве.");}}
-function captureAddress(){const values={};addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el)values[id]=el.value;});values.selectedStreet=selectedStreet;values.deliveryPoint=selectedDeliveryPoint;return values;}
+function captureAddress(){const values={};addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el)values[id]=el.value;});values.selectedStreet=selectedStreet;values.selectedStreetId=selectedStreetId;values.selectedHouseId=selectedHouseId;values.addressMode=addressMode;values.deliveryPoint=selectedDeliveryPoint;return values;}
 function renderNamedAddresses(selected=""){const select=document.getElementById("savedAddressSelect"),picker=document.getElementById("namedAddressPickerRow"),single=document.getElementById("singleSavedAddressRow"),singleName=document.getElementById("singleSavedAddressName"),add=document.getElementById("addAnotherAddress"),editor=document.getElementById("savedAddressEditorRow");if(!select||!picker||!single||!add||!editor)return;const count=namedAddresses.length;single.classList.toggle("hidden",count!==1);picker.classList.toggle("hidden",count<2);add.classList.toggle("hidden",count===0);editor.classList.toggle("hidden",count>0);if(count===1)singleName.textContent="Адрес доставки: "+namedAddresses[0].name;select.innerHTML='<option value="">Выберите адрес доставки</option>'+namedAddresses.map((item,index)=>'<option value="'+index+'">'+safeText(item.name)+'</option>').join("");select.value=count>1?selected:"";}
-function applyNamedAddress(index){const item=namedAddresses[index];if(!item)return;addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el)el.value=typeof item.values[id]==="string"?item.values[id]:"";});selectedStreet=typeof item.values.selectedStreet==="string"?item.values.selectedStreet:streetInput.value.trim();selectedHouse=houseInput.value.trim();selectedDeliveryPoint=item.values.deliveryPoint&&Number.isFinite(Number(item.values.deliveryPoint.lat))&&Number.isFinite(Number(item.values.deliveryPoint.lon))?{lat:Number(item.values.deliveryPoint.lat),lon:Number(item.values.deliveryPoint.lon)}:null;saveDeliveryAddress();saveCheckoutDraft();showToast("Адрес выбран",item.name);}
+function applyNamedAddress(index){const item=namedAddresses[index];if(!item)return;addressFieldIds.forEach(id=>{const el=document.getElementById(id);if(el)el.value=typeof item.values[id]==="string"?item.values[id]:"";});selectedStreet=typeof item.values.selectedStreet==="string"?item.values.selectedStreet:streetInput.value.trim();selectedStreetId=typeof item.values.selectedStreetId==="string"?item.values.selectedStreetId:"";selectedHouse=houseInput.value.trim();selectedHouseId=typeof item.values.selectedHouseId==="string"?item.values.selectedHouseId:"";addressMode=item.values.addressMode==="manual"?"manual":"map";selectedDeliveryPoint=item.values.deliveryPoint&&Number.isFinite(Number(item.values.deliveryPoint.lat))&&Number.isFinite(Number(item.values.deliveryPoint.lon))?{lat:Number(item.values.deliveryPoint.lat),lon:Number(item.values.deliveryPoint.lon)}:null;saveDeliveryAddress();saveCheckoutDraft();showToast("Адрес выбран",item.name);}
 renderNamedAddresses();
 try{const draft=JSON.parse(localStorage.getItem(CHECKOUT_DRAFT_KEY)||"null");const select=document.getElementById("savedAddressSelect");if(select&&typeof draft?.selectedAddress==="string")select.value=draft.selectedAddress;}catch{}
 document.getElementById("savedAddressSelect")?.addEventListener("change",saveCheckoutDraft);
@@ -1078,6 +1124,35 @@ document.getElementById("savedAddressSelect").addEventListener("change",event=>{
 document.getElementById("deleteSingleAddress").addEventListener("click",()=>{if(namedAddresses.length!==1)return;const item=namedAddresses[0];if(!confirm('Удалить адрес «'+item.name+'»?'))return;namedAddresses=[];persistNamedAddresses();renderNamedAddresses();document.getElementById("savedAddressEditorRow").classList.remove("hidden");showToast("Адрес удалён",item.name);});
 document.getElementById("addAnotherAddress").addEventListener("click",()=>{document.getElementById("savedAddressEditorRow").classList.remove("hidden");document.getElementById("savedAddressName").focus();});
 document.getElementById("deleteNamedAddress").addEventListener("click",()=>{const select=document.getElementById("savedAddressSelect");if(select.value===""){alert("Сначала выбери адрес для удаления.");return;}const index=Number(select.value),item=namedAddresses[index];if(!item||!confirm('Удалить адрес «'+item.name+'»?'))return;namedAddresses.splice(index,1);persistNamedAddresses();renderNamedAddresses();if(!namedAddresses.length)document.getElementById("savedAddressEditorRow").classList.remove("hidden");showToast("Адрес удалён",item.name);});
+
+async function verifyManualDeliveryAddress(){
+ const status=document.getElementById("mapAddressStatus");
+ const streetText=streetInput.value.trim(),houseText=houseInput.value.trim();
+ if(!streetText||!houseText){selectedDeliveryPoint=null;if(status)status.textContent="Введи улицу и номер дома.";return false;}
+ if(status)status.textContent="Проверяем адрес и зону доставки…";
+ const initData=window.Telegram?.WebApp?.initData;
+ try{
+  const response=await fetch(REGISTRATION_API+"/api/delivery/verify-manual",{method:"POST",headers:{"Content-Type":"application/json","Accept":"application/json"},cache:"no-store",body:JSON.stringify({initData,streetId:selectedStreetId,houseId:selectedHouseId,street:streetText,house:houseText})});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok||!data.ok||!data.verified||!data.insideZone)throw new Error(data.error||"Адрес не подтверждён.");
+  selectedStreetId=String(data.street?.id||selectedStreetId||"");selectedHouseId=String(data.house?.id||selectedHouseId||"");
+  selectedDeliveryPoint={lat:Number(data.point.lat),lon:Number(data.point.lon)};selectedDeliveryProof=String(data.proof||"");if(!selectedDeliveryProof)throw new Error("Сервер не выдал подтверждение адреса.");
+  if(status)status.textContent="✓ Адрес существует и находится в зоне доставки: "+data.matchedAddress;
+  saveDeliveryAddress();return true;
+ }catch(error){selectedDeliveryPoint=null;selectedDeliveryProof="";if(status)status.textContent=error.message||"Не удалось подтвердить адрес.";saveDeliveryAddress();return false;}
+}
+function setDeliveryAddressMode(next){
+ addressMode=next==="map"?"map":"manual";
+ document.querySelectorAll("[data-address-mode]").forEach(button=>button.classList.toggle("selected",button.dataset.addressMode===addressMode));
+ [streetInput,houseInput].forEach(input=>{input.readOnly=false;input.disabled=false;input.removeAttribute("readonly");input.removeAttribute("disabled");input.setAttribute("aria-readonly","false");});
+ const status=document.getElementById("mapAddressStatus");
+ if(addressMode==="map"){selectedHouseId="";selectedDeliveryProof="";if(status)status.textContent=selectedDeliveryPoint?"✓ Адрес выбран на карте.":"Выбери точку внутри зоны доставки.";}
+ else{selectedDeliveryPoint=null;if(status)status.textContent="Введи улицу и номер дома вручную. Подсказки необязательны — адрес проверим перед заказом.";}
+ saveDeliveryAddress();
+}
+document.querySelectorAll("[data-address-mode]").forEach(button=>button.addEventListener("click",()=>setDeliveryAddressMode(button.dataset.addressMode)));
+setDeliveryAddressMode("manual");
+
 const DELIVERY_MAP_DEFAULT={lat:59.8930,lon:30.4494};
 function currentMapPoint(){if(!deliveryMap)return DELIVERY_MAP_DEFAULT;const c=deliveryMap.getCenter();return {lat:c.lat,lon:c.lng};}
 function deliveryPointInRing(point,ring){let inside=false;for(let i=0,j=ring.length-1;i<ring.length;j=i++){const a=ring[i],b=ring[j],cross=(point[0]-a[0])*(b[1]-a[1])-(point[1]-a[1])*(b[0]-a[0]);if(Math.abs(cross)<1e-10&&point[0]>=Math.min(a[0],b[0])-1e-10&&point[0]<=Math.max(a[0],b[0])+1e-10&&point[1]>=Math.min(a[1],b[1])-1e-10&&point[1]<=Math.max(a[1],b[1])+1e-10)return true;if(((a[1]>point[1])!==(b[1]>point[1]))&&(point[0]<(b[0]-a[0])*(point[1]-a[1])/(b[1]-a[1])+a[0]))inside=!inside;}return inside;}
@@ -1091,7 +1166,7 @@ function setLocationButtonBusy(busy){const button=document.getElementById("locat
 function applyUserLocation(lat,lon){if(!Number.isFinite(lat)||!Number.isFinite(lon))throw new Error("Геолокация вернула некорректные координаты");deliveryMap.setView([lat,lon],18,{animate:true});setTimeout(()=>{deliveryMap.invalidateSize();updateMapHint();},120);}
 function moveMapToUser(){setLocationButtonBusy(true);const finish=()=>setLocationButtonBusy(false),fail=()=>{finish();showToast("Не удалось определить геолокацию","Проверь разрешение на геолокацию или выбери точку вручную.");};try{const manager=window.Telegram?.WebApp?.LocationManager;if(manager&&typeof manager.init==="function"&&typeof manager.getLocation==="function"){manager.init(()=>manager.getLocation(location=>{if(location&&Number.isFinite(Number(location.latitude))&&Number.isFinite(Number(location.longitude))){applyUserLocation(Number(location.latitude),Number(location.longitude));finish();}else fail();}));return;}if(!navigator.geolocation){fail();return;}navigator.geolocation.getCurrentPosition(position=>{applyUserLocation(position.coords.latitude,position.coords.longitude);finish();},fail,{enableHighAccuracy:false,timeout:10000,maximumAge:120000});}catch{fail();}}
 async function openDeliveryMap(){const overlay=document.getElementById("deliveryMapOverlay");overlay.classList.add("open");try{ensureDeliveryMap();await loadDeliveryZones();const center=selectedDeliveryPoint||DELIVERY_MAP_DEFAULT;if(selectedDeliveryPoint)deliveryMap.setView([center.lat,center.lon],18);else deliveryMap.fitBounds(deliveryZoneLayer.getBounds(),{padding:[24,24],maxZoom:17});setTimeout(()=>{deliveryMap.invalidateSize();updateMapHint();},180);}catch(error){overlay.classList.remove("open");alert(error.message||"Не удалось открыть карту.");}}
-async function confirmMapDeliveryPoint(){const point=currentMapPoint(),button=document.getElementById("confirmDeliveryMap");if(!deliveryZones.length||!isCurrentPointInside()){updateMapHint();return;}button.disabled=true;button.textContent="Определяем дом…";try{const response=await fetch(REGISTRATION_API+"/api/delivery/reverse?lat="+encodeURIComponent(point.lat)+"&lon="+encodeURIComponent(point.lon),{headers:{"Accept":"application/json"},cache:"no-store"});if(!response.ok)throw new Error("Не удалось определить адрес по карте.");const data=await response.json().catch(()=>({}));const addr=data.result?.address||{};const street=String(addr.road||addr.pedestrian||addr.residential||addr.footway||"").trim();const house=String(addr.house_number||"").trim();if(!street||!house){showToast("Дом не найден","Передвинь карту точно на нужный дом и попробуй ещё раз. Вручную дом вводить нельзя.");return;}selectedDeliveryPoint={lat:point.lat,lon:point.lon};selectedStreet=street;selectedHouse=house;streetInput.value=street;houseInput.value=house;saveDeliveryAddress();const status=document.getElementById("mapAddressStatus");if(status)status.textContent=street+", дом "+house+" · выбран на карте";document.getElementById("deliveryMapOverlay").classList.remove("open");showToast("Дом выбран",street+", "+house);}catch(error){showToast("Не удалось определить дом","Передвинь карту на нужный дом и попробуй ещё раз.");}finally{button.disabled=false;button.textContent="Подтвердить адрес";updateMapHint();}}
+async function confirmMapDeliveryPoint(){const point=currentMapPoint(),button=document.getElementById("confirmDeliveryMap");if(!deliveryZones.length||!isCurrentPointInside()){updateMapHint();return;}button.disabled=true;button.textContent="Определяем дом…";try{const response=await fetch(REGISTRATION_API+"/api/delivery/reverse?lat="+encodeURIComponent(point.lat)+"&lon="+encodeURIComponent(point.lon),{headers:{"Accept":"application/json"},cache:"no-store"});if(!response.ok)throw new Error("Не удалось определить адрес по карте.");const data=await response.json().catch(()=>({}));const addr=data.result?.address||{};const street=String(addr.road||addr.pedestrian||addr.residential||addr.footway||"").trim();const house=String(addr.house_number||"").trim();if(!street||!house){showToast("Дом не найден","Передвинь карту точно на нужный дом и попробуй ещё раз. Вручную дом вводить нельзя.");return;}addressMode="map";selectedDeliveryPoint={lat:point.lat,lon:point.lon};selectedStreet=street;selectedHouse=house;selectedHouseId="";selectedDeliveryProof="";streetInput.value=street;houseInput.value=house;setDeliveryAddressMode("map");saveDeliveryAddress();const status=document.getElementById("mapAddressStatus");if(status)status.textContent=street+", дом "+house+" · выбран на карте";document.getElementById("deliveryMapOverlay").classList.remove("open");showToast("Дом выбран",street+", "+house);}catch(error){showToast("Не удалось определить дом","Передвинь карту на нужный дом и попробуй ещё раз.");}finally{button.disabled=false;button.textContent="Подтвердить адрес";updateMapHint();}}
 document.getElementById("openDeliveryMap").addEventListener("click",openDeliveryMap);
 document.getElementById("closeDeliveryMap").addEventListener("click",()=>document.getElementById("deliveryMapOverlay").classList.remove("open"));
 document.getElementById("locateDeliveryMap").addEventListener("click",moveMapToUser);

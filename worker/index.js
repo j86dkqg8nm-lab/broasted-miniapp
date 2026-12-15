@@ -204,6 +204,67 @@ async function handleGarAddressSearch(url, env, origin) {
   }
 }
 
+
+function normalizeAddressPart(value) {
+  return String(value || "").toLocaleLowerCase("ru").replace(/ё/g,"е").replace(/[.,;:()"'«»]/g," ").replace(/\s+/g," ").trim();
+}
+async function resolveGarManualAddress(env, streetId, houseId, streetText, houseText) {
+  const index=await loadSaintPetersburgGarIndex(env);
+  let safeStreetId=String(streetId||"").trim().slice(0,80);
+  let safeHouseId=String(houseId||"").trim().slice(0,80);
+  let street=index.streets.find(item=>String(item.id)===safeStreetId);
+  let house=street?(Array.isArray(street.houses)?street.houses:[]).find(item=>String(item.id)===safeHouseId):null;
+  if(!street||!house){
+    const wantedStreet=normalizeAddressPart(streetText),wantedHouse=normalizeAddressPart(houseText);
+    if(!wantedStreet||!wantedHouse) throw Object.assign(new Error("Введи улицу и номер дома."),{status:400});
+    const streetMatches=index.streets.filter(item=>{
+      const name=normalizeAddressPart(item.name),full=normalizeAddressPart(String(item.name||"")+" "+String(item.type||""));
+      return wantedStreet===name||wantedStreet===full;
+    });
+    street=streetMatches.length===1?streetMatches[0]:streetMatches.find(item=>normalizeAddressPart(item.name)===wantedStreet);
+    if(!street) throw Object.assign(new Error(streetMatches.length>1?"Уточни тип улицы, чтобы однозначно определить адрес.":"Такую улицу не удалось найти в ГАР Санкт-Петербурга. Проверь написание."),{status:422});
+    house=(Array.isArray(street.houses)?street.houses:[]).find(item=>{
+      const number=normalizeAddressPart(item.n),label=normalizeAddressPart(item.a);
+      const wantedDigits=wantedHouse.replace(/^(дом|д)\\s*/,"");
+      return wantedHouse===number||wantedHouse===label||wantedDigits===number||wantedHouse===normalizeAddressPart("д. "+item.n)||wantedHouse===normalizeAddressPart("дом "+item.n);
+    });
+    if(!house) throw Object.assign(new Error("Дом не найден на этой улице в ГАР. Проверь номер дома."),{status:422});
+    safeStreetId=String(street.id);safeHouseId=String(house.id);
+  }
+  if(!street||!house) throw Object.assign(new Error("Выбранная улица или дом отсутствует в ГАР."),{status:422});
+  const streetLabel=String(street.name||"")+" "+String(street.type||"");
+  const houseLabel=String(house.n||house.a||"").trim();
+  if(!streetLabel.trim()||!houseLabel) throw Object.assign(new Error("В адресной базе отсутствует полный адрес дома."),{status:422});
+  const query=[streetLabel, "дом "+houseLabel, "Санкт-Петербург", "Россия"].join(", ");
+  const params=new URLSearchParams({format:"jsonv2",addressdetails:"1",limit:"5",countrycodes:"ru",q:query,viewbox:"29.4,60.2,30.8,59.6",bounded:"1"});
+  const response=await fetch("https://nominatim.openstreetmap.org/search?"+params.toString(),{
+    headers:{"Accept":"application/json","User-Agent":"BROASTED/1.0","Accept-Language":"ru"}
+  });
+  if(!response.ok) throw Object.assign(new Error("Не удалось проверить координаты дома. Попробуйте позже или выберите точку на карте."),{status:503});
+  const matches=await response.json().catch(()=>[]);
+  const normStreet=normalizeAddressPart(street.name);
+  const normHouse=normalizeAddressPart(house.n);
+  const match=(Array.isArray(matches)?matches:[]).find(item=>{
+    const a=item.address||{};
+    const road=normalizeAddressPart(a.road||a.pedestrian||a.residential||"");
+    const number=normalizeAddressPart(a.house_number||"");
+    const city=normalizeAddressPart([a.city,a.town,a.municipality,a.state].filter(Boolean).join(" "));
+    const display=normalizeAddressPart(item.display_name||"");
+    const streetMatches=road===normStreet||road.includes(normStreet)||normStreet.includes(road);
+    const houseMatches=number===normHouse||display.includes(normHouse);
+    const cityMatches=city.includes("санкт петербург")||city.includes("spb")||display.includes("санкт петербург");
+    const lat=Number(item.lat),lon=Number(item.lon);
+    return streetMatches&&houseMatches&&cityMatches&&Number.isFinite(lat)&&Number.isFinite(lon)&&lat>=59.5&&lat<=60.5&&lon>=29&&lon<=31;
+  });
+  if(!match) throw Object.assign(new Error("Не удалось однозначно подтвердить координаты этого дома. Попробуйте выбрать адрес на карте."),{status:422});
+  return {
+    street:{id:safeStreetId,name:String(street.name||""),type:String(street.type||"")},
+    house:{id:safeHouseId,number:String(house.n||""),label:String(house.a||("д. "+house.n))},
+    point:{lat:Number(match.lat),lon:Number(match.lon)},
+    matchedAddress:String(match.display_name||query)
+  };
+}
+
 async function googleDriveInspectGarHeaders(env, folderId) {
   const token = await googleDriveAccessToken(env);
   const listing = await googleDriveListFolder(env, folderId);
@@ -669,6 +730,36 @@ function constantTimeEqual(left, right) {
 function hasBotBearer(request, env) {
   return Boolean(env.BOT_TOKEN) &&
     constantTimeEqual(request.headers.get("Authorization") || "", "Bearer " + env.BOT_TOKEN);
+}
+
+
+function base64UrlEncodeText(value) {
+ const bytes=new TextEncoder().encode(value);let binary="";
+ for(const byte of bytes)binary+=String.fromCharCode(byte);
+ return btoa(binary).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/g,"");
+}
+function base64UrlDecodeText(value) {
+ const normalized=String(value||"").replace(/-/g,"+").replace(/_/g,"/");
+ const binary=atob(normalized+"=".repeat((4-normalized.length%4)%4));
+ return new TextDecoder().decode(Uint8Array.from(binary,char=>char.charCodeAt(0)));
+}
+async function signDeliveryProof(payload,botToken) {
+ const key=await crypto.subtle.digest("SHA-256",new TextEncoder().encode("BROASTED_DELIVERY_PROOF_V1:"+botToken));
+ return base64UrlEncodeText(payload)+"."+base64UrlEncodeText(hex(await hmac(new Uint8Array(key),payload)));
+}
+async function verifyDeliveryProof(token,botToken,userId,streetId,houseId) {
+ if(!token||!botToken)return null;const parts=String(token).split(".");if(parts.length!==2)return null;
+ let payload;try{payload=base64UrlDecodeText(parts[0]);}catch{return null;}
+ const key=await crypto.subtle.digest("SHA-256",new TextEncoder().encode("BROASTED_DELIVERY_PROOF_V1:"+botToken));
+ const expected=base64UrlEncodeText(hex(await hmac(new Uint8Array(key),payload)));
+ if(!constantTimeEqual(expected,parts[1]))return null;
+ let data;try{data=JSON.parse(payload);}catch{return null;}
+ const now=Math.floor(Date.now()/1000);
+ if(data.v!==1||!Number.isFinite(data.exp)||data.exp<now||data.exp>now+20*60)return null;
+ if(String(data.uid)!==String(userId)||String(data.sid)!==String(streetId)||String(data.hid)!==String(houseId))return null;
+ const lat=Number(data.lat),lon=Number(data.lon);
+ if(!Number.isFinite(lat)||!Number.isFinite(lon)||lat<59.5||lat>60.5||lon<29||lon>31)return null;
+ return {lat,lon};
 }
 
 async function verifyTelegramInitData(initData, botToken) {
@@ -3305,6 +3396,34 @@ export default {
       return handleGarAddressSearch(url, env, allowedOrigin);
     }
 
+
+    if (url.pathname === "/api/delivery/verify-manual" && request.method === "POST") {
+      const parsed = await readJsonBodyLimited(request, 16 * 1024);
+      if (!parsed.ok) return json({ok:false,error:"Некорректный запрос."},400,allowedOrigin);
+      const body=parsed.value;
+      const user=await verifyTelegramInitData(body?.initData,env.BOT_TOKEN);
+      if(!user?.id) return json({ok:false,error:"Откройте приложение через Telegram."},401,allowedOrigin);
+      if(!env.HISTORY_DB) return json({ok:false,error:"Проверка зоны доставки временно недоступна."},503,allowedOrigin);
+      try {
+        const verified=await resolveGarManualAddress(env,body.streetId,body.houseId,body.street,body.house);
+        const row=await env.HISTORY_DB.prepare("SELECT value_json FROM app_settings WHERE setting_key = 'delivery_zones'").first();
+        const saved=row?.value_json?JSON.parse(row.value_json):null;
+        const zones=Array.isArray(saved?.zones)?saved.zones:[];
+        const validZones=zones.filter(zone=>isValidDeliveryGeometry(zone?.geometry||zone));
+        if(!validZones.length) return json({ok:false,error:"Зона доставки ещё не настроена или недоступна."},409,allowedOrigin);
+        const point=[verified.point.lon,verified.point.lat];
+        if(!validZones.some(zone=>deliveryPointInGeometry(point,zone?.geometry||zone))) {
+          return json({ok:false,verified:false,insideZone:false,error:"Этот дом существует, но находится за пределами зоны доставки.",matchedAddress:verified.matchedAddress},422,allowedOrigin);
+        }
+        const proofPayload=JSON.stringify({v:1,uid:String(user.id),sid:String(verified.street.id),hid:String(verified.house.id),lat:verified.point.lat,lon:verified.point.lon,exp:Math.floor(Date.now()/1000)+15*60});
+        const proof=await signDeliveryProof(proofPayload,env.BOT_TOKEN);
+        return json({ok:true,verified:true,insideZone:true,street:verified.street,house:verified.house,point:verified.point,matchedAddress:verified.matchedAddress,proof,proofExpiresIn:900},200,allowedOrigin);
+      } catch(error) {
+        const status=Number(error?.status)||503;
+        return json({ok:false,verified:false,error:error?.message||"Не удалось подтвердить адрес."},status,allowedOrigin);
+      }
+    }
+
     if (url.pathname === "/api/delivery/zones" && request.method === "GET") {
       if (!env.HISTORY_DB) return json({ ok: false, error: "База зон доставки недоступна." }, 503, allowedOrigin);
       try {
@@ -3856,10 +3975,15 @@ export default {
       const input = body.deliveryAddress && typeof body.deliveryAddress === "object" ? body.deliveryAddress : {};
       const street = String(input.street || "").trim().slice(0, 120);
       const house = String(input.house || "").trim().slice(0, 40);
-      const lat = Number(body.deliveryPoint?.lat);
-      const lon = Number(body.deliveryPoint?.lon);
+      let lat = Number(body.deliveryPoint?.lat);
+      let lon = Number(body.deliveryPoint?.lon);
+      let verifiedManualAddress = null;
       if (!street || !house) return json({ ok: false, error: "Укажите улицу и номер дома." }, 400, allowedOrigin);
-      if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+      if (input.addressMode === "manual") {
+        const proofPoint=await verifyDeliveryProof(input.deliveryProof,env.BOT_TOKEN,user.id,input.streetId,input.houseId);
+        if(!proofPoint)return json({ok:false,error:"Подтверждение адреса истекло или адрес изменился. Проверьте адрес ещё раз."},422,allowedOrigin);
+        lat=proofPoint.lat;lon=proofPoint.lon;
+      } else if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
         return json({ ok: false, error: "Выберите точку доставки на карте." }, 400, allowedOrigin);
       }
       if (!env.HISTORY_DB) return json({ ok: false, error: "Проверка зоны доставки временно недоступна." }, 503, allowedOrigin);
