@@ -4228,7 +4228,7 @@ export default {
       "Получение: <b>" + (mode === "pickup" ? "Самовывоз" : "Доставка") + "</b>",
       pickupTime === "ASAP" ? "Желаемое время получения: <b>Как можно скорее</b>" : "Желаемое время получения: <b>к " + escapeHtml(pickupTime) + "</b>",
       mode === "delivery"
-        ? "Адрес: " + escapeHtml(address) + (deliveryPoint ? "\nКарта: https://yandex.ru/maps/?pt=" + encodeURIComponent(deliveryPoint.lon + "," + deliveryPoint.lat) + "&z=17&l=map" : "")
+        ? (deliveryPoint ? "Адрес: <a href=\"https://yandex.ru/maps/?pt=" + encodeURIComponent(deliveryPoint.lon + "," + deliveryPoint.lat) + "&amp;z=17&amp;l=map\">" + escapeHtml(address) + "</a>" : "Адрес: " + escapeHtml(address))
         : "Адрес самовывоза: ул. Крыленко, 1АБ",
       "Имя: " + escapeHtml(customer),
       "Телефон: " + escapeHtml(phone),
