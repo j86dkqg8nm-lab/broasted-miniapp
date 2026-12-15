@@ -3466,6 +3466,48 @@ export default {
       }
     }
 
+    if (url.pathname === "/api/delivery/verify-map" && request.method === "POST") {
+      const parsed = await readJsonBodyLimited(request, 16 * 1024);
+      if (!parsed.ok) return json({ok:false,error:"Некорректный запрос."},400,allowedOrigin);
+      const body = parsed.value || {};
+      const user = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
+      if (!user?.id) return json({ok:false,error:"Откройте приложение через Telegram."},401,allowedOrigin);
+      const lat = Number(body.lat), lon = Number(body.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < 59.5 || lat > 60.5 || lon < 29 || lon > 31) {
+        return json({ok:false,error:"Выберите точку в Санкт-Петербурге."},400,allowedOrigin);
+      }
+      if (!env.HISTORY_DB) return json({ok:false,error:"Проверка зоны доставки временно недоступна."},503,allowedOrigin);
+      try {
+        const row = await env.HISTORY_DB.prepare("SELECT value_json FROM app_settings WHERE setting_key = 'delivery_zones'").first();
+        const saved = row?.value_json ? JSON.parse(row.value_json) : null;
+        const zones = Array.isArray(saved?.zones) ? saved.zones : [];
+        const validZones = zones.filter(zone => isValidDeliveryGeometry(zone?.geometry || zone));
+        if (!validZones.length) return json({ok:false,error:"Зона доставки ещё не настроена или недоступна."},409,allowedOrigin);
+        if (!validZones.some(zone => deliveryPointInGeometry([lon,lat],zone?.geometry || zone))) {
+          return json({ok:false,verified:false,insideZone:false,error:"Выбранная точка находится за пределами зоны доставки."},422,allowedOrigin);
+        }
+        const params = new URLSearchParams({lat:String(lat),lon:String(lon),zoom:"18",lang:"ru"});
+        const upstream = await fetch("https://opengeocoder.net/api/v1/reverse?"+params.toString(), {
+          headers:{"Accept":"application/json","User-Agent":"BROASTED/1.0","Accept-Language":"ru,en;q=0.8"}
+        });
+        const payload = await upstream.json().catch(()=>null);
+        if (!upstream.ok || !payload) return json({ok:false,error:"Сервис определения адреса временно недоступен. Попробуйте ещё раз или введите адрес вручную."},503,allowedOrigin);
+        const result = payload.result || payload;
+        const address = result.address || {};
+        const street = String(address.road || address.pedestrian || address.residential || address.footway || "").trim();
+        const house = String(address.house_number || "").trim();
+        const city = String(address.city || address.town || address.village || address.municipality || "").toLocaleLowerCase("ru");
+        if (!street || !house) return json({ok:false,error:"Не удалось определить конкретный дом. Передвиньте карту точнее или введите адрес вручную."},422,allowedOrigin);
+        if (city && !city.includes("санкт") && !city.includes("петербург")) return json({ok:false,error:"Выбранный адрес не относится к Санкт-Петербургу."},422,allowedOrigin);
+        const proofPayload = JSON.stringify({v:1,uid:String(user.id),sid:"map",hid:"map",lat,lon,exp:Math.floor(Date.now()/1000)+15*60});
+        const proof = await signDeliveryProof(proofPayload,env.BOT_TOKEN);
+        return json({ok:true,verified:true,insideZone:true,street,house,point:{lat,lon},matchedAddress:String(result.display_name || (street+", "+house)),proof,proofExpiresIn:900},200,allowedOrigin);
+      } catch (error) {
+        console.error("BROASTED map address verification failed:",String(error?.message || error).slice(0,180));
+        return json({ok:false,error:"Не удалось проверить адрес на карте. Попробуйте ещё раз."},503,allowedOrigin);
+      }
+    }
+
     if (url.pathname === "/api/delivery/reverse" && request.method === "GET") {
       const lat = Number(url.searchParams.get("lat"));
       const lon = Number(url.searchParams.get("lon"));
@@ -4012,8 +4054,10 @@ export default {
         const proofPoint=await verifyDeliveryProof(input.deliveryProof,env.BOT_TOKEN,user.id,input.streetId,input.houseId);
         if(!proofPoint)return json({ok:false,error:"Подтверждение адреса истекло или адрес изменился. Проверьте адрес ещё раз."},422,allowedOrigin);
         lat=proofPoint.lat;lon=proofPoint.lon;
-      } else if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
-        return json({ ok: false, error: "Выберите точку доставки на карте." }, 400, allowedOrigin);
+      } else {
+        const proofPoint=await verifyDeliveryProof(input.deliveryProof,env.BOT_TOKEN,user.id,"map","map");
+        if(!proofPoint)return json({ok:false,error:"Подтверждение адреса на карте истекло. Выберите дом ещё раз."},422,allowedOrigin);
+        lat=proofPoint.lat;lon=proofPoint.lon;
       }
       if (!env.HISTORY_DB) return json({ ok: false, error: "Проверка зоны доставки временно недоступна." }, 503, allowedOrigin);
       let zoneSetting;
