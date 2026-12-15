@@ -903,3 +903,11 @@ test("orders without tracked inventory still validate stop-list inside the D1 sa
   assert.doesNotMatch(captured.map(statement => statement.sql).join("\\n"), /UPDATE menu_metadata SET product_stocks_json/);
   assert.match(captured[2].sql, /INSERT INTO orders/);
 });
+
+
+test("Telegram privacy notice discloses the separate long-term Drive order archive", () => {
+  assert.ok(source.includes("Этот архив ведётся отдельно"));
+  assert.ok(source.includes("удаление профиля его не затрагивают"));
+  assert.ok(source.includes("телефон, имя и Telegram ID"));
+  assert.ok(source.includes("история заказов удалены из основной базы приложения"));
+});
