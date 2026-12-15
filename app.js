@@ -1160,7 +1160,7 @@ async function verifyMapDeliveryAddress(){
   selectedStreet=String(data.street||"");selectedHouse=String(data.house||"");
   streetInput.value=selectedStreet;houseInput.value=selectedHouse;
   selectedStreetId="map";selectedHouseId="map";selectedDeliveryProof="";
-  if(status)status.textContent="✓ "+selectedStreet+", дом "+selectedHouse+" · адрес подтверждён и находится в зоне доставки";
+  if(status)status.textContent="✓ "+selectedStreet+", дом "+selectedHouse+" · адрес подтверждён и находится в зоне доставки";document.getElementById("deliveryDetailsFields")?.classList.remove("hidden");
   saveDeliveryAddress();return true;
  }catch(error){selectedDeliveryProof="";if(status)status.textContent=error.message||"Не удалось подтвердить адрес.";saveDeliveryAddress();return false;}
 }
@@ -1176,7 +1176,7 @@ async function verifyManualDeliveryAddress(){
   if(!response.ok||!data.ok||!data.verified||!data.insideZone)throw new Error(data.error||"Адрес не подтверждён.");
   selectedStreetId=String(data.street?.id||selectedStreetId||"");selectedHouseId=String(data.house?.id||selectedHouseId||"");
   selectedDeliveryPoint={lat:Number(data.point.lat),lon:Number(data.point.lon)};selectedDeliveryProof="";
-  if(status)status.textContent="✓ Адрес существует и находится в зоне доставки: "+data.matchedAddress;
+  if(status)status.textContent="✓ Адрес существует и находится в зоне доставки: "+data.matchedAddress;document.getElementById("deliveryDetailsFields")?.classList.remove("hidden");
   saveDeliveryAddress();return true;
  }catch(error){selectedDeliveryPoint=null;selectedDeliveryProof="";if(status)status.textContent=error.message||"Не удалось подтвердить адрес.";saveDeliveryAddress();return false;}
 }
@@ -1184,7 +1184,7 @@ function setDeliveryAddressMode(next){
  addressMode=next==="manual"?"manual":"map";
  document.querySelectorAll("[data-address-mode]").forEach(button=>button.classList.toggle("selected",button.dataset.addressMode===addressMode));
  const manualFields=document.getElementById("manualDeliveryAddressFields");
- if(manualFields)manualFields.classList.toggle("hidden",addressMode!=="manual");
+ if(manualFields)manualFields.classList.toggle("hidden",addressMode!=="manual");const detailsFields=document.getElementById("deliveryDetailsFields");if(detailsFields)detailsFields.classList.toggle("hidden",!(addressMode==="map"&&!!selectedDeliveryPoint));
  const mapAction=document.getElementById("openDeliveryMap");
  if(mapAction){mapAction.classList.remove("hidden");mapAction.textContent=addressMode==="manual"?"← Вернуться к карте":"◎ Выбрать дом на карте";}
  const status=document.getElementById("mapAddressStatus");
