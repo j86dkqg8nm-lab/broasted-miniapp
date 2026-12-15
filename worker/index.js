@@ -188,14 +188,23 @@ async function handleGarAddressSearch(url, env, origin) {
     if (!streetId) return json({ ok: false, error: "Для поиска дома сначала выберите улицу." }, 400, origin);
     const street = index.streets.find(item => item.id === streetId);
     if (!street) return json({ ok: false, error: "Улица не найдена в индексе ГАР." }, 404, origin);
-    const results = [];
+    const houseMatches = [];
     for (const house of Array.isArray(street.houses) ? street.houses : []) {
+      const number = normalizeGarSearch(house.n);
       const label = normalizeGarSearch(house.a || house.n);
-      if (label.includes(query) || normalizeGarSearch(house.n).startsWith(query)) {
-        results.push({ id: house.id, number: house.n, label: house.a || ("д. " + house.n), components: house.x || [] });
-        if (results.length >= 30) break;
+      if (label.includes(query) || number.startsWith(query)) {
+        // Exact house numbers must outrank substring matches (e.g. "2" before "22").
+        const rank = number === query ? 0 : label === query || label === ("д " + query) ? 1 : number.startsWith(query) ? 2 : 3;
+        houseMatches.push({ rank, house });
       }
     }
+    houseMatches.sort((a, b) => a.rank - b.rank || normalizeGarSearch(a.house.n).localeCompare(normalizeGarSearch(b.house.n), "ru"));
+    const results = houseMatches.slice(0, 30).map(({ house }) => ({
+      id: house.id,
+      number: house.n,
+      label: house.a || ("д. " + house.n),
+      components: house.x || []
+    }));
     return json({ ok: true, type: "house", street: { id: street.id, name: street.name, type: street.type }, results, count: results.length }, 200, origin);
   } catch (error) {
     const code = error?.code === "INDEX_NOT_FOUND" ? "INDEX_NOT_FOUND" : "GAR_INDEX_UNAVAILABLE";
@@ -235,7 +244,7 @@ async function resolveGarManualAddress(env, streetId, houseId, streetText, house
     if(!street) throw Object.assign(new Error(streetMatches.length>1?"Уточни тип улицы, чтобы однозначно определить адрес.":"Такую улицу не удалось найти в ГАР Санкт-Петербурга. Проверь написание."),{status:422});
     house=(Array.isArray(street.houses)?street.houses:[]).find(item=>{
       const number=normalizeAddressPart(item.n),label=normalizeAddressPart(item.a);
-      const wantedDigits=wantedHouse.replace(/^(дом|д)\\s*/,"");
+      const wantedDigits=wantedHouse.replace(/^(?:дом|д)\s*/,"").trim();
       return wantedHouse===number||wantedHouse===label||wantedDigits===number||wantedHouse===normalizeAddressPart("д. "+item.n)||wantedHouse===normalizeAddressPart("дом "+item.n);
     });
     if(!house) throw Object.assign(new Error("Дом не найден на этой улице в ГАР. Проверь номер дома."),{status:422});
