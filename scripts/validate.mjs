@@ -16,9 +16,10 @@ assert.ok(worker.includes("personalCustomerDataIncluded: false"), "export must d
 assert.ok(worker.includes("verifyTelegramInitData(body.initData"), "API must verify Telegram initData");
 assert.ok(worker.includes('request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET'), "webhook must validate Telegram secret");
 assert.ok(worker.includes("deliveryPointInGeometry(point"), "delivery must be checked server-side against the zone");
-assert.ok(!html.includes('id="corpusInput"') && html.includes(">Парадная</label>"), "delivery form must not ask for corpus separately and must collect paradnaya");
-assert.ok(!app.includes("corpusInput") && !app.includes("corpus:corpusInput"), "delivery form must not ask for corpus separately; map-derived house text is preserved");
-assert.ok(worker.includes('deliveryDetails.entrance ? "парадная "') && !worker.includes("deliveryDetails.corpus"), "server order address must include paradnaya without a separate corpus field");
+assert.ok(html.includes('<input type="hidden" id="streetInput">') && html.includes('<input type="hidden" id="houseInput">'), "delivery street and house must be hidden map-derived values");
+assert.ok(html.includes('id="deliveryDetailsFields"') && html.includes('for="entranceInput">Парадная</label>'), "only courier details should be visibly editable after map selection");
+assert.ok(app.includes('addressMode==="map"') && app.includes("verifyMapDeliveryAddress()") && app.includes("selectedDeliveryPoint"), "delivery checkout must require a verified map selection");
+assert.ok(worker.includes('deliveryDetails.entrance ? "парадная "') && worker.includes("deliveryDetails.corpus ? \"корпус \""), "server may preserve map-derived address components and courier details");
 assert.ok(worker.includes("async function adjustOrderStock"), "finite stock must be reserved atomically");
 assert.ok(worker.includes("stockReservations, stockReleased: false"), "orders must remember reserved stock");
 assert.ok(worker.includes('nextStatus === "cancelled" && !order.stockReleased'), "cancellation must restore reserved stock");
