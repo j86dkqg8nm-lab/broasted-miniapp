@@ -174,15 +174,15 @@ test("checkout rejects invalid stored delivery polygons instead of evaluating th
   assert.doesNotMatch(checkout, /inside = zones\.some/);
 });
 
-test("Google Drive order archive strips PII from existing and newly exported rows", () => {
+test("Google Drive customer archive preserves phone, name and Telegram ID", () => {
   const start = source.indexOf("async function googleDriveArchiveOrders(env, extraOrders = [])");
   const end = source.indexOf("\nasync function ", start + 10);
   const archive = source.slice(start, end);
   assert.ok(start >= 0 && end > start);
-  assert.match(archive, /for \(const index of \[13, 14, 15\]\)/);
-  assert.match(archive, /row\[index\] = ""/);
-  assert.match(archive, /order\.paymentStatus, "", "", ""/);
-  assert.doesNotMatch(archive, /order\.phone, order\.customer, order\.telegramId/);
+  assert.match(archive, /const identity = \[String\(source\.phone \|\| ""\), String\(source\.customer \|\| ""\), String\(source\.telegramId \|\| ""\)\]/);
+  assert.match(archive, /const index = 13 \+ offset/);
+  assert.match(archive, /String\(order\.phone \|\| ""\), String\(order\.customer \|\| ""\), String\(order\.telegramId \|\| ""\)/);
+  assert.doesNotMatch(archive, /for \(const index of \[13, 14, 15\]\)/);
 });
 
 test("expired order PII cleanup removes precise delivery coordinates and address components", () => {
