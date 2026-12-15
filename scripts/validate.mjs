@@ -25,6 +25,8 @@ assert.ok(worker.includes("stockReservations, stockReleased: false"), "orders mu
 assert.ok(worker.includes('nextStatus === "cancelled" && !order.stockReleased'), "cancellation must restore reserved stock");
 assert.ok(worker.includes('body.demoPaymentConfirmed !== true || body.paymentMode !== "demo"'), "orders must remain demo-payment gated");
 assert.ok(app.includes('adminApi("/api/admin/export")'), "frontend must call the export API");
+assert.ok(app.includes("Заказы, уже сохранённые в отдельном архиве Google Диска, останутся там"), "profile deletion must disclose retained Drive archive rows");
+assert.ok(app.includes("Заказы, ранее сохранённые в отдельном архиве Google Диска, остаются там"), "profile deletion success must describe retained archive rows");
 assert.ok(html.includes('id="exportData"') && html.includes('id="exportOrdersCsv"'), "owner export controls must exist");
 assert.ok(payment.includes("Деньги не списываются"), "demo page must disclose no real charge");
 assert.ok(!/Photon/i.test(worker), "deprecated Photon geocoder should not be used by Worker");
