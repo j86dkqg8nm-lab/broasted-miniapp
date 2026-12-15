@@ -1057,9 +1057,20 @@ streetInput.addEventListener("input",()=>{
 });
 houseInput.addEventListener("focus",()=>{if(addressMode!=="manual"&&!selectedStreetId&&streetInput.value.trim())showToast("Выбери улицу","В режиме карты сначала выбери улицу из подсказок.");});
 houseInput.addEventListener("input",()=>{
- const query=houseInput.value.trim();selectedHouse="";selectedHouseId="";selectedDeliveryPoint=null;saveDeliveryAddress();
- clearTimeout(houseSearchTimer);if(!query||!selectedStreetId){hideGarSuggestions(houseSuggestions);return;}
- houseSearchTimer=setTimeout(async()=>{try{const results=await searchGarHouses(query);renderGarSuggestions(houseSuggestions,results.map(x=>({...x,label:x.label||"д. "+x.number})),item=>{selectedHouse=item.label||"д. "+item.number;selectedHouseId=item.id;houseInput.value=selectedHouse;selectedDeliveryPoint=null;selectedDeliveryProof="";saveDeliveryAddress();if(addressMode==="manual")verifyManualDeliveryAddress();},"Дом не найден.");}catch(error){if(error.name!=="AbortError")showToast("Поиск домов",error.message||"Не удалось выполнить поиск.");}},180);
+ const query=houseInput.value.trim();selectedHouse="";selectedHouseId="";selectedDeliveryPoint=null;selectedDeliveryProof="";saveDeliveryAddress();
+ clearTimeout(houseSearchTimer);if(!query||!streetInput.value.trim()){hideGarSuggestions(houseSuggestions);return;}
+ houseSearchTimer=setTimeout(async()=>{try{
+  if(!selectedStreetId){
+   const typedStreet=streetInput.value.trim();
+   const matches=await searchGarStreets(typedStreet);
+   const normalize=value=>String(value||"").toLocaleLowerCase("ru").replace(/ё/g,"е").replace(/[.,;:()"'«»]/g," ").replace(/\\s+/g," ").trim();
+   const exact=matches.filter(item=>[item.label,item.name+" "+item.type,item.type+" "+item.name,item.name].some(value=>normalize(value)===normalize(typedStreet)));
+   if(exact.length!==1){hideGarSuggestions(houseSuggestions);showToast("Улица не определена","Выбери точное название улицы из подсказок.");return;}
+   selectedStreetId=String(exact[0].id);selectedStreet=exact[0].name+" "+exact[0].type;
+  }
+  const results=await searchGarHouses(query);
+  renderGarSuggestions(houseSuggestions,results.map(x=>({...x,label:x.label||"д. "+x.number})),item=>{selectedHouse=item.label||"д. "+item.number;selectedHouseId=item.id;houseInput.value=selectedHouse;selectedDeliveryPoint=null;selectedDeliveryProof="";saveDeliveryAddress();if(addressMode==="manual")verifyManualDeliveryAddress();},"Дом не найден.");
+ }catch(error){if(error.name!=="AbortError")showToast("Поиск домов",error.message||"Не удалось выполнить поиск.");}},180);
 });
 document.addEventListener("click",event=>{if(!streetSuggestions.contains(event.target)&&event.target!==streetInput)hideGarSuggestions(streetSuggestions);if(!houseSuggestions.contains(event.target)&&event.target!==houseInput)hideGarSuggestions(houseSuggestions);});
 
