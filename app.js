@@ -1063,7 +1063,7 @@ houseInput.addEventListener("input",()=>{
   if(!selectedStreetId){
    const typedStreet=streetInput.value.trim();
    const matches=await searchGarStreets(typedStreet);
-   const normalize=value=>String(value||"").toLocaleLowerCase("ru").replace(/ё/g,"е").replace(/[.,;:()"'«»]/g," ").replace(/\\s+/g," ").trim();
+   const normalize=value=>String(value||"").toLocaleLowerCase("ru").replace(/ё/g,"е").replace(/[.,;:()"'«»]/g," ").replace(/\s+/g," ").trim();
    const exact=matches.filter(item=>[item.label,item.name+" "+item.type,item.type+" "+item.name,item.name].some(value=>normalize(value)===normalize(typedStreet)));
    if(exact.length!==1){hideGarSuggestions(houseSuggestions);return;}
    selectedStreetId=String(exact[0].id);selectedStreet=exact[0].name+" "+exact[0].type;
