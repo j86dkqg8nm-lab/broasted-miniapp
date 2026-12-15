@@ -244,7 +244,7 @@ async function resolveGarManualAddress(env, streetId, houseId, streetText, house
     if(!street) throw Object.assign(new Error(streetMatches.length>1?"Уточни тип улицы, чтобы однозначно определить адрес.":"Такую улицу не удалось найти в ГАР Санкт-Петербурга. Проверь написание."),{status:422});
     house=(Array.isArray(street.houses)?street.houses:[]).find(item=>{
       const number=normalizeAddressPart(item.n),label=normalizeAddressPart(item.a);
-      const wantedDigits=wantedHouse.replace(/^(дом|д)\\s*/,"");
+      const wantedDigits=wantedHouse.replace(/^(?:дом|д)\s*/,"").trim();
       return wantedHouse===number||wantedHouse===label||wantedDigits===number||wantedHouse===normalizeAddressPart("д. "+item.n)||wantedHouse===normalizeAddressPart("дом "+item.n);
     });
     if(!house) throw Object.assign(new Error("Дом не найден на этой улице в ГАР. Проверь номер дома."),{status:422});
