@@ -149,7 +149,7 @@ placeOrderButton.addEventListener("click",async()=>{
  if(!isRestaurantOpen()){alert("Сейчас ресторан закрыт. Приём заказов — ежедневно с 11:30 до 22:30 по московскому времени.");return;}
  let requestedPickupTime;try{requestedPickupTime=getRequestedPickupTime();}catch(error){alert(error.message);if(pickupTimeMode==="scheduled")document.getElementById("pickupTime").focus();return;}
  if(!Object.values(cart).some(x=>x>0)){alert("Добавьте блюда в корзину");return;}for(const [id,qty] of Object.entries(cart)){const stock=getStock(id);if(stock!==null&&qty>stock){alert((products.find(p=>String(p.id)===id)?.n||"Позиция")+" — доступно только "+stock+" шт. Обновите корзину.");return;}}
- if(mode==="delivery"&&namedAddresses.length===1){applyNamedAddress(0);}if(mode==="delivery"&&namedAddresses.length>1&&document.getElementById("savedAddressSelect").value===""){alert("У вас сохранено несколько адресов. Выберите, куда доставить заказ.");document.getElementById("savedAddressSelect").focus();return;}if(mode==="delivery"&&addressMode==="manual"){if(!streetInput.value.trim()||!houseInput.value.trim()){alert("Введи улицу и номер дома.");return;}if(!selectedDeliveryProof&&!await verifyManualDeliveryAddress()){alert(document.getElementById("mapAddressStatus")?.textContent||"Адрес не подтверждён. Проверь улицу и дом.");return;}}if(mode==="delivery"&&(!selectedDeliveryPoint||!streetInput.value.trim()||!houseInput.value.trim()||!selectedDeliveryProof)){alert(document.getElementById("mapAddressStatus")?.textContent||"Подтверди адрес на карте или через ручной ввод.");return;}const lockedProfile=loadCustomerProfile();if(!lockedProfile||!lockedProfile.phone){alert("Номер телефона подтверждается через Telegram. Перезапустите приложение из бота.");return;}phone.value=lockedProfile.phone;phone.readOnly=true;if(!customer.value.trim()){alert("Заполните имя.");return;}
+ if(mode==="delivery"&&namedAddresses.length===1){applyNamedAddress(0);}if(mode==="delivery"&&namedAddresses.length>1&&document.getElementById("savedAddressSelect").value===""){alert("У вас сохранено несколько адресов. Выберите, куда доставить заказ.");document.getElementById("savedAddressSelect").focus();return;}if(mode==="delivery"&&addressMode==="map"&&!await verifyMapDeliveryAddress()){alert(document.getElementById("mapAddressStatus")?.textContent||"Адрес на карте не подтверждён. Выбери дом ещё раз.");return;}if(mode==="delivery"&&addressMode==="manual"){if(!streetInput.value.trim()||!houseInput.value.trim()){alert("Введи улицу и номер дома.");return;}if(!selectedDeliveryProof&&!await verifyManualDeliveryAddress()){alert(document.getElementById("mapAddressStatus")?.textContent||"Адрес не подтверждён. Проверь улицу и дом.");return;}}if(mode==="delivery"&&(!selectedDeliveryPoint||!streetInput.value.trim()||!houseInput.value.trim()||!selectedDeliveryProof)){alert(document.getElementById("mapAddressStatus")?.textContent||"Подтверди адрес на карте или через ручной ввод.");return;}const lockedProfile=loadCustomerProfile();if(!lockedProfile||!lockedProfile.phone){alert("Номер телефона подтверждается через Telegram. Перезапустите приложение из бота.");return;}phone.value=lockedProfile.phone;phone.readOnly=true;if(!customer.value.trim()){alert("Заполните имя.");return;}
  const items=Object.entries(cart).filter(([id,qty])=>qty>0).map(([id,qty])=>{const product=products.find(x=>String(x.id)===String(id));if(!product)return null;return {id:Number(id),name:product.n||"Товар",price:Number(product.p)||0,qty};}).filter(Boolean);if(!items.length){alert("Не удалось найти товары из корзины. Обновите меню и добавьте товары заново.");cart={};updateCart();return;}
  const total=items.reduce((sum,item)=>sum+item.price*item.qty,0);
  const deliveryAddress=mode==="delivery"?{street:streetInput.value.trim(),house:houseInput.value.trim(),addressMode,streetId:selectedStreetId,houseId:selectedHouseId,deliveryProof:selectedDeliveryProof,entrance:entranceInput.value.trim(),floor:floorInput.value.trim(),apartment:apartmentInput.value.trim(),comment:deliveryCommentInput.value.trim()}:null;
@@ -1147,6 +1147,24 @@ document.getElementById("deleteSingleAddress").addEventListener("click",()=>{if(
 document.getElementById("addAnotherAddress").addEventListener("click",()=>{document.getElementById("savedAddressEditorRow").classList.remove("hidden");document.getElementById("savedAddressName").focus();});
 document.getElementById("deleteNamedAddress").addEventListener("click",()=>{const select=document.getElementById("savedAddressSelect");if(select.value===""){alert("Сначала выбери адрес для удаления.");return;}const index=Number(select.value),item=namedAddresses[index];if(!item||!confirm('Удалить адрес «'+item.name+'»?'))return;namedAddresses.splice(index,1);persistNamedAddresses();renderNamedAddresses();if(!namedAddresses.length)document.getElementById("savedAddressEditorRow").classList.remove("hidden");showToast("Адрес удалён",item.name);});
 
+async function verifyMapDeliveryAddress(){
+ const point=selectedDeliveryPoint;
+ if(!point||!Number.isFinite(Number(point.lat))||!Number.isFinite(Number(point.lon)))return false;
+ const status=document.getElementById("mapAddressStatus");
+ if(status)status.textContent="Повторно проверяем выбранный дом и зону доставки…";
+ try{
+  const initData=window.Telegram?.WebApp?.initData;
+  const response=await fetch(REGISTRATION_API+"/api/delivery/verify-map",{method:"POST",headers:{"Content-Type":"application/json","Accept":"application/json"},cache:"no-store",body:JSON.stringify({initData,lat:Number(point.lat),lon:Number(point.lon)})});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok||!data.ok||!data.verified||!data.insideZone)throw new Error(data.error||"Адрес больше не подтверждён.");
+  selectedStreet=String(data.street||"");selectedHouse=String(data.house||"");
+  streetInput.value=selectedStreet;houseInput.value=selectedHouse;
+  selectedStreetId="map";selectedHouseId="map";selectedDeliveryProof=String(data.proof||"");
+  if(!selectedDeliveryProof)throw new Error("Сервер не выдал подтверждение адреса.");
+  if(status)status.textContent="✓ "+selectedStreet+", дом "+selectedHouse+" · адрес подтверждён и находится в зоне доставки";
+  saveDeliveryAddress();return true;
+ }catch(error){selectedDeliveryProof="";if(status)status.textContent=error.message||"Не удалось подтвердить адрес.";saveDeliveryAddress();return false;}
+}
 async function verifyManualDeliveryAddress(){
  const status=document.getElementById("mapAddressStatus");
  const streetText=streetInput.value.trim(),houseText=houseInput.value.trim();
@@ -1169,7 +1187,7 @@ function setDeliveryAddressMode(next){
  const manualFields=document.getElementById("manualDeliveryAddressFields");
  if(manualFields)manualFields.classList.toggle("hidden",addressMode!=="manual");
  const mapAction=document.getElementById("openDeliveryMap");
- if(mapAction)mapAction.classList.toggle("hidden",addressMode==="manual");
+ if(mapAction){mapAction.classList.remove("hidden");mapAction.textContent=addressMode==="manual"?"← Вернуться к карте":"◎ Выбрать дом на карте";}
  const status=document.getElementById("mapAddressStatus");
  if(addressMode==="map"){
   if(status)status.textContent=selectedDeliveryPoint?"✓ Адрес выбран на карте.":"Выберите дом на карте и подтвердите адрес.";
