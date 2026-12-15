@@ -3477,6 +3477,7 @@ export default {
         return json({ok:false,error:"Выберите точку в Санкт-Петербурге."},400,allowedOrigin);
       }
       if (!env.HISTORY_DB) return json({ok:false,error:"Проверка зоны доставки временно недоступна."},503,allowedOrigin);
+      let verificationStage = "zone-read";
       try {
         const row = await env.HISTORY_DB.prepare("SELECT value_json FROM app_settings WHERE setting_key = 'delivery_zones'").first();
         const saved = row?.value_json ? JSON.parse(row.value_json) : null;
@@ -3486,6 +3487,7 @@ export default {
         if (!validZones.some(zone => deliveryPointInGeometry([lon,lat],zone?.geometry || zone))) {
           return json({ok:false,verified:false,insideZone:false,error:"Выбранная точка находится за пределами зоны доставки."},422,allowedOrigin);
         }
+        verificationStage = "reverse-geocoder";
         const params = new URLSearchParams({lat:String(lat),lon:String(lon),zoom:"18",lang:"ru"});
         const upstream = await fetch("https://opengeocoder.net/api/v1/reverse?"+params.toString(), {
           headers:{"Accept":"application/json","User-Agent":"BROASTED/1.0","Accept-Language":"ru,en;q=0.8"}
@@ -3499,12 +3501,14 @@ export default {
         const city = String(address.city || address.town || address.village || address.municipality || "").toLocaleLowerCase("ru");
         if (!street || !house) return json({ok:false,error:"Не удалось определить конкретный дом. Передвиньте карту точнее или введите адрес вручную."},422,allowedOrigin);
         if (city && !city.includes("санкт") && !city.includes("петербург")) return json({ok:false,error:"Выбранный адрес не относится к Санкт-Петербургу."},422,allowedOrigin);
+        verificationStage = "proof-sign";
         const proofPayload = JSON.stringify({v:1,uid:String(user.id),sid:"map",hid:"map",lat,lon,exp:Math.floor(Date.now()/1000)+15*60});
         const proof = await signDeliveryProof(proofPayload,env.BOT_TOKEN);
         return json({ok:true,verified:true,insideZone:true,street,house,point:{lat,lon},matchedAddress:String(result.display_name || (street+", "+house)),proof,proofExpiresIn:900},200,allowedOrigin);
       } catch (error) {
-        console.error("BROASTED map address verification failed:",String(error?.message || error).slice(0,180));
-        return json({ok:false,error:"Не удалось проверить адрес на карте. Попробуйте ещё раз."},503,allowedOrigin);
+        const detail = String(error?.message || error || "Unknown error").replace(/[\\r\\n]/g, " ").slice(0, 140);
+        console.error("BROASTED map address verification failed at", verificationStage + ":", detail);
+        return json({ok:false,error:"Сбой проверки ("+verificationStage+"): "+detail},503,allowedOrigin);
       }
     }
 
