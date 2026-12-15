@@ -906,7 +906,7 @@ test("orders without tracked inventory still validate stop-list inside the D1 sa
 
 
 test("Telegram privacy notice discloses the separate long-term Drive order archive", () => {
-  assert.ok(source.includes("этот архив ведётся отдельно"));
+  assert.ok(source.includes("Этот архив ведётся отдельно"));
   assert.ok(source.includes("удаление профиля его не затрагивают"));
   assert.ok(source.includes("телефон, имя и Telegram ID"));
   assert.ok(source.includes("история заказов удалены из основной базы приложения"));
