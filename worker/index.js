@@ -174,14 +174,24 @@ async function handleGarAddressSearch(url, env, origin) {
   try {
     const index = await loadSaintPetersburgGarIndex(env);
     if (type === "street") {
-      const results = [];
+      const matches = [];
       for (const street of index.streets) {
-        const label = normalizeGarSearch(street.name + " " + street.type);
-        if (label.includes(query) || normalizeGarSearch(street.name).startsWith(query)) {
-          results.push({ id: street.id, name: street.name, type: street.type, label: street.name + " " + street.type, housesCount: Array.isArray(street.houses) ? street.houses.length : 0 });
-          if (results.length >= 20) break;
-        }
+        const name = normalizeGarSearch(street.name);
+        const variants = [name, normalizeGarSearch(street.name + " " + street.type), normalizeGarSearch(street.type + " " + street.name)];
+        const matched = variants.some(value => value === query || value.startsWith(query) || value.includes(query));
+        if (!matched) continue;
+        const rank = variants.some(value => value === query) || name === query ? 0 :
+          variants.some(value => value.startsWith(query)) || name.startsWith(query) ? 1 : 2;
+        matches.push({
+          rank,
+          item: { id: street.id, name: street.name, type: street.type,
+            label: street.name + " " + street.type,
+            housesCount: Array.isArray(street.houses) ? street.houses.length : 0 }
+        });
       }
+      matches.sort((a, b) => a.rank - b.rank ||
+        normalizeGarSearch(a.item.name).localeCompare(normalizeGarSearch(b.item.name), "ru"));
+      const results = matches.slice(0, 20).map(entry => entry.item);
       return json({ ok: true, type: "street", results, count: results.length }, 200, origin);
     }
     const streetId = String(url.searchParams.get("streetId") || "").slice(0, 80);
