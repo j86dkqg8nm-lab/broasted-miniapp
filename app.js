@@ -1065,12 +1065,23 @@ houseInput.addEventListener("input",()=>{
    const matches=await searchGarStreets(typedStreet);
    const normalize=value=>String(value||"").toLocaleLowerCase("ru").replace(/ё/g,"е").replace(/[.,;:()"'«»]/g," ").replace(/\\s+/g," ").trim();
    const exact=matches.filter(item=>[item.label,item.name+" "+item.type,item.type+" "+item.name,item.name].some(value=>normalize(value)===normalize(typedStreet)));
-   if(exact.length!==1){hideGarSuggestions(houseSuggestions);showToast("Улица не определена","Выбери точное название улицы из подсказок.");return;}
+   if(exact.length!==1){hideGarSuggestions(houseSuggestions);return;}
    selectedStreetId=String(exact[0].id);selectedStreet=exact[0].name+" "+exact[0].type;
   }
   const results=await searchGarHouses(query);
   renderGarSuggestions(houseSuggestions,results.map(x=>({...x,label:x.label||"д. "+x.number})),item=>{selectedHouse=item.label||"д. "+item.number;selectedHouseId=item.id;houseInput.value=selectedHouse;selectedDeliveryPoint=null;selectedDeliveryProof="";saveDeliveryAddress();if(addressMode==="manual")verifyManualDeliveryAddress();},"Дом не найден.");
  }catch(error){if(error.name!=="AbortError")showToast("Поиск домов",error.message||"Не удалось выполнить поиск.");}},180);
+});
+// Подсказки необязательны: при уходе из поля дома проверяем введённые вручную улицу и дом.
+// Сервер сам сопоставляет текст с ГАР, получает координаты и проверяет зону доставки.
+houseInput.addEventListener("blur",()=>{
+ if(addressMode!=="manual"||!streetInput.value.trim()||!houseInput.value.trim())return;
+ clearTimeout(houseSearchTimer);
+ setTimeout(()=>{if(addressMode==="manual"&&document.activeElement!==houseInput)verifyManualDeliveryAddress();},120);
+});
+streetInput.addEventListener("blur",()=>{
+ if(addressMode!=="manual"||!streetInput.value.trim()||!houseInput.value.trim())return;
+ setTimeout(()=>{if(addressMode==="manual"&&document.activeElement!==streetInput)verifyManualDeliveryAddress();},120);
 });
 document.addEventListener("click",event=>{if(!streetSuggestions.contains(event.target)&&event.target!==streetInput)hideGarSuggestions(streetSuggestions);if(!houseSuggestions.contains(event.target)&&event.target!==houseInput)hideGarSuggestions(houseSuggestions);});
 
