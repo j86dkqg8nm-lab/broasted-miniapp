@@ -4487,7 +4487,7 @@ export default {
         const customerOrderCreatedDelivered = await notifyCustomerOrderCreated(env, order);
         const customerNotificationsDelivered = !order.telegramId || await notifyCustomerStatus(env, order);
         const adminMessageDelivered = await updateTelegramOrderMessages(env, order);
-        if (!order.adminNotificationSentAt ||
+        if ((!order.adminNotificationSentAt && !order.adminNotificationSuppressedAt) ||
             (Array.isArray(order.adminNotificationPendingChatIds) && order.adminNotificationPendingChatIds.length)) {
           const orderStatusLabels = {
             pending: "⏳ <b>ОЖИДАЕТ ПРИНЯТИЯ</b>", accepted: "✅ <b>ЗАКАЗ ПРИНЯТ</b>",
@@ -4503,6 +4503,7 @@ export default {
           const alreadyDelivered = new Set(targets.map(target => String(target.chatId)));
           const pendingIds = new Set(recipients.map(String));
           let ownerDelivered = alreadyDelivered.has(String(env.ADMIN_CHAT_ID));
+          let ownerSuppressed = false;
           for (const chatId of recipients) {
             if (alreadyDelivered.has(String(chatId))) { pendingIds.delete(String(chatId)); continue; }
             let sentMessage;
@@ -4518,8 +4519,12 @@ export default {
               continue;
             }
             // Muted recipients are intentionally skipped by telegramCall (null result).
-            // Do not dereference message_id or abort delivery to the remaining administrators.
-            if (!sentMessage) continue;
+            // Remove them from retries and never dereference message_id on a null result.
+            if (!sentMessage) {
+              pendingIds.delete(String(chatId));
+              if (String(chatId) === String(env.ADMIN_CHAT_ID)) ownerSuppressed = true;
+              continue;
+            }
             const target = { chatId: String(chatId), messageId: sentMessage.message_id };
             targets.push(target); alreadyDelivered.add(String(chatId)); pendingIds.delete(String(chatId));
             if (String(chatId) === String(env.ADMIN_CHAT_ID)) ownerDelivered = true;
@@ -4545,12 +4550,16 @@ export default {
             finalUpdates.messageId = ownerTarget.messageId;
             finalUpdates.adminNotificationSentAt = order.adminNotificationSentAt || new Date().toISOString();
             finalUpdates.lastReminderAt = order.lastReminderAt || now;
+          } else if (ownerSuppressed) {
+            // The owner explicitly muted admin notifications; treat this as a deliberate opt-out,
+            // not a delivery failure that should be retried on every cron tick.
+            finalUpdates.adminNotificationSuppressedAt = order.adminNotificationSuppressedAt || new Date().toISOString();
           } else {
             finalUpdates.lastAdminNotificationError = "Telegram пока не подтвердил доставку уведомления владельцу";
           }
           order = await saveOrderNotificationState(env, order.orderId, finalUpdates,
-            ownerDelivered ? ["lastAdminNotificationError"] : []);
-          if (!ownerDelivered) return;
+            ownerDelivered || ownerSuppressed ? ["lastAdminNotificationError"] : []);
+          if (!ownerDelivered && !ownerSuppressed) return;
         }
         if (["completed", "cancelled"].includes(order.status)) {
           let archived = false;
