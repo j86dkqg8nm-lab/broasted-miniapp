@@ -67,6 +67,17 @@ test("admin access endpoint denies a request without valid Telegram initData", a
   assert.match(body.error, /доступ|доступа/i);
 });
 
+test("admin Telegram role schema is created and safely migrated for existing databases", () => {
+  const start = source.indexOf("async function ensureAdminTelegramSchema(env)");
+  const end = source.indexOf("\nasync function getAdminAccess", start);
+  const helper = source.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  assert.match(helper, /role TEXT NOT NULL DEFAULT 'admin'/);
+  assert.match(helper, /PRAGMA table_info\(admin_telegram_ids\)/);
+  assert.match(helper, /ALTER TABLE admin_telegram_ids ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'/);
+  assert.match(helper, /duplicate column/i);
+});
+
 test("order status callbacks require the clicking Telegram user to be an authorized admin", () => {
   assert.ok(source.includes("if (!orderId || !nextStatus || !access.allowed)"));
   assert.ok(source.includes("Authorize the person who clicked, not merely the chat containing the button."));

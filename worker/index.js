@@ -2403,8 +2403,16 @@ async function notifyAdminAccess(env, telegramId, digits) {
 async function ensureAdminTelegramSchema(env) {
   if (!env.HISTORY_DB) return false;
   await env.HISTORY_DB.prepare(
-    "CREATE TABLE IF NOT EXISTS admin_telegram_ids (telegram_id TEXT PRIMARY KEY, added_at TEXT NOT NULL, added_by TEXT)"
+    "CREATE TABLE IF NOT EXISTS admin_telegram_ids (telegram_id TEXT PRIMARY KEY, added_at TEXT NOT NULL, added_by TEXT, role TEXT NOT NULL DEFAULT 'admin')"
   ).run();
+  const adminColumns = await env.HISTORY_DB.prepare("PRAGMA table_info(admin_telegram_ids)").all();
+  if (!(adminColumns.results || []).some(column => String(column.name) === "role")) {
+    try {
+      await env.HISTORY_DB.prepare("ALTER TABLE admin_telegram_ids ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'").run();
+    } catch (error) {
+      if (!/duplicate column/i.test(String(error?.message || error))) throw error;
+    }
+  }
   await env.HISTORY_DB.prepare(
     "CREATE TABLE IF NOT EXISTS admin_telegram_labels (telegram_id TEXT PRIMARY KEY, label TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT)"
   ).run();
