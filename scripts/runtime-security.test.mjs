@@ -547,14 +547,17 @@ test("minute cron does not spend KV writes on an unused heartbeat marker", () =>
   assert.equal(source.includes('"google-drive:cron-last-run"'), false);
 });
 
-test("muted admin notification recipients cannot crash the scheduled delivery loop", () => {
+test("muted admin notification recipients are suppressed without crashing or retrying forever", () => {
   const schedulerStart = source.indexOf('async scheduled(controller, env, ctx)');
   assert.ok(schedulerStart >= 0);
   const scheduler = source.slice(schedulerStart);
-  const mutedGuard = scheduler.indexOf('if (!sentMessage) continue;');
+  const mutedGuard = scheduler.indexOf('if (!sentMessage)');
   const messageIdRead = scheduler.indexOf('messageId: sentMessage.message_id');
   assert.ok(mutedGuard >= 0 && messageIdRead > mutedGuard,
-    "a muted Telegram recipient returns null and must be skipped before reading message_id");
+    "a muted Telegram recipient returns null and must be handled before reading message_id");
+  assert.match(scheduler, /pendingIds\.delete\(String\(chatId\)\)/);
+  assert.match(scheduler, /adminNotificationSuppressedAt/);
+  assert.match(scheduler, /!order\.adminNotificationSuppressedAt/);
 });
 
 test("server-side staff permissions remain limited to owner and administrator 1141130113", () => {
