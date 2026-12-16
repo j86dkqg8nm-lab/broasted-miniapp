@@ -1224,18 +1224,38 @@ const ORDER_HISTORY_CLEANUP_BATCH_SIZE = 25;
 const ORDER_HISTORY_MAX_CLEANUP_BATCHES = 4;
 
 async function archiveAndDeleteOrders(env, rows) {
-  const ids = [];
+  const orders = [];
   const customerIds = new Set();
   for (const row of rows || []) {
     const orderId = String(row.order_id || "");
-    const orderJson = String(row.order_json || "");
-    if (!orderId || !orderJson) continue;
-    // Do not create a second, unbounded KV copy of customer PII.
-    // The D1 record is retained for up to one year and is the only order-history source.
-    ids.push(orderId);
+    let order;
+    try { order = JSON.parse(String(row.order_json || "")); } catch {}
+    // Only completed/cancelled orders with at least one line can be represented
+    // in the permanent order archive. Never purge active or malformed records.
+    if (!orderId || !order || String(order.orderId || "") !== orderId ||
+        !["completed", "cancelled"].includes(order.status) ||
+        !Array.isArray(order.items) || !order.items.length) continue;
+    orders.push(order);
     if (row.telegram_id) customerIds.add(String(row.telegram_id));
   }
-  if (!ids.length) return { deleted: 0, sizeBytes: null };
+  if (!orders.length) return { deleted: 0, sizeBytes: null, archivePending: true };
+
+  // D1 is the canonical operational copy. Retention and capacity cleanup must
+  // not remove it until Google Drive confirms every selected order is archived.
+  try {
+    const archive = await googleDriveArchiveOrders(env, orders);
+    const confirmed = new Set((archive?.confirmedOrderIds || []).map(String));
+    const missing = orders.filter(order => !confirmed.has(String(order.orderId)));
+    if (missing.length) {
+      console.warn("BROASTED order retention deferred; Drive archive did not confirm every order:", missing.length);
+      return { deleted: 0, sizeBytes: null, archivePending: true };
+    }
+  } catch (error) {
+    console.warn("BROASTED order retention deferred; Drive archive unavailable:", String(error?.message || error).slice(0, 180));
+    return { deleted: 0, sizeBytes: null, archivePending: true };
+  }
+
+  const ids = orders.map(order => String(order.orderId));
   // Remove every KV copy before deleting the canonical D1 rows. If KV
   // cleanup fails, abort while D1 still preserves the order for a later retry.
   for (const orderId of ids) {
@@ -1247,6 +1267,10 @@ async function archiveAndDeleteOrders(env, rows) {
   const deletion = await env.HISTORY_DB.prepare(
     "DELETE FROM orders WHERE order_id IN (" + placeholders + ")"
   ).bind(...ids).run();
+  const deleted = Number(deletion.meta?.changes || 0);
+  if (deleted !== ids.length) {
+    throw new Error("Order retention delete count did not match the archived batch.");
+  }
   const globalIndex = await env.PHONE_BOOK.get("orders:index", "json");
   if (Array.isArray(globalIndex)) {
     const removed = new Set(ids);
@@ -1261,8 +1285,9 @@ async function archiveAndDeleteOrders(env, rows) {
     }
   }
   return {
-    deleted: ids.length,
-    sizeBytes: Number(deletion.meta?.size_after) || null
+    deleted,
+    sizeBytes: Number(deletion.meta?.size_after) || null,
+    archivePending: false
   };
 }
 
