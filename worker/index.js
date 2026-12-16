@@ -4517,6 +4517,9 @@ export default {
               console.warn("BROASTED queued order notification retry failed:", String(error?.message || error).slice(0, 180));
               continue;
             }
+            // Muted recipients are intentionally skipped by telegramCall (null result).
+            // Do not dereference message_id or abort delivery to the remaining administrators.
+            if (!sentMessage) continue;
             const target = { chatId: String(chatId), messageId: sentMessage.message_id };
             targets.push(target); alreadyDelivered.add(String(chatId)); pendingIds.delete(String(chatId));
             if (String(chatId) === String(env.ADMIN_CHAT_ID)) ownerDelivered = true;
