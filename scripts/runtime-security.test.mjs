@@ -503,7 +503,7 @@ test("Google Drive source backups pin the current main commit and use unique nam
       return new Response(JSON.stringify({sha:sourceCommitSha}), {status:200});
     }
     if (target.endsWith("/zipball/" + sourceCommitSha)) {
-      return new Response(new Uint8Array([1,2,3]), {status:200});
+      return new Response(new Uint8Array([0x50,0x4b,0x03,0x04]), {status:200});
     }
     if (target.includes("www.googleapis.com/upload/drive/v3/files")) {
       const bodyText = await options.body.text();
@@ -515,9 +515,12 @@ test("Google Drive source backups pin the current main commit and use unique nam
         id:"drive-source-backup",
         name:uploadedName,
         mimeType:"application/zip",
-        size:"3",
+        size:"4",
         webViewLink:"https://drive.example.test/file"
       }), {status:200});
+    }
+    if (target.includes("/drive/v3/files/drive-source-backup?alt=media")) {
+      return new Response(new Uint8Array([0x50,0x4b,0x03,0x04]), {status:200});
     }
     throw new Error("Unexpected fetch in source backup test: " + target);
   };
@@ -525,6 +528,9 @@ test("Google Drive source backups pin the current main commit and use unique nam
   try {
     const result = await backup({});
     assert.equal(result.verified, true);
+    assert.equal(result.readbackVerified, true);
+    assert.match(result.sha256, /^[a-f0-9]{64}$/);
+    assert.ok(calls.some(call => call.url.includes("/drive/v3/files/drive-source-backup?alt=media")));
     assert.equal(result.sourceBranch, "main");
     assert.equal(result.sourceCommitSha, sourceCommitSha);
     assert.match(result.name, /^BROASTED_source_.*\.zip$/);
