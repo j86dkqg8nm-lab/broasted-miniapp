@@ -32,8 +32,11 @@ const { saveOrder, getOrder } = new Function(
   saveSource + "\n" + getSource + "; return { saveOrder, getOrder };"
 )();
 const archiveAndDeleteOrders = new Function(
+  "googleDriveArchiveOrders",
   archiveDeleteSource + "; return archiveAndDeleteOrders;"
-)();
+)(async (_env, orders) => ({
+  confirmedOrderIds: orders.map(order => String(order.orderId))
+}));
 
 function makeKv(initial = new Map(), options = {}) {
   const values = new Map(initial);
@@ -578,7 +581,7 @@ test("retention removes all KV copies before deleting the canonical D1 order", a
   };
 
   const result = await archiveAndDeleteOrders({HISTORY_DB:db,PHONE_BOOK:kv}, [
-    {order_id:orderId,telegram_id:"123",order_json:JSON.stringify({orderId})}
+    {order_id:orderId,telegram_id:"123",order_json:JSON.stringify({orderId,status:"completed",items:[{id:"1",name:"Test",qty:1,price:100}]})}
   ]);
 
   assert.equal(result.deleted, 1);
