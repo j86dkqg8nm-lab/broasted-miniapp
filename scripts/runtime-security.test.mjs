@@ -543,6 +543,10 @@ test("Google Drive source backups pin the current main commit and use unique nam
 });
 
 
+test("minute cron does not spend KV writes on an unused heartbeat marker", () => {
+  assert.equal(source.includes('"google-drive:cron-last-run"'), false);
+});
+
 test("server-side staff permissions remain limited to owner and administrator 1141130113", () => {
   const start = source.indexOf("async function handleAdminApi(request, env, pathname)");
   const end = source.indexOf("\nasync function handleTelegramWebhook", start);
