@@ -4407,7 +4407,6 @@ export default {
   async scheduled(controller, env, ctx) {
     if (!env.PHONE_BOOK || !env.BOT_TOKEN) return;
     const now = Date.now();
-    try { await env.PHONE_BOOK.put("google-drive:cron-last-run", JSON.stringify({at:new Date(now).toISOString(), cron:controller?.cron || ""}), {expirationTtl: 7 * 86400}); } catch {}
     await processSourceBackupRequest(env);
     // Keep an off-site Excel snapshot every 15 minutes once the owner has connected Drive.
     if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.HISTORY_DB) {
