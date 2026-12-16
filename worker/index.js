@@ -352,6 +352,12 @@ async function googleDriveSourceBackup(env) {
   if (!archiveResponse.ok) throw new Error("GitHub archive download failed: " + archiveResponse.status);
   const archive = await archiveResponse.arrayBuffer();
   if (!archive.byteLength || archive.byteLength > 20 * 1024 * 1024) throw new Error("Архив исходников пустой или превышает лимит 20 МБ.");
+  const archiveBytes = new Uint8Array(archive);
+  if (archiveBytes[0] !== 0x50 || archiveBytes[1] !== 0x4b) {
+    throw new Error("GitHub вернул файл, который не похож на ZIP-архив исходников.");
+  }
+  const sourceDigest = await crypto.subtle.digest("SHA-256", archive);
+  const sourceSha256 = Array.from(new Uint8Array(sourceDigest), byte => byte.toString(16).padStart(2, "0")).join("");
   const backupTimestamp = new Date().toISOString().replace(/[:.]/g, "-");
   const name = "BROASTED_source_" + backupTimestamp + ".zip";
   const boundary = "broasted_source_" + crypto.randomUUID().replace(/-/g, "");
@@ -378,10 +384,26 @@ async function googleDriveSourceBackup(env) {
     headers: { Authorization: "Bearer " + token }
   });
   const verified = await check.json().catch(() => ({}));
-  if (!check.ok || verified.id !== result.id || verified.name !== name || verified.mimeType !== "application/zip") {
-    throw new Error("Google Drive не подтвердил сохранение ZIP-архива.");
+  if (!check.ok || verified.id !== result.id || verified.name !== name || verified.mimeType !== "application/zip" ||
+      Number(verified.size) !== archive.byteLength) {
+    throw new Error("Google Drive не подтвердил сохранение ZIP-архива и его размер. ID: " + result.id);
   }
-  return { name: verified.name, fileId: verified.id, mimeType: verified.mimeType, sizeBytes: Number(verified.size || archive.byteLength), webViewLink: verified.webViewLink || null, verified: true, sourceBranch: branch, sourceCommitSha };
+  // Metadata alone does not prove that the uploaded backup can be restored.
+  // Download the exact Drive object and compare its SHA-256 with GitHub's ZIP.
+  const readback = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(result.id) + "?alt=media", {
+    headers: { Authorization: "Bearer " + token }
+  });
+  if (!readback.ok) throw new Error("Не удалось скачать ZIP-архив обратно для проверки целостности. ID: " + result.id);
+  const restored = await readback.arrayBuffer();
+  if (restored.byteLength !== archive.byteLength) {
+    throw new Error("Размер ZIP-архива после скачивания из Google Drive не совпадает. ID: " + result.id);
+  }
+  const restoredDigest = await crypto.subtle.digest("SHA-256", restored);
+  const restoredSha256 = Array.from(new Uint8Array(restoredDigest), byte => byte.toString(16).padStart(2, "0")).join("");
+  if (restoredSha256 !== sourceSha256) {
+    throw new Error("Контрольная сумма ZIP-архива Google Drive не совпадает с исходной. ID: " + result.id);
+  }
+  return { name: verified.name, fileId: verified.id, mimeType: verified.mimeType, sizeBytes: Number(verified.size), sha256: sourceSha256, webViewLink: verified.webViewLink || null, verified: true, readbackVerified: true, sourceBranch: branch, sourceCommitSha };
 }
 
 async function googleDriveUploadSaintPetersburgGar(env) {
