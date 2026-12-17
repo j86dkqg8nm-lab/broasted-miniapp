@@ -44,12 +44,15 @@ The repository includes \`scripts/d1-restore.mjs\`. It decrypts a downloaded bac
 
    The \`--sha256\` argument is optional when unavailable; AES-GCM authentication is still mandatory. The tool refuses to overwrite an existing output file.
 5. Create a separate temporary D1 database. Do not use the production database for a drill.
-6. Apply the SQL only to that temporary database:
+6. Apply the SQL only to that temporary database. **Important: the Wrangler command below is a possible operator workflow, but it was not the method used in the successful drill and has not been independently validated for this backup format. Do not treat it as a tested restore procedure.**
 
    \`\`\`sh
    npx wrangler d1 execute BROASTED_RESTORE_DRILL --remote --file=./broasted-restore.sql
    \`\`\`
 
+   The successful 2026-12-17 drill used a temporary, isolated Worker with a binding to the temporary D1 database. The Worker parsed the dump's INSERT statements, converted them to parameterized prepared statements (including large BLOB/image values), and applied them with the D1 \`.batch()\` API. It did not use the Wrangler \`--file\` path. The temporary Worker/helper was removed after the drill; it is not a permanent production endpoint or a maintained restore command.
+
+   If the Wrangler import rejects a statement, pragma, or large value, stop. Do not try the import against production and do not remove SQL pragmas or constraints blindly. Use an isolated restore harness that applies parameterized statements through D1's API and preserve the original dump unchanged.
 7. Verify table names, table/row counts, indexes, \`PRAGMA quick_check\` and \`PRAGMA foreign_key_check\`. Compare the results with the source database's backup metadata.
 8. Record the test date, backup filename, digest, table/row counts, and verification result. Delete the temporary database only after the record is saved.
 9. Securely delete the local plaintext SQL file after the drill. It contains application data.
