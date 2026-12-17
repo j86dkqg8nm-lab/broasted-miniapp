@@ -597,6 +597,16 @@ async function googleDriveBuildD1Sql(env) {
       rowCount++;
     }
   }
+  try {
+    const sequenceRows = await env.HISTORY_DB.prepare("SELECT name, seq FROM sqlite_sequence").all();
+    if ((sequenceRows.results || []).length) {
+      statements.push("DELETE FROM sqlite_sequence;");
+      for (const row of sequenceRows.results) {
+        statements.push("INSERT INTO sqlite_sequence (name, seq) VALUES (" +
+          googleDriveSqlLiteral(row.name) + "," + googleDriveSqlLiteral(row.seq) + ");");
+      }
+    }
+  } catch {}
   for (const item of schema.filter(entry => entry.type !== "table" && entry.sql && !/^sqlite_/i.test(String(entry.name || "")))) {
     statements.push(String(item.sql).replace(/;\s*$/, "") + ";");
   }
@@ -4680,7 +4690,7 @@ export default {
           if ((!Number.isFinite(lastSuccessAt) || now - lastSuccessAt >= 24 * 60 * 60 * 1000) && now - lastAttemptAt >= 60 * 60 * 1000) {
             await env.PHONE_BOOK.put("google-drive:d1-backup-last-attempt", String(now), { expirationTtl: 7 * 86400 });
             try {
-                const backup = await googleDriveD1Backup(env);
+              const backup = await googleDriveD1Backup(env);
               await env.PHONE_BOOK.put("google-drive:d1-backup-last-error", "", { expirationTtl: 60 });
               console.log("BROASTED daily D1 backup verified:", JSON.stringify({
                 name: backup.name, sizeBytes: backup.sizeBytes, tables: backup.tableCount, rows: backup.rowCount,
