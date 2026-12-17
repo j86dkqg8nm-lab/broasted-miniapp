@@ -367,7 +367,7 @@ async function initAdminAccess(){
   toggle.textContent=result.owner?"Панель владельца":result.role==="seller"?"Панель продавца":"Панель администратора";
   const seller=result.role==="seller";
   const canManageStaff=!!result.owner||result.role==="admin";
-  const ownerRoleOption=document.querySelector("#newStaffRole [data-owner-role]");if(ownerRoleOption)ownerRoleOption.hidden=!result.owner;const newRoleSelect=document.getElementById("newStaffRole");if(newRoleSelect)newRoleSelect.value=result.owner?"admin":"seller";
+  const ownerRoleOption=document.querySelector("#newStaffRole [data-owner-role]");if(ownerRoleOption)ownerRoleOption.hidden=!result.owner;const adminRoleOption=document.querySelector("#newStaffRole [data-admin-assign]");if(adminRoleOption)adminRoleOption.hidden=!result.owner;const newRoleSelect=document.getElementById("newStaffRole");if(newRoleSelect)newRoleSelect.value=result.owner?"admin":"seller";
   const canEditLabels=canManageStaff;
   enforceStaffTabAccess(canManageStaff);
   document.getElementById("staffAddControls")?.classList.toggle("hidden",!canManageStaff);
@@ -380,7 +380,7 @@ async function initAdminAccess(){
  }catch(error){currentAdminAccess=null;enforceStaffTabAccess(false);}
 }
 document.getElementById("addAdminTelegramId").onclick=async()=>{
- const input=document.getElementById("adminTelegramIdInput"),labelInput=document.getElementById("adminTelegramLabelInput"),roleInput=document.getElementById("newStaffRole"),telegramId=input.value.trim(),label=labelInput.value.trim(),role=roleInput?.value||"admin";
+ const input=document.getElementById("adminTelegramIdInput"),labelInput=document.getElementById("adminTelegramLabelInput"),roleInput=document.getElementById("newStaffRole"),telegramId=input.value.trim(),label=labelInput.value.trim(),role=currentAdminAccess?.owner?(roleInput?.value||"admin"):"seller";
  if(!telegramId){alert("Введи Telegram ID.");return;}
  try{await adminApi("/api/admin/contacts",{action:"add",telegramId,label,role});input.value="";labelInput.value="";if(roleInput)roleInput.value=currentAdminAccess?.owner?"admin":"seller";await loadAdminContacts();showToast("Доступ добавлен",role==="owner"?"Назначен владелец.":"Сотрудник сможет открыть панель через своего Telegram-бота.");}
  catch(error){alert(error.message||"Не удалось добавить администратора.");}
@@ -438,7 +438,7 @@ async function openLinkedServerOrder(){
    document.getElementById("adminExportControls")?.classList.toggle("hidden",!access.owner);
    const toggle=document.getElementById("toggleAdmin");
    const canManageStaff=!!access.owner||access.role==="admin";
-   const ownerRoleOption=document.querySelector("#newStaffRole [data-owner-role]");if(ownerRoleOption)ownerRoleOption.hidden=!access.owner;const newRoleSelect=document.getElementById("newStaffRole");if(newRoleSelect)newRoleSelect.value=access.owner?"admin":"seller";
+   const ownerRoleOption=document.querySelector("#newStaffRole [data-owner-role]");if(ownerRoleOption)ownerRoleOption.hidden=!access.owner;const adminRoleOption=document.querySelector("#newStaffRole [data-admin-assign]");if(adminRoleOption)adminRoleOption.hidden=!access.owner;const newRoleSelect=document.getElementById("newStaffRole");if(newRoleSelect)newRoleSelect.value=access.owner?"admin":"seller";
    enforceStaffTabAccess(canManageStaff);
    if(toggle){toggle.classList.remove("hidden");toggle.textContent=access.owner?"Панель владельца":access.role==="seller"?"Панель продавца":"Панель администратора";}
    document.getElementById("adminAccessManager")?.classList.toggle("hidden",!canManageStaff);
