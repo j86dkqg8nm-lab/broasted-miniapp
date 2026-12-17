@@ -242,7 +242,7 @@ test("customer status notification remains retryable after Telegram send failure
   const order = {
     orderId: "BR-NOTIFY-RETRY",
     telegramId: "12345",
-    statusHistory: [{ status: "accepted" }]
+    statusHistory: [{ status: "accepted", at: new Date().toISOString() }]
   };
 
   assert.equal(await notifyCustomerStatus({}, order), false);
