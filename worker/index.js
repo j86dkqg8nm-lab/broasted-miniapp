@@ -736,7 +736,9 @@ async function googleDriveD1RestoreDrill(env) {
     .replace("-- BROASTED D1 backup. Encrypted before upload to Google Drive.\n", "")
     .replace("-- Restore only into a separate test database first.\n", "")
     .replace("BEGIN TRANSACTION;\n", "")
-    .replace("COMMIT;\n", "");
+    .replace("COMMIT;\n", "")
+    .replace("PRAGMA foreign_keys=OFF;", "PRAGMA defer_foreign_keys=ON;")
+    .replace("PRAGMA foreign_keys=ON;", "");
   await env.RESTORE_DRILL_DB.exec(restoreSql);
   const tablesResult = await env.RESTORE_DRILL_DB.prepare(
     "SELECT name FROM sqlite_master WHERE type='table' AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY name"
