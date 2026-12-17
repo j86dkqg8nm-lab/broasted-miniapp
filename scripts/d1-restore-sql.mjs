@@ -3,11 +3,13 @@ function stripLeadingComments(input) {
   while(true){if(s.startsWith("--")){const e=s.indexOf("\n");if(e<0)return "";s=s.slice(e+1).trimStart();continue;}if(s.startsWith("/*")){const e=s.indexOf("*/",2);if(e<0)throw new Error("Незакрытый SQL-комментарий.");s=s.slice(e+2).trimStart();continue;}return s;}
 }
 export function splitSqlStatements(sql){
- const src=String(sql),out=[];let start=0,quote=null,line=false,block=false;
+ const src=String(sql),out=[];let start=0,quote=null,line=false,block=false,trigger=false,body=false,depth=0;
  for(let i=0;i<src.length;i++){const c=src[i],n=src[i+1];if(line){if(c==="\n")line=false;continue;}if(block){if(c==="*"&&n==="/"){block=false;i++;}continue;}
  if(quote){if(c===quote){if((quote==="'"||quote==='"')&&n===quote){i++;continue;}quote=null;}else if(c==="\\"&&quote==="'")i++;continue;}
  if(c==="-"&&n==="-"){line=true;i++;continue;}if(c==="/"&&n==="*"){block=true;i++;continue;}if(c==="'"||c==='"'||c==="["){quote=c==="["?"]":c;continue;}
- if(c===";"){const p=src.slice(start,i).trim();if(stripLeadingComments(p))out.push(p);start=i+1;}}
+ if(/[A-Za-z_]/.test(c)&&(i===0||!/[A-Za-z0-9_]/.test(src[i-1]))){let j=i+1;while(j<src.length&&/[A-Za-z0-9_]/.test(src[j]))j++;const word=src.slice(i,j).toUpperCase(),prefix=stripLeadingComments(src.slice(start,j));if(!trigger&&/^CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\b/i.test(prefix))trigger=true;if(trigger){if(word==="BEGIN"){body=true;depth++;}else if(body&&word==="CASE")depth++;else if(body&&word==="END")depth=Math.max(0,depth-1);}i=j-1;continue;}
+ if(c===";"&&!(trigger&&body&&depth>0)){const part=src.slice(start,i).trim();if(stripLeadingComments(part))out.push(part);start=i+1;trigger=false;body=false;depth=0;}
+ }
  if(quote||block)throw new Error("SQL-дамп содержит незакрытую строку или комментарий.");const tail=src.slice(start).trim();if(stripLeadingComments(tail))out.push(tail);return out;
 }
 function splitTopLevel(input){const parts=[];let start=0,depth=0,quote=null;for(let i=0;i<input.length;i++){const c=input[i],n=input[i+1];if(quote){if(c===quote){if((quote==="'"||quote==='"')&&n===quote){i++;continue;}quote=null;}else if(c==="\\"&&quote==="'")i++;continue;}if(c==="'"||c==='"'){quote=c;continue;}if(c==="(")depth++;else if(c===")")depth--;else if(c===","&&depth===0){parts.push(input.slice(start,i).trim());start=i+1;}if(depth<0)throw new Error("Некорректные скобки в SQL INSERT.");}if(quote||depth!==0)throw new Error("Некорректные значения в SQL INSERT.");parts.push(input.slice(start).trim());return parts;}
