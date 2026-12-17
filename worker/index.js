@@ -4392,8 +4392,15 @@ export default {
         return json({ ok: false, error: "Одна из позиций только что стала недоступна или изменился остаток. Обновите меню и повторите заказ." }, 409, allowedOrigin);
       }
     } catch (error) {
-      await releaseIdempotencyClaim();
-      throw error;
+      // Keep the idempotency claim after an ambiguous D1 batch failure. The
+      // transaction may have committed even if the response was lost; a retry
+      // with the same key must discover that order instead of creating a duplicate.
+      console.error("BROASTED order persistence outcome is uncertain; retaining idempotency claim:", String(error?.message || error).slice(0, 180));
+      return json({
+        ok: false,
+        processing: true,
+        error: "Не удалось подтвердить результат сохранения заказа. Не создавайте новый заказ: повторная проверка восстановит результат автоматически."
+      }, 503, allowedOrigin);
     }
 
     await notifyCustomerOrderCreated(env, orderRecord).catch(error =>
