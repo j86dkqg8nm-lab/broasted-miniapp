@@ -68,24 +68,29 @@ test("admin access endpoint denies a request without valid Telegram initData", a
   assert.match(body.error, /доступ|доступа/i);
 });
 
-test("administrators can manage staff while sellers cannot", () => {
+test("staff permissions preserve admin seller-management and add full owners", () => {
   const contactsStart = source.indexOf('if (pathname === "/api/admin/contacts")');
   const contactsEnd = source.indexOf('if (pathname === "/api/admin/stock")', contactsStart);
   assert.ok(contactsStart >= 0 && contactsEnd > contactsStart);
   const contacts = source.slice(contactsStart, contactsEnd);
-  assert.match(contacts, /if \(!access\.allowed \|\| \(!access\.owner && access\.role !== "admin"\)\)/);
-  assert.match(contacts, /if \(!access\.owner && access\.role !== "admin"\)/);
-  assert.doesNotMatch(contacts, /1141130113/);
-  assert.match(contacts, /DELETE FROM admin_telegram_labels WHERE telegram_id = \?/);
-  assert.match(contacts, /DELETE FROM admin_telegram_ids WHERE telegram_id = \?/);
+  assert.match(contacts, /requestedRole !== "seller"/);
+  assert.match(contacts, /!access\.owner && target\.role !== "seller"/);
+  assert.match(contacts, /target\.role !== "seller"/);
+  assert.match(contacts, /role === "owner"/);
+  assert.match(contacts, /Главного владельца нельзя удалить/);
+  assert.match(contacts, /Главного владельца нельзя изменить/);
+  assert.match(source, /const isOwner = Boolean\(row && row\.role === "owner"\)/);
+  assert.match(source, /primaryOwner: !!access\.primaryOwner/);
+  assert.match(source, /owner: item\.role === "owner", primaryOwner: false/);
 
   const frontend = readFileSync(new URL("../app.js", import.meta.url), "utf8");
   assert.doesNotMatch(frontend, /1141130113/);
-  assert.match(frontend, /const canManageStaff=!!result\.owner\|\|result\.role==="admin"/);
-  assert.match(frontend, /const canManageStaff=!!access\.owner\|\|access\.role==="admin"/);
-  assert.match(frontend, /const canEditLabels=!!currentAdminAccess\?\.owner\|\|currentAdminAccess\?\.role==="admin"/);
+  assert.match(frontend, /canManageTarget=!self&&!item\.primaryOwner&&\(isOwner\|\|\(isAdmin&&item\.role==="seller"\)\)/);
+  assert.match(frontend, /item\.role==="owner"\?"Владелец"/);
+  assert.match(frontend, /ownerRoleOption\.hidden=!result\.owner/);
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  assert.match(html, /option value="owner" data-owner-role/);
 });
-
 
 test("admin Telegram role schema is created and safely migrated for existing databases", () => {
   const start = source.indexOf("async function ensureAdminTelegramSchema(env)");
@@ -591,31 +596,28 @@ test("muted admin notification recipients are suppressed without crashing or ret
   assert.match(scheduler, /!order\.adminNotificationSuppressedAt/);
 });
 
-test("administrators can manage staff while sellers cannot", () => {
+test("staff permissions support full owners while admins manage sellers only", () => {
   const start = source.indexOf("async function handleAdminApi(request, env, pathname)");
   const end = source.indexOf("\nasync function handleTelegramWebhook", start);
   assert.ok(start >= 0 && end > start);
   const adminApi = source.slice(start, end);
   assert.ok(adminApi.includes('const sellerAllowedPaths = ["/api/admin/orders", "/api/admin/order", "/api/admin/status", "/api/admin/stoplist", "/api/admin/stock"]'));
-  assert.ok(adminApi.includes('if (!access.allowed || (!access.owner && access.role !== "admin"))'),
-    "the staff API must reject sellers and permit active administrators");
-  const adminOrOwnerOnly = 'if (!access.owner && access.role !== "admin")';
-  assert.ok((adminApi.split(adminOrOwnerOnly).length - 1) >= 4,
-    "add, role, label, and remove actions must each enforce the admin/owner restriction");
-  assert.doesNotMatch(adminApi, /1141130113/,
-    "staff permissions must not depend on a hardcoded Telegram ID");
-  assert.ok(adminApi.includes('const label = (access.owner || access.role === "admin") ?'),
-    "administrators must be able to set a label while adding staff");
-  assert.ok(appSource.includes('currentAdminAccess?.owner||currentAdminAccess?.role==="admin")?\'<button class="chip" type="button" data-remove-admin-id='),
-    "administrators must see the remove control, not only the owner");
+  assert.ok(adminApi.includes('if (!access.allowed || (!access.owner && access.role !== "admin"))'));
+  assert.match(adminApi, /requestedRole !== "seller"/);
+  assert.match(adminApi, /!access\.owner && target\.role !== "seller"/);
+  assert.match(adminApi, /role === "owner"/);
+  assert.match(adminApi, /Главного владельца нельзя удалить/);
+  assert.match(adminApi, /Главного владельца нельзя изменить/);
+  assert.match(source, /const isOwner = Boolean\(row && row\.role === "owner"\)/);
+  assert.match(source, /primaryOwner: !!access\.primaryOwner/);
+  assert.match(adminApi, /owner: item\.role === "owner", primaryOwner: false/);
+  assert.doesNotMatch(adminApi, /1141130113/);
 
-  assert.match(appSource, /const canManageStaff=!!result\.owner\|\|result\.role===\"admin\"/);
-  assert.match(appSource, /const canEditLabels=canManageStaff/);
-  assert.doesNotMatch(appSource, /1141130113/,
-    "the staff UI must use the authenticated role, not a hardcoded Telegram ID");
+  assert.match(appSource, /canManageTarget=!self&&!item\.primaryOwner&&\(isOwner\|\|\(isAdmin&&item\.role==="seller"\)\)/);
+  assert.match(appSource, /item\.role==="owner"\?"Владелец"/);
+  assert.match(appSource, /ownerRoleOption\.hidden=!result\.owner/);
+  assert.doesNotMatch(appSource, /1141130113/);
 });
-
-
 test("new-order burst protection allows normal repeat purchases and caps only new keys per customer", () => {
   assert.match(source, /const MAX_NEW_ORDERS_PER_MINUTE = 20/);
   assert.match(source, /CREATE TABLE IF NOT EXISTS order_creation_limits/);
