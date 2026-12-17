@@ -735,7 +735,7 @@ function googleDriveParseSqlLiteral(value) {
     return bytes;
   }
   if (literal.startsWith("'") && literal.endsWith("'")) return literal.slice(1, -1).replace(/''/g, "'");
-  if (/^[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?$/.test(literal)) {
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(literal)) {
     const number = Number(literal);
     if (!Number.isFinite(number)) throw new Error("Некорректное число в SQL-копии.");
     return number;
@@ -743,7 +743,7 @@ function googleDriveParseSqlLiteral(value) {
   throw new Error("Неподдерживаемое значение в SQL-копии.");
 }
 function googleDriveRestorePreparedStatement(db, statement) {
-  const insert = statement.match(/^INSERT INTO ("(?:""|[^"])+") \\(([\\s\\S]*)\\) VALUES \\(([\\s\\S]*)\\)$/i);
+  const insert = statement.match(/^INSERT INTO ("(?:""|[^"])+") \(([\s\S]*)\) VALUES \(([\s\S]*)\)$/i);
   if (!insert) return db.prepare(statement);
   const unquote = value => {
     const token = value.trim();
