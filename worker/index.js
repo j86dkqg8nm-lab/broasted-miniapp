@@ -801,7 +801,7 @@ async function createDeliveryProof(env, userId, street, house, lat, lon) {
   const bytes = new TextEncoder().encode(JSON.stringify(payload));
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
-  const encoded = btoa(binary).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/g, "");
+  const encoded = btoa(binary);
   const secret = await hmac(new TextEncoder().encode("BROASTED_DELIVERY_ADDRESS_PROOF_V1"), env.BOT_TOKEN);
   const signature = hex(await hmac(secret, encoded));
   return encoded + "." + signature;
@@ -815,8 +815,7 @@ async function verifyDeliveryProof(env, proof, userId, street, house, lat, lon) 
     const secret = await hmac(new TextEncoder().encode("BROASTED_DELIVERY_ADDRESS_PROOF_V1"), env.BOT_TOKEN);
     const expected = hex(await hmac(secret, parts[0]));
     if (!constantTimeEqual(expected, parts[1])) return false;
-    const base64 = parts[0].replace(/-/g, "+").replace(/_/g, "/");
-    const binary = atob(base64 + "=".repeat((4 - base64.length % 4) % 4));
+    const binary = atob(parts[0]);
     const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
     const payload = JSON.parse(new TextDecoder().decode(bytes));
     const now = Math.floor(Date.now() / 1000);
