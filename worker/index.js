@@ -2015,9 +2015,25 @@ async function notifyCustomerStatus(env, order) {
     completed: ["✅ Заказ завершён", order.mode === "delivery" ? "Заказ доставлен. Спасибо, что выбрали BROASTED!" : "Спасибо, что выбрали BROASTED!"],
     cancelled: ["❌ Заказ отменён", "Если у вас есть вопросы, свяжитесь с BROASTED по телефону: +7 (911) 922-63-36."]
   };
+  const maxNotificationAgeMs = 24 * 60 * 60 * 1000;
+  const futureClockSkewMs = 5 * 60 * 1000;
   let changed = false;
   for (const event of order.statusHistory) {
-    if (event.notifiedAt || !labels[event.status]) continue;
+    if (event.notifiedAt || event.notificationSuppressedAt || !labels[event.status]) continue;
+
+    // Never replay legacy/backlogged status messages days later. Missing or invalid
+    // timestamps are treated as stale because their freshness cannot be established.
+    const eventAt = Date.parse(event.at || "");
+    const ageMs = Date.now() - eventAt;
+    if (!Number.isFinite(eventAt) || ageMs > maxNotificationAgeMs || ageMs < -futureClockSkewMs) {
+      event.notificationSuppressedAt = new Date().toISOString();
+      event.notificationSuppressionReason = !Number.isFinite(eventAt)
+        ? "missing_or_invalid_event_time"
+        : ageMs < -futureClockSkewMs ? "event_time_in_future" : "event_too_old";
+      changed = true;
+      continue;
+    }
+
     const [title, description] = labels[event.status];
     const completedMessage = event.status === "completed";
     try {
@@ -2048,7 +2064,9 @@ async function notifyCustomerStatus(env, order) {
     delete event.notificationError;
     await saveOrder(env, order);
   }
-  return order.statusHistory.filter(event => labels[event.status]).every(event => Boolean(event.notifiedAt));
+  if (changed) await saveOrder(env, order);
+  return order.statusHistory.filter(event => labels[event.status])
+    .every(event => Boolean(event.notifiedAt || event.notificationSuppressedAt));
 }
 
 
