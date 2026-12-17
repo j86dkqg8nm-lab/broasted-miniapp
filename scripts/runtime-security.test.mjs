@@ -67,21 +67,24 @@ test("admin access endpoint denies a request without valid Telegram initData", a
   assert.match(body.error, /доступ|доступа/i);
 });
 
-test("only the configured owner can manage staff; former hardcoded staff ID grants no privilege", () => {
+test("administrators can manage staff while sellers cannot", () => {
   const contactsStart = source.indexOf('if (pathname === "/api/admin/contacts")');
   const contactsEnd = source.indexOf('if (pathname === "/api/admin/stock")', contactsStart);
   assert.ok(contactsStart >= 0 && contactsEnd > contactsStart);
   const contacts = source.slice(contactsStart, contactsEnd);
-  assert.match(contacts, /if \(!access\.allowed \|\| !access\.owner\)/);
+  assert.match(contacts, /if \(!access\.allowed \|\| \(!access\.owner && access\.role !== "admin"\)\)/);
+  assert.match(contacts, /if \(!access\.owner && access\.role !== "admin"\)/);
   assert.doesNotMatch(contacts, /1141130113/);
   assert.match(contacts, /DELETE FROM admin_telegram_labels WHERE telegram_id = \?/);
   assert.match(contacts, /DELETE FROM admin_telegram_ids WHERE telegram_id = \?/);
 
   const frontend = readFileSync(new URL("../app.js", import.meta.url), "utf8");
   assert.doesNotMatch(frontend, /1141130113/);
-  assert.match(frontend, /const canManageStaff=!!result\.owner/);
-  assert.match(frontend, /const canManageStaff=!!access\.owner/);
+  assert.match(frontend, /const canManageStaff=!!result\.owner\|\|result\.role==="admin"/);
+  assert.match(frontend, /const canManageStaff=!!access\.owner\|\|access\.role==="admin"/);
+  assert.match(frontend, /const canEditLabels=!!currentAdminAccess\?\.owner\|\|currentAdminAccess\?\.role==="admin"/);
 });
+
 
 test("admin Telegram role schema is created and safely migrated for existing databases", () => {
   const start = source.indexOf("async function ensureAdminTelegramSchema(env)");
