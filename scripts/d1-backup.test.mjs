@@ -77,3 +77,25 @@ test("daily scheduler detects the encrypted OAuth refresh token in D1", () => {
   assert.match(scheduler, /bind\("refresh-token"\)/);
   assert.match(scheduler, /refreshTokenRow \|\| refreshTokenFallback/);
 });
+
+test("restore parser binds large SQL text and preserves commas, semicolons and apostrophes", () => {
+  const identifierStart = worker.indexOf("function googleDriveSqlIdentifier");
+  const parserStart = worker.indexOf("function googleDriveSplitSqlList", identifierStart);
+  const parserEnd = worker.indexOf("async function googleDriveD1RestoreDrill", parserStart);
+  assert.ok(identifierStart >= 0 && parserStart > identifierStart && parserEnd > parserStart);
+  const source = worker.slice(identifierStart, parserEnd) +
+    "\nglobalThis.__restore = { googleDriveSplitSqlStatements, googleDriveRestorePreparedStatement };";
+  const context = vm.createContext({ TextEncoder, ArrayBuffer, Uint8Array });
+  vm.runInContext(source, context);
+  const large = "a,b; O'Reilly ".repeat(12000);
+  const sql = 'INSERT INTO "menu_product_images" ("product_id","image_data","content_type") VALUES (\'1\',\'' + large.replace(/'/g, "''") + '\',\'image/jpeg\')';
+  const statements = context.__restore.googleDriveSplitSqlStatements("-- header\\n" + sql + ";");
+  assert.equal(statements.length, 1);
+  let captured;
+  const db = { prepare(query) { return { bind(...values) { captured = { query, values }; return captured; } }; } };
+  context.__restore.googleDriveRestorePreparedStatement(db, statements[0]);
+  assert.ok(captured.query.length < 100000);
+  assert.equal(captured.values[0], "1");
+  assert.equal(captured.values[1], large);
+  assert.equal(captured.values[2], "image/jpeg");
+});
