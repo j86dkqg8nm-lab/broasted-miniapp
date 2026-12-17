@@ -732,7 +732,11 @@ async function googleDriveD1RestoreDrill(env) {
   if (!sql.includes("-- BROASTED D1 backup.") || !sql.includes("PRAGMA foreign_keys=OFF;") || !sql.includes("COMMIT;")) {
     throw new Error("SQL-дамп не прошёл структурную проверку.");
   }
-  const restoreSql = sql.replace(/^-- BROASTED D1 backup[^\\n]*\\n/, "").replace(/^-- Restore only into a separate test database first\\.\\n/, "").replace(/^BEGIN TRANSACTION;\\s*/m, "").replace(/^COMMIT;\\s*$/m, "");
+  const restoreSql = sql
+    .replace("-- BROASTED D1 backup. Encrypted before upload to Google Drive.\\n", "")
+    .replace("-- Restore only into a separate test database first.\\n", "")
+    .replace("BEGIN TRANSACTION;\\n", "")
+    .replace("COMMIT;\\n", "");
   await env.RESTORE_DRILL_DB.exec(restoreSql);
   const tablesResult = await env.RESTORE_DRILL_DB.prepare(
     "SELECT name FROM sqlite_master WHERE type='table' AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY name"
