@@ -337,7 +337,7 @@ async function loadAdminContacts(){
  const list=document.getElementById("adminContactsList");
  try{
   const result=await adminApi("/api/admin/contacts");
-  const canEditLabels=!!currentAdminAccess?.owner;
+  const canEditLabels=!!currentAdminAccess?.owner||currentAdminAccess?.role==="admin";
    list.innerHTML=result.contacts.length?result.contacts.map(item=>'<div class="row" style="align-items:center;gap:8px;flex-wrap:wrap;padding:9px 0;border-bottom:1px solid var(--line)"><div style="min-width:100px;flex:1"><b>'+safeText(item.label||"Без подписи")+'</b><div class="muted" style="font-size:12px">ID: '+safeText(item.telegramId)+'</div></div>'+(String(item.telegramId)===String(currentAdminAccess?.telegramId||"")?'<span class="muted" style="font-size:12px;padding:8px">'+(item.role==="seller"?"Продавец":"Администратор")+' · ваша должность</span>':(canEditLabels?'<select class="field" data-admin-role="'+safeText(item.telegramId)+'"><option value="admin" '+(item.role!=="seller"?"selected":"")+'>Администратор</option><option value="seller" '+(item.role==="seller"?"selected":"")+'>Продавец</option></select>':'<span class="muted" style="font-size:12px;padding:8px">'+(item.role==="seller"?"Продавец":"Администратор")+'</span>'))+(canEditLabels?'<input class="field" maxlength="40" aria-label="Подпись сотрудника" placeholder="Подпись сотрудника" value="'+safeText(item.label||"")+'" data-admin-label-input="'+safeText(item.telegramId)+'" style="flex:1;min-width:130px"><button class="chip" type="button" data-save-admin-label="'+safeText(item.telegramId)+'">Сохранить подпись</button>':'')+(String(item.telegramId)===String(currentAdminAccess?.telegramId||"")?'<span class="muted" style="font-size:12px;padding:8px">Это вы</span>':(!item.owner&&(currentAdminAccess?.owner)?'<button class="chip" type="button" data-remove-admin-id="'+safeText(item.telegramId)+'" style="color:#ff6675;border-color:#a83242">Удалить</button>':''))+'</div>').join(""):'<p class="muted">Пока никого не добавили.</p>';
  }catch(error){list.innerHTML='<p class="muted">'+safeText(error.message)+'</p>';}
 }
@@ -356,7 +356,7 @@ async function initAdminAccess(){
   toggle.classList.remove("hidden");
   toggle.textContent=result.owner?"Панель владельца":result.role==="seller"?"Панель продавца":"Панель администратора";
   const seller=result.role==="seller";
-  const canManageStaff=!!result.owner;
+  const canManageStaff=!!result.owner||result.role==="admin";
   const canEditLabels=canManageStaff;
   enforceStaffTabAccess(canManageStaff);
   document.getElementById("staffAddControls")?.classList.toggle("hidden",!canManageStaff);
@@ -426,7 +426,7 @@ async function openLinkedServerOrder(){
    currentAdminAccess=access;
    document.getElementById("adminExportControls")?.classList.toggle("hidden",!access.owner);
    const toggle=document.getElementById("toggleAdmin");
-   const canManageStaff=!!access.owner;
+   const canManageStaff=!!access.owner||access.role==="admin";
    enforceStaffTabAccess(canManageStaff);
    if(toggle){toggle.classList.remove("hidden");toggle.textContent=access.owner?"Панель владельца":access.role==="seller"?"Панель продавца":"Панель администратора";}
    document.getElementById("adminAccessManager")?.classList.toggle("hidden",!canManageStaff);
