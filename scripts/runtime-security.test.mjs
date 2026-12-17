@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const source = readFileSync(new URL("../worker/index.js", import.meta.url), "utf8");
+const appSource = readFileSync(new URL("../app.js", import.meta.url), "utf8");
 const encoded = Buffer.from(source, "utf8").toString("base64");
 const workerModule = await import("data:text/javascript;base64," + encoded);
 const worker = workerModule.default;
@@ -590,15 +591,24 @@ test("muted admin notification recipients are suppressed without crashing or ret
   assert.match(scheduler, /!order\.adminNotificationSuppressedAt/);
 });
 
-test("server-side staff permissions remain limited to owner and administrator 1141130113", () => {
+test("administrators can manage staff while sellers cannot", () => {
   const start = source.indexOf("async function handleAdminApi(request, env, pathname)");
   const end = source.indexOf("\nasync function handleTelegramWebhook", start);
   assert.ok(start >= 0 && end > start);
   const adminApi = source.slice(start, end);
   assert.ok(adminApi.includes('const sellerAllowedPaths = ["/api/admin/orders", "/api/admin/order", "/api/admin/status", "/api/admin/stoplist", "/api/admin/stock"]'));
-  assert.ok(adminApi.includes('if (!access.allowed || (!access.owner && String(user.id) !== "1141130113"))'));
-  const ownerOrStaffOnly = 'if (!access.owner && String(user.id) !== "1141130113")';
-  assert.ok((adminApi.split(ownerOrStaffOnly).length - 1)  >= 4, "each staff-management action must enforce the owner/1141130113 restriction");
+  assert.ok(adminApi.includes('if (!access.allowed || (!access.owner && access.role !== "admin"))'),
+    "the staff API must reject sellers and permit active administrators");
+  const adminOrOwnerOnly = 'if (!access.owner && access.role !== "admin")';
+  assert.ok((adminApi.split(adminOrOwnerOnly).length - 1) >= 4,
+    "add, role, label, and remove actions must each enforce the admin/owner restriction");
+  assert.doesNotMatch(adminApi, /1141130113/,
+    "staff permissions must not depend on a hardcoded Telegram ID");
+
+  assert.match(appSource, /const canManageStaff=!!result\.owner\|\|result\.role===\"admin\"/);
+  assert.match(appSource, /const canEditLabels=canManageStaff/);
+  assert.doesNotMatch(appSource, /1141130113/,
+    "the staff UI must use the authenticated role, not a hardcoded Telegram ID");
 });
 
 
