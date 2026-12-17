@@ -12,7 +12,7 @@ const sql = [
   "PRAGMA defer_foreign_keys=ON;",
   "BEGIN TRANSACTION;",
   'CREATE TABLE "sample" (id INTEGER PRIMARY KEY, label TEXT);',
-  'INSERT INTO "sample" ("id","label") VALUES (1,\\'O\\'\\'Reilly, pizza; night\\');',
+  `INSERT INTO "sample" ("id","label") VALUES (1,'O''Reilly, pizza; night');`,
   "COMMIT;",
   ""
 ].join("\n");
@@ -52,7 +52,7 @@ test("rejects a wrong digest and tampered ciphertext", () => {
 
 test("rejects SQL that is not a full D1 restore snapshot", () => {
   assert.throws(() => validateD1RestoreSql("SELECT 1;"), /заголовок/);
-  assert.throws(() => validateD1RestoreSql(sql.replace("PRAGMA defer_foreign_keys=ON;\\n", "")), /внешних ключей/);
+  assert.throws(() => validateD1RestoreSql(sql.replace("PRAGMA defer_foreign_keys=ON;\n", "")), /внешних ключей/);
   assert.throws(() => validateD1RestoreSql(sql + "-- _cf_KV internal table"), /_cf_KV/);
 });
 
