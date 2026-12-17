@@ -4682,8 +4682,9 @@ export default {
     // Daily encrypted full D1 snapshot to the existing Google Drive connection.
     if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.HISTORY_DB && env.PHONE_BOOK) {
       try {
-        const refreshToken = await env.PHONE_BOOK.get("google-drive:refresh-token");
-        if (refreshToken) {
+        const refreshTokenRow = await env.HISTORY_DB.prepare("SELECT 1 AS connected FROM google_drive_oauth WHERE key = ?").bind("refresh-token").first();
+        const refreshTokenFallback = refreshTokenRow ? null : await env.PHONE_BOOK.get("google-drive:refresh-token", "json");
+        if (refreshTokenRow || refreshTokenFallback) {
           const lastSuccessRaw = await env.PHONE_BOOK.get("google-drive:d1-backup-last-success", "json");
           const lastSuccessAt = Date.parse(String(lastSuccessRaw?.at || ""));
           const lastAttemptAt = Number(await env.PHONE_BOOK.get("google-drive:d1-backup-last-attempt") || 0);
