@@ -2789,11 +2789,11 @@ async function handleAdminApi(request, env, pathname) {
     return { status: 200, data: { ok: true, workMode: mode, updatedAt: value.updatedAt } };
   }
   if (pathname === "/api/admin/contacts") {
-    if (!access.allowed || (!access.owner && String(user.id) !== "1141130113")) return { status: 403, data: { ok: false, error: "Управлять персоналом могут только владелец и администратор 1141130113." } };
+    if (!access.allowed || !access.owner) return { status: 403, data: { ok: false, error: "Управлять персоналом может только владелец." } };
     const hasD1 = await ensureAdminTelegramSchema(env);
     if (!hasD1) return { status: 503, data: { ok: false, error: "База списка администраторов недоступна." } };
     if (body.action === "add") {
-      if (!access.owner && String(user.id) !== "1141130113") return { status: 403, data: { ok: false, error: "Добавлять сотрудников могут только владелец и администратор 1141130113." } };
+      if (!access.owner) return { status: 403, data: { ok: false, error: "Добавлять сотрудников может только владелец." } };
       const telegramId = String(body.telegramId || "").trim();
       if (!/^\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Введите корректный Telegram ID." } };
       if (telegramId === String(env.ADMIN_CHAT_ID || "")) return { status: 400, data: { ok: false, error: "Владелец уже имеет полный доступ." } };
@@ -2801,12 +2801,12 @@ async function handleAdminApi(request, env, pathname) {
       await env.HISTORY_DB.prepare(
         "INSERT INTO admin_telegram_ids (telegram_id, added_at, added_by, role) VALUES (?, ?, ?, ?) ON CONFLICT(telegram_id) DO UPDATE SET role = excluded.role"
       ).bind(telegramId, new Date().toISOString(), String(user.id), role).run();
-      const label = (access.owner || String(user.id) === "1141130113") ? String(body.label || "").trim().slice(0, 40) : "";
+      const label = access.owner ? String(body.label || "").trim().slice(0, 40) : "";
       if (label) await env.HISTORY_DB.prepare(
         "INSERT INTO admin_telegram_labels (telegram_id, label, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT(telegram_id) DO UPDATE SET label = excluded.label, updated_at = excluded.updated_at, updated_by = excluded.updated_by"
       ).bind(telegramId, label, new Date().toISOString(), String(user.id)).run();
     } else if (body.action === "role") {
-      if (!access.owner && String(user.id) !== "1141130113") return { status: 403, data: { ok: false, error: "Менять должности могут только владелец и администратор 1141130113." } };
+      if (!access.owner) return { status: 403, data: { ok: false, error: "Менять должности может только владелец." } };
       const telegramId = String(body.telegramId || "").trim();
       const role = body.role === "seller" ? "seller" : body.role === "admin" ? "admin" : "";
       if (!/^\d{5,20}$/.test(telegramId) || !role) return { status: 400, data: { ok: false, error: "Некорректная роль или Telegram ID." } };
@@ -2815,7 +2815,7 @@ async function handleAdminApi(request, env, pathname) {
       if (!exists) return { status: 404, data: { ok: false, error: "Сотрудник не найден." } };
       await env.HISTORY_DB.prepare("UPDATE admin_telegram_ids SET role = ? WHERE telegram_id = ?").bind(role, telegramId).run();
     } else if (body.action === "label") {
-      if (!access.owner && String(user.id) !== "1141130113") return { status: 403, data: { ok: false, error: "Менять подписи могут только владелец и администратор 1141130113." } };
+      if (!access.owner) return { status: 403, data: { ok: false, error: "Менять подписи может только владелец." } };
       const telegramId = String(body.telegramId || "").trim();
       if (!/^\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Некорректный Telegram ID." } };
       const isOwnerAccount = telegramId === String(env.ADMIN_CHAT_ID || "");
@@ -2830,8 +2830,8 @@ async function handleAdminApi(request, env, pathname) {
         await env.HISTORY_DB.prepare("DELETE FROM admin_telegram_labels WHERE telegram_id = ?").bind(telegramId).run();
       }
     } else if (body.action === "remove") {
-      if (!access.owner && String(user.id) !== "1141130113") {
-        return { status: 403, data: { ok: false, error: "Удалять сотрудников могут только владелец и администратор 1141130113." } };
+      if (!access.owner) {
+        return { status: 403, data: { ok: false, error: "Удалять сотрудников может только владелец." } };
       }
       const telegramId = String(body.telegramId || "").trim();
       if (!/^\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Некорректный Telegram ID." } };
