@@ -705,7 +705,7 @@ async function googleDriveD1Backup(env) {
 }
 async function googleDriveD1RestoreDrill(env) {
   if (!env.RESTORE_DRILL_DB) throw new Error("Изолированная тестовая D1 не привязана.");
-  const marker = "BROASTED-D1-BACKUP-V1\\n";
+  const marker = "BROASTED-D1-BACKUP-V1\n";
   const token = await googleDriveAccessToken(env);
   const last = await env.PHONE_BOOK.get("google-drive:d1-backup-last-success", "json");
   if (!last?.fileId || !last?.sha256 || !last?.verified) throw new Error("Нет подтверждённой копии для восстановления.");
@@ -732,7 +732,7 @@ async function googleDriveD1RestoreDrill(env) {
   if (!sql.includes("-- BROASTED D1 backup.") || !sql.includes("PRAGMA foreign_keys=OFF;") || !sql.includes("COMMIT;")) {
     throw new Error("SQL-дамп не прошёл структурную проверку.");
   }
-  const restoreSql = sql.replace(/^BEGIN TRANSACTION;\\s*/m, "").replace(/^COMMIT;\\s*$/m, "");
+  const restoreSql = sql.replace(/^BEGIN TRANSACTION;\s*/m, "").replace(/^COMMIT;\s*$/m, "");
   await env.RESTORE_DRILL_DB.exec(restoreSql);
   const tablesResult = await env.RESTORE_DRILL_DB.prepare(
     "SELECT name FROM sqlite_master WHERE type='table' AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY name"
