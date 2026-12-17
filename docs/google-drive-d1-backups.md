@@ -88,7 +88,7 @@ The repository includes an offline decryptor and a separate, authenticated resto
 
 ### Important safety limits
 
-- **Never bind this utility Worker to the production D1 database.** The configuration contains a conspicuous placeholder database ID and must be pointed at a newly created temporary database.
+- **Never bind this utility Worker to the production D1 database.** The configuration contains a conspicuous placeholder database ID; the local apply tool refuses both the placeholder and the known production D1 ID, and the Worker accepts only the `BROASTED_RESTORE_DRILL` target name. Point it at a newly created temporary database.
 - The utility refuses a non-empty database. If any restore phase fails, the target may contain a partial restore: delete and recreate that temporary database before retrying. Do not retry into the partially restored target.
 - The current runner intentionally rejects dumps containing more than 999 INSERT operations rather than splitting related rows across separate transactions. This preserves deferred foreign-key checking in one D1 batch. Increase this only with a tested transaction strategy.
 - The runner uses D1 prepared statements and \`batch()\`; it does not use Wrangler's unverified \`d1 execute --file\` import path.
