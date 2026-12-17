@@ -77,3 +77,27 @@ test("daily scheduler detects the encrypted OAuth refresh token in D1", () => {
   assert.match(scheduler, /bind\("refresh-token"\)/);
   assert.match(scheduler, /refreshTokenRow \|\| refreshTokenFallback/);
 });
+
+test("D1 restore dump defers foreign-key checks inside the import transaction", async () => {
+  const { googleDriveBuildD1Sql } = loadSqlHelpers();
+  const env = {
+    HISTORY_DB: {
+      prepare(sql) {
+        return {
+          async all() {
+            if (sql.includes("sqlite_master")) return { results: [
+              { type: "table", name: "parent", sql: 'CREATE TABLE "parent" (id INTEGER PRIMARY KEY)' },
+              { type: "table", name: "child", sql: 'CREATE TABLE "child" (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id))' }
+            ] };
+            if (sql === 'SELECT * FROM "parent"') return { results: [{id:1}] };
+            if (sql === 'SELECT * FROM "child"') return { results: [{id:2,parent_id:1}] };
+            throw new Error("Unexpected SQL: " + sql);
+          }
+        };
+      }
+    }
+  };
+  const result = await googleDriveBuildD1Sql(env);
+  assert.match(result.sql, /PRAGMA defer_foreign_keys=ON;/);
+  assert.doesNotMatch(result.sql, /PRAGMA foreign_keys=/);
+});
