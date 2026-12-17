@@ -3079,8 +3079,9 @@ async function handleAdminApi(request, env, pathname) {
       const telegramId = String(body.telegramId || "").trim();
       if (!/^\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Некорректный Telegram ID." } };
       const isPrimaryOwner = telegramId === String(env.ADMIN_CHAT_ID || "");
-      const exists = isPrimaryOwner ? true : await env.HISTORY_DB.prepare("SELECT telegram_id FROM admin_telegram_ids WHERE telegram_id = ?").bind(telegramId).first();
-      if (!exists) return { status: 404, data: { ok: false, error: "Сотрудник не найден в списке доступа." } };
+      const target = isPrimaryOwner ? { role: "owner" } : await env.HISTORY_DB.prepare("SELECT role FROM admin_telegram_ids WHERE telegram_id = ?").bind(telegramId).first();
+      if (!target) return { status: 404, data: { ok: false, error: "Сотрудник не найден в списке доступа." } };
+      if (!access.owner && target.role !== "seller") return { status: 403, data: { ok: false, error: "Администратор может изменять подписи только продавцов." } };
       const label = String(body.label || "").trim().slice(0, 40);
       if (label) {
         await env.HISTORY_DB.prepare(

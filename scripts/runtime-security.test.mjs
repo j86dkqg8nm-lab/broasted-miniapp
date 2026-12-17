@@ -76,6 +76,8 @@ test("staff permissions preserve admin seller-management and add full owners", (
   assert.match(contacts, /requestedRole !== "seller"/);
   assert.match(contacts, /!access\.owner && target\.role !== "seller"/);
   assert.match(contacts, /target\.role !== "seller"/);
+  assert.match(contacts, /Администратор может изменять подписи только продавцов/);
+  assert.match(contacts, /const target = isPrimaryOwner \? \{ role: "owner" \}/);
   assert.match(contacts, /role === "owner"/);
   assert.match(contacts, /Главного владельца нельзя удалить/);
   assert.match(contacts, /Главного владельца нельзя изменить/);
