@@ -74,7 +74,7 @@ test("staff permissions preserve admin seller-management and add full owners", (
   assert.ok(contactsStart >= 0 && contactsEnd > contactsStart);
   const contacts = source.slice(contactsStart, contactsEnd);
   assert.match(contacts, /requestedRole !== "seller"/);
-  assert.match(contacts, /access\.owner && target\.role !== "seller"/);
+  assert.match(contacts, /!access\.owner && target\.role !== "seller"/);
   assert.match(contacts, /target\.role !== "seller"/);
   assert.match(contacts, /role === "owner"/);
   assert.match(contacts, /Главного владельца нельзя удалить/);
