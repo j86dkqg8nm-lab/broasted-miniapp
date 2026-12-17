@@ -1105,3 +1105,53 @@ test("delivery checkout requires the server-issued proof returned by both addres
   assert.match(appSource, /deliveryProof:selectedDeliveryProof/);
   assert.match(appSource, /selectedDeliveryProof=String\(data\.proof\|\|""\)/);
 });
+
+
+test("order persistence falls back to KV when D1 is temporarily unavailable", async () => {
+  const start = source.indexOf("async function saveOrder(env, order, expectedStatus = null)");
+  const end = source.indexOf("\n\n// Merge initial Telegram", start);
+  assert.ok(start >= 0 && end > start);
+  const helper = new Function(source.slice(start, end) + "; return saveOrder;")();
+  const writes = [];
+  const order = { orderId: "BR-D1-OUTAGE", status: "pending", total: 250 };
+  const saved = await helper({
+    HISTORY_DB: { prepare() { throw new Error("D1 temporarily unavailable"); } },
+    PHONE_BOOK: {
+      async put(key, value, options) { writes.push({ key, value: JSON.parse(value), options }); },
+      async delete() {}
+    }
+  }, order);
+  assert.equal(saved, true);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].key, "order-fallback:BR-D1-OUTAGE");
+  assert.equal(writes[0].value.orderId, "BR-D1-OUTAGE");
+  assert.ok(Number.isFinite(Date.parse(writes[0].value._storageUpdatedAt)));
+});
+
+test("conditional order status updates never fall back to an unconditional KV write", async () => {
+  const start = source.indexOf("async function saveOrder(env, order, expectedStatus = null)");
+  const end = source.indexOf("\n\n// Merge initial Telegram", start);
+  const helper = new Function(source.slice(start, end) + "; return saveOrder;")();
+  let kvWrites = 0;
+  await assert.rejects(
+    helper({
+      HISTORY_DB: { prepare() { throw new Error("D1 temporarily unavailable"); } },
+      PHONE_BOOK: { async put() { kvWrites++; }, async delete() {} }
+    }, { orderId: "BR-STATUS-OUTAGE", status: "accepted" }, "pending"),
+    /Conditional status update requires D1 availability/
+  );
+  assert.equal(kvWrites, 0);
+});
+
+test("order persistence reports failure when both D1 and KV are unavailable", async () => {
+  const start = source.indexOf("async function saveOrder(env, order, expectedStatus = null)");
+  const end = source.indexOf("\n\n// Merge initial Telegram", start);
+  const helper = new Function(source.slice(start, end) + "; return saveOrder;")();
+  await assert.rejects(
+    helper({
+      HISTORY_DB: { prepare() { throw new Error("D1 unavailable"); } },
+      PHONE_BOOK: { async put() { throw new Error("KV unavailable"); }, async delete() {} }
+    }, { orderId: "BR-BOTH-STORES-DOWN", status: "pending" }),
+    /Не удалось сохранить заказ ни в основном, ни в резервном хранилище/
+  );
+});
