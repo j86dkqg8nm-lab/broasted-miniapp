@@ -367,7 +367,7 @@ async function initAdminAccess(){
   toggle.textContent=result.owner?"Панель владельца":result.role==="seller"?"Панель продавца":"Панель администратора";
   const seller=result.role==="seller";
   const canManageStaff=!!result.owner||result.role==="admin";
-  const ownerRoleOption=document.querySelector("#newStaffRole [data-owner-role]");if(ownerRoleOption)ownerRoleOption.hidden=!result.owner;
+  const ownerRoleOption=document.querySelector("#newStaffRole [data-owner-role]");if(ownerRoleOption)ownerRoleOption.hidden=!result.owner;const newRoleSelect=document.getElementById("newStaffRole");if(newRoleSelect)newRoleSelect.value=result.owner?"admin":"seller";
   const canEditLabels=canManageStaff;
   enforceStaffTabAccess(canManageStaff);
   document.getElementById("staffAddControls")?.classList.toggle("hidden",!canManageStaff);
@@ -438,7 +438,7 @@ async function openLinkedServerOrder(){
    document.getElementById("adminExportControls")?.classList.toggle("hidden",!access.owner);
    const toggle=document.getElementById("toggleAdmin");
    const canManageStaff=!!access.owner||access.role==="admin";
-   const ownerRoleOption=document.querySelector("#newStaffRole [data-owner-role]");if(ownerRoleOption)ownerRoleOption.hidden=!access.owner;
+   const ownerRoleOption=document.querySelector("#newStaffRole [data-owner-role]");if(ownerRoleOption)ownerRoleOption.hidden=!access.owner;const newRoleSelect=document.getElementById("newStaffRole");if(newRoleSelect)newRoleSelect.value=access.owner?"admin":"seller";
    enforceStaffTabAccess(canManageStaff);
    if(toggle){toggle.classList.remove("hidden");toggle.textContent=access.owner?"Панель владельца":access.role==="seller"?"Панель продавца":"Панель администратора";}
    document.getElementById("adminAccessManager")?.classList.toggle("hidden",!canManageStaff);
