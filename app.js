@@ -382,7 +382,7 @@ async function initAdminAccess(){
 document.getElementById("addAdminTelegramId").onclick=async()=>{
  const input=document.getElementById("adminTelegramIdInput"),labelInput=document.getElementById("adminTelegramLabelInput"),roleInput=document.getElementById("newStaffRole"),telegramId=input.value.trim(),label=labelInput.value.trim(),role=roleInput?.value||"admin";
  if(!telegramId){alert("Введи Telegram ID.");return;}
- try{await adminApi("/api/admin/contacts",{action:"add",telegramId,label,role});input.value="";labelInput.value="";if(roleInput)roleInput.value=currentAdminAccess?.owner?"owner":"seller";await loadAdminContacts();showToast("Доступ добавлен",role==="owner"?"Назначен владелец.":"Сотрудник сможет открыть панель через своего Telegram-бота.");}
+ try{await adminApi("/api/admin/contacts",{action:"add",telegramId,label,role});input.value="";labelInput.value="";if(roleInput)roleInput.value=currentAdminAccess?.owner?"admin":"seller";await loadAdminContacts();showToast("Доступ добавлен",role==="owner"?"Назначен владелец.":"Сотрудник сможет открыть панель через своего Telegram-бота.");}
  catch(error){alert(error.message||"Не удалось добавить администратора.");}
 };
 document.getElementById("adminContactsList").addEventListener("change",async event=>{
