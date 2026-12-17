@@ -703,6 +703,56 @@ async function googleDriveD1Backup(env) {
   }), { expirationTtl: 60 * 60 * 24 * 90 });
   return result;
 }
+async function googleDriveD1RestoreDrill(env) {
+  if (!env.RESTORE_DRILL_DB) throw new Error("Изолированная тестовая D1 не привязана.");
+  const marker = "BROASTED-D1-BACKUP-V1\\n";
+  const token = await googleDriveAccessToken(env);
+  const last = await env.PHONE_BOOK.get("google-drive:d1-backup-last-success", "json");
+  if (!last?.fileId || !last?.sha256 || !last?.verified) throw new Error("Нет подтверждённой копии для восстановления.");
+  const response = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(last.fileId) + "?alt=media", {
+    headers: { Authorization: "Bearer " + token }
+  });
+  if (!response.ok) throw new Error("Не удалось скачать копию с Google Drive (" + response.status + ").");
+  const encrypted = new Uint8Array(await response.arrayBuffer());
+  const digest = await crypto.subtle.digest("SHA-256", encrypted);
+  const sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  if (sha256 !== last.sha256) throw new Error("SHA-256 скачанной копии не совпадает с реестром.");
+  const header = new TextEncoder().encode(marker);
+  if (encrypted.byteLength <= header.byteLength + 28 || !header.every((value, index) => encrypted[index] === value)) {
+    throw new Error("Формат зашифрованной копии не распознан.");
+  }
+  const iv = encrypted.slice(header.byteLength, header.byteLength + 12);
+  const ciphertext = encrypted.slice(header.byteLength + 12);
+  const keyMaterial = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(
+    "BROASTED-D1-BACKUP-V1|" + env.GOOGLE_CLIENT_SECRET + "|" + env.BOT_TOKEN
+  ));
+  const key = await crypto.subtle.importKey("raw", keyMaterial, { name: "AES-GCM" }, false, ["decrypt"]);
+  const compressed = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertext);
+  const sql = await new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+  if (!sql.includes("-- BROASTED D1 backup.") || !sql.includes("PRAGMA foreign_keys=OFF;") || !sql.includes("COMMIT;")) {
+    throw new Error("SQL-дамп не прошёл структурную проверку.");
+  }
+  const restoreSql = sql.replace(/^BEGIN TRANSACTION;\\s*/m, "").replace(/^COMMIT;\\s*$/m, "");
+  await env.RESTORE_DRILL_DB.exec(restoreSql);
+  const tablesResult = await env.RESTORE_DRILL_DB.prepare(
+    "SELECT name FROM sqlite_master WHERE type='table' AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY name"
+  ).all();
+  const tables = (tablesResult.results || []).map(row => String(row.name));
+  let rowCount = 0;
+  const counts = {};
+  for (const table of tables) {
+    const row = await env.RESTORE_DRILL_DB.prepare("SELECT COUNT(*) AS n FROM " + googleDriveSqlIdentifier(table)).first();
+    counts[table] = Number(row?.n || 0);
+    rowCount += counts[table];
+  }
+  const integrity = await env.RESTORE_DRILL_DB.prepare("PRAGMA integrity_check").all();
+  const integrityOk = (integrity.results || []).length === 1 && String(integrity.results[0].integrity_check || "").toLowerCase() === "ok";
+  const foreignKeys = await env.RESTORE_DRILL_DB.prepare("PRAGMA foreign_key_check").all();
+  const foreignKeyErrors = (foreignKeys.results || []).length;
+  const verified = integrityOk && foreignKeyErrors === 0 && tables.length === Number(last.tableCount) && rowCount === Number(last.rowCount);
+  if (!verified) throw new Error("Восстановление завершилось, но проверки не совпали: tables=" + tables.length + ", rows=" + rowCount + ", integrity=" + integrityOk + ", foreignKeyErrors=" + foreignKeyErrors + ".");
+  return { verified: true, sourceFile: last.name, sha256, tableCount: tables.length, rowCount, integrity: "ok", foreignKeyErrors, counts };
+}
 async function googleDriveNotifyD1BackupFailure(env, error) {
   const day = new Date().toISOString().slice(0, 10);
   const notifiedKey = "google-drive:d1-backup-error-notified";
@@ -4679,6 +4729,18 @@ export default {
     if (!env.PHONE_BOOK || !env.BOT_TOKEN) return;
     const now = Date.now();
     await processSourceBackupRequest(env);
+    // One-shot isolated restore drill, explicitly armed through KV; never targets production D1.
+    if (env.RESTORE_DRILL_DB && await env.PHONE_BOOK.get("google-drive:restore-drill-request") === "run") {
+      await env.PHONE_BOOK.put("google-drive:restore-drill-request", "running", { expirationTtl: 3600 });
+      try {
+        const drill = await googleDriveD1RestoreDrill(env);
+        await env.PHONE_BOOK.put("google-drive:restore-drill-result", JSON.stringify({ at: new Date().toISOString(), ...drill }), { expirationTtl: 30 * 86400 });
+      } catch (error) {
+        await env.PHONE_BOOK.put("google-drive:restore-drill-result", JSON.stringify({ at: new Date().toISOString(), verified: false, error: String(error?.message || error).slice(0, 500) }), { expirationTtl: 30 * 86400 });
+      } finally {
+        await env.PHONE_BOOK.delete("google-drive:restore-drill-request");
+      }
+    }
     // Daily encrypted full D1 snapshot to the existing Google Drive connection.
     if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.HISTORY_DB && env.PHONE_BOOK) {
       try {
