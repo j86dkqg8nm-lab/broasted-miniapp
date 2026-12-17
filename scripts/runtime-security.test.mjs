@@ -1155,3 +1155,17 @@ test("order persistence reports failure when both D1 and KV are unavailable", as
     /Не удалось сохранить заказ ни в основном, ни в резервном хранилище/
   );
 });
+
+
+test("ambiguous D1 checkout failures retain the idempotency claim to prevent duplicate orders", () => {
+  const checkoutStart = source.indexOf('const stockToReserve = Object.entries(requestedQuantities)');
+  const checkoutEnd = source.indexOf("await notifyCustomerOrderCreated(env, orderRecord)", checkoutStart);
+  assert.ok(checkoutStart >= 0 && checkoutEnd > checkoutStart);
+  const checkout = source.slice(checkoutStart, checkoutEnd);
+  const persistenceCatch = checkout.slice(checkout.indexOf("} catch (error) {"));
+  assert.match(persistenceCatch, /retaining idempotency claim/i);
+  assert.match(persistenceCatch, /processing: true/);
+  assert.match(persistenceCatch, /}, 503, allowedOrigin/);
+  assert.doesNotMatch(persistenceCatch, /releaseIdempotencyClaim\(\)/);
+  assert.match(checkout, /localStorage|idempotencyKey/);
+});
