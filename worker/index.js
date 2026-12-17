@@ -786,6 +786,53 @@ function constantTimeEqual(left, right) {
   return difference === 0;
 }
 
+async function createDeliveryProof(env, userId, street, house, lat, lon) {
+  const latitude = Number(lat), longitude = Number(lon);
+  const normalizedStreet = String(street || "").trim();
+  const normalizedHouse = String(house || "").trim();
+  if (!env?.BOT_TOKEN || !userId || !normalizedStreet || !normalizedHouse ||
+      !Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+    throw new Error("Cannot create delivery address proof");
+  }
+  const payload = {
+    v: 1, uid: String(userId), street: normalizedStreet, house: normalizedHouse,
+    lat: latitude, lon: longitude, exp: Math.floor(Date.now() / 1000) + 600
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  const encoded = btoa(binary).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/g, "");
+  const secret = await hmac(new TextEncoder().encode("BROASTED_DELIVERY_ADDRESS_PROOF_V1"), env.BOT_TOKEN);
+  const signature = hex(await hmac(secret, encoded));
+  return encoded + "." + signature;
+}
+
+async function verifyDeliveryProof(env, proof, userId, street, house, lat, lon) {
+  try {
+    if (!env?.BOT_TOKEN || !userId || typeof proof !== "string") return false;
+    const parts = proof.split(".");
+    if (parts.length !== 2 || !/^[a-f0-9]{64}$/i.test(parts[1])) return false;
+    const secret = await hmac(new TextEncoder().encode("BROASTED_DELIVERY_ADDRESS_PROOF_V1"), env.BOT_TOKEN);
+    const expected = hex(await hmac(secret, parts[0]));
+    if (!constantTimeEqual(expected, parts[1])) return false;
+    const base64 = parts[0].replace(/-/g, "+").replace(/_/g, "/");
+    const binary = atob(base64 + "=".repeat((4 - base64.length % 4) % 4));
+    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+    const payload = JSON.parse(new TextDecoder().decode(bytes));
+    const now = Math.floor(Date.now() / 1000);
+    return payload?.v === 1 &&
+      String(payload.uid) === String(userId) &&
+      String(payload.street) === String(street || "").trim() &&
+      String(payload.house) === String(house || "").trim() &&
+      Number.isFinite(Number(payload.lat)) && Number.isFinite(Number(payload.lon)) &&
+      Math.abs(Number(payload.lat) - Number(lat)) <= 1e-7 &&
+      Math.abs(Number(payload.lon) - Number(lon)) <= 1e-7 &&
+      Number(payload.exp) >= now && Number(payload.exp) <= now + 660;
+  } catch {
+    return false;
+  }
+}
+
 function hasBotBearer(request, env) {
   return Boolean(env.BOT_TOKEN) &&
     constantTimeEqual(request.headers.get("Authorization") || "", "Bearer " + env.BOT_TOKEN);
@@ -3478,7 +3525,8 @@ export default {
         if(!validZones.some(zone=>deliveryPointInGeometry(point,zone?.geometry||zone))) {
           return json({ok:false,verified:false,insideZone:false,error:"Этот дом существует, но находится за пределами зоны доставки.",matchedAddress:verified.matchedAddress},422,allowedOrigin);
         }
-        return json({ok:true,verified:true,insideZone:true,street:verified.street,house:verified.house,point:verified.point,matchedAddress:verified.matchedAddress},200,allowedOrigin);
+        const proof = await createDeliveryProof(env, user.id, verified.street, verified.house, verified.point.lat, verified.point.lon);
+        return json({ok:true,verified:true,insideZone:true,street:verified.street,house:verified.house,point:verified.point,matchedAddress:verified.matchedAddress,proof},200,allowedOrigin);
       } catch(error) {
         const status=Number(error?.status)||503;
         return json({ok:false,verified:false,error:error?.message||"Не удалось подтвердить адрес."},status,allowedOrigin);
@@ -3545,7 +3593,8 @@ export default {
         if (locality && !locality.includes("санкт") && !locality.includes("петербург")) {
           return json({ok:false,verified:false,insideZone:true,error:"Выбранный адрес не относится к Санкт-Петербургу."},422,allowedOrigin);
         }
-        return json({ok:true,verified:true,insideZone:true,street,house,point:{lat,lon},matchedAddress:String(payload.display_name || (street+", "+house))},200,allowedOrigin);
+        const proof = await createDeliveryProof(env, user.id, street, house, lat, lon);
+        return json({ok:true,verified:true,insideZone:true,street,house,point:{lat,lon},matchedAddress:String(payload.display_name || (street+", "+house)),proof},200,allowedOrigin);
       } catch (error) {
         const detail = String(error?.message || error || "Unknown error").replace(/[\\r\\n]/g," ").slice(0,140);
         console.error("BROASTED map address verification failed at",verificationStage+":",detail);
@@ -4119,6 +4168,8 @@ export default {
       const point = [lon, lat];
       const inside = validZones.some(zone => deliveryPointInGeometry(point, zone?.geometry || zone));
       if (!inside) return json({ ok: false, error: "Этот адрес находится за пределами зоны доставки." }, 422, allowedOrigin);
+      const validAddressProof = await verifyDeliveryProof(env, input.deliveryProof, user.id, street, house, lat, lon);
+      if (!validAddressProof) return json({ ok: false, error: "Повторно подтвердите адрес на карте. Проверка адреса устарела или не совпадает с выбранным домом." }, 422, allowedOrigin);
       deliveryPoint = { lat, lon };
       const corpus = String(input.corpus || "").trim().slice(0, 24);
       const structure = String(input.structure || "").trim().slice(0, 24);
