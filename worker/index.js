@@ -610,7 +610,7 @@ async function googleDriveBuildD1Sql(env) {
   for (const item of schema.filter(entry => entry.type !== "table" && entry.sql && !/^sqlite_/i.test(String(entry.name || "")))) {
     statements.push(String(item.sql).replace(/;\s*$/, "") + ";");
   }
-  statements.push("COMMIT;", "PRAGMA foreign_keys=ON;");
+  statements.push("COMMIT;");
   const sql = statements.join("\n") + "\n";
   const bytes = new TextEncoder().encode(sql);
   if (!bytes.byteLength || bytes.byteLength > 12 * 1024 * 1024) {
