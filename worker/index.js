@@ -764,7 +764,7 @@ async function googleDriveD1RestoreDrill(env) {
   if (!statements.length) throw new Error("SQL-дамп не содержит команд восстановления.");
   await env.RESTORE_DRILL_DB.batch(statements.map(statement => env.RESTORE_DRILL_DB.prepare(statement)));
   const tablesResult = await env.RESTORE_DRILL_DB.prepare(
-    "SELECT name FROM sqlite_master WHERE type='table' AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY name"
+    "SELECT name FROM sqlite_master WHERE type='table' AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name <> '_cf_KV' ORDER BY name"
   ).all();
   const tables = (tablesResult.results || []).map(row => String(row.name));
   let rowCount = 0;
