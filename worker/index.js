@@ -703,6 +703,60 @@ async function googleDriveD1Backup(env) {
   }), { expirationTtl: 60 * 60 * 24 * 90 });
   return result;
 }
+function googleDriveSplitSqlList(value) {
+  const parts = [];
+  let part = "", quote = "";
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i], next = value[i + 1];
+    if (quote) {
+      part += ch;
+      if (ch === quote) {
+        if (next === quote) { part += next; i++; }
+        else quote = "";
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") { quote = ch; part += ch; continue; }
+    if (ch === "[") { quote = "]"; part += ch; continue; }
+    if (ch === ",") { parts.push(part.trim()); part = ""; continue; }
+    part += ch;
+  }
+  if (part.trim()) parts.push(part.trim());
+  return parts;
+}
+function googleDriveParseSqlLiteral(value) {
+  const literal = value.trim();
+  if (/^NULL$/i.test(literal)) return null;
+  const blob = literal.match(/^X'([0-9a-f]*)'$/i);
+  if (blob) {
+    if (blob[1].length % 2) throw new Error("Некорректный BLOB в SQL-копии.");
+    const bytes = new Uint8Array(blob[1].length / 2);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(blob[1].slice(i * 2, i * 2 + 2), 16);
+    return bytes;
+  }
+  if (literal.startsWith("'") && literal.endsWith("'")) return literal.slice(1, -1).replace(/''/g, "'");
+  if (/^[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?$/.test(literal)) {
+    const number = Number(literal);
+    if (!Number.isFinite(number)) throw new Error("Некорректное число в SQL-копии.");
+    return number;
+  }
+  throw new Error("Неподдерживаемое значение в SQL-копии.");
+}
+function googleDriveRestorePreparedStatement(db, statement) {
+  const insert = statement.match(/^INSERT INTO ("(?:""|[^"])+") \\(([\\s\\S]*)\\) VALUES \\(([\\s\\S]*)\\)$/i);
+  if (!insert) return db.prepare(statement);
+  const unquote = value => {
+    const token = value.trim();
+    if (!token.startsWith('"') || !token.endsWith('"')) throw new Error("Некорректное имя столбца в SQL-копии.");
+    return token.slice(1, -1).replace(/""/g, '"');
+  };
+  const table = unquote(insert[1]);
+  const columns = googleDriveSplitSqlList(insert[2]).map(unquote);
+  const values = googleDriveSplitSqlList(insert[3]).map(googleDriveParseSqlLiteral);
+  if (!columns.length || columns.length !== values.length || columns.length > 100) throw new Error("Число значений в SQL-копии не совпадает с числом столбцов.");
+  const sql = "INSERT INTO " + googleDriveSqlIdentifier(table) + " (" + columns.map(googleDriveSqlIdentifier).join(",") + ") VALUES (" + columns.map(() => "?").join(",") + ")";
+  return db.prepare(sql).bind(...values);
+}
 function googleDriveSplitSqlStatements(sql) {
   const statements = [];
   let statement = "", quote = "", lineComment = false, blockComment = false;
@@ -762,7 +816,7 @@ async function googleDriveD1RestoreDrill(env) {
   );
   statements.unshift("PRAGMA defer_foreign_keys=ON");
   if (!statements.length) throw new Error("SQL-дамп не содержит команд восстановления.");
-  await env.RESTORE_DRILL_DB.batch(statements.map(statement => env.RESTORE_DRILL_DB.prepare(statement)));
+  await env.RESTORE_DRILL_DB.batch(statements.map(statement => googleDriveRestorePreparedStatement(env.RESTORE_DRILL_DB, statement)));
   const tablesResult = await env.RESTORE_DRILL_DB.prepare(
     "SELECT name FROM sqlite_master WHERE type='table' AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name <> '_cf_KV' ORDER BY name"
   ).all();
