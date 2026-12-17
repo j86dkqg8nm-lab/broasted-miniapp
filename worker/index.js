@@ -703,6 +703,31 @@ async function googleDriveD1Backup(env) {
   }), { expirationTtl: 60 * 60 * 24 * 90 });
   return result;
 }
+function googleDriveSplitSqlStatements(sql) {
+  const statements = [];
+  let statement = "", quote = "", lineComment = false, blockComment = false;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i], next = sql[i + 1];
+    if (lineComment) { if (ch === "\n") { lineComment = false; statement += "\n"; } continue; }
+    if (blockComment) { if (ch === "*" && next === "/") { blockComment = false; i++; } continue; }
+    if (quote) {
+      statement += ch;
+      if (ch === quote) {
+        if (next === quote) { statement += next; i++; }
+        else quote = "";
+      }
+      continue;
+    }
+    if (ch === "-" && next === "-") { lineComment = true; i++; continue; }
+    if (ch === "/" && next === "*") { blockComment = true; i++; continue; }
+    if (ch === "'" || ch === '"' || ch === "`") { quote = ch; statement += ch; continue; }
+    if (ch === "[") { quote = "]"; statement += ch; continue; }
+    if (ch === ";") { if (statement.trim()) statements.push(statement.trim()); statement = ""; continue; }
+    statement += ch;
+  }
+  if (statement.trim()) statements.push(statement.trim());
+  return statements;
+}
 async function googleDriveD1RestoreDrill(env) {
   if (!env.RESTORE_DRILL_DB) throw new Error("Изолированная тестовая D1 не привязана.");
   const marker = "BROASTED-D1-BACKUP-V1\n";
@@ -732,14 +757,12 @@ async function googleDriveD1RestoreDrill(env) {
   if (!sql.includes("-- BROASTED D1 backup.") || !sql.includes("PRAGMA foreign_keys=OFF;") || !sql.includes("COMMIT;")) {
     throw new Error("SQL-дамп не прошёл структурную проверку.");
   }
-  const restoreSql = sql
-    .replace("-- BROASTED D1 backup. Encrypted before upload to Google Drive.\n", "")
-    .replace("-- Restore only into a separate test database first.\n", "")
-    .replace("BEGIN TRANSACTION;\n", "")
-    .replace("COMMIT;\n", "")
-    .replace("PRAGMA foreign_keys=OFF;", "PRAGMA defer_foreign_keys=ON;")
-    .replace("PRAGMA foreign_keys=ON;", "");
-  await env.RESTORE_DRILL_DB.exec(restoreSql);
+  const statements = googleDriveSplitSqlStatements(sql).filter(statement =>
+    !/^BEGIN TRANSACTION$/i.test(statement) && !/^COMMIT$/i.test(statement) && !/^PRAGMA foreign_keys=/i.test(statement) && !/^PRAGMA defer_foreign_keys=/i.test(statement)
+  );
+  statements.unshift("PRAGMA defer_foreign_keys=ON");
+  if (!statements.length) throw new Error("SQL-дамп не содержит команд восстановления.");
+  await env.RESTORE_DRILL_DB.batch(statements.map(statement => env.RESTORE_DRILL_DB.prepare(statement)));
   const tablesResult = await env.RESTORE_DRILL_DB.prepare(
     "SELECT name FROM sqlite_master WHERE type='table' AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY name"
   ).all();
