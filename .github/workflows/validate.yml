@@ -28,3 +28,5 @@ jobs:
         run: node --test scripts/order-fallback-recovery.test.mjs
       - name: Run encrypted D1 backup regression tests
         run: node --test scripts/d1-backup.test.mjs
+      - name: Run offline D1 restore tool tests
+        run: node --test scripts/d1-restore.test.mjs
