@@ -575,7 +575,7 @@ async function googleDriveBuildD1Sql(env) {
   ).all();
   const schema = schemaResult.results || [];
   const tables = schema.filter(item => item.type === "table" && item.name && !String(item.name).startsWith("sqlite_") &&
-    item.name !== "_cf_KV" && !/^CREATE\\s+VIRTUAL\\s+TABLE/i.test(String(item.sql || "")));
+    item.name !== "_cf_KV" && !/^CREATE\s+VIRTUAL\s+TABLE/i.test(String(item.sql || "")));
   if (!tables.length) throw new Error("D1 не вернула пользовательские таблицы для резервной копии.");
   const statements = [
     "-- BROASTED D1 backup. Encrypted before upload to Google Drive.",
@@ -583,7 +583,7 @@ async function googleDriveBuildD1Sql(env) {
     "PRAGMA foreign_keys=OFF;",
     "BEGIN TRANSACTION;"
   ];
-  for (const table of tables) statements.push(String(table.sql).replace(/;\\s*$/, "") + ";");
+  for (const table of tables) statements.push(String(table.sql).replace(/;\s*$/, "") + ";");
   let rowCount = 0;
   for (const table of tables) {
     const result = await env.HISTORY_DB.prepare("SELECT * FROM " + googleDriveSqlIdentifier(table.name)).all();
@@ -598,10 +598,10 @@ async function googleDriveBuildD1Sql(env) {
     }
   }
   for (const item of schema.filter(entry => entry.type !== "table" && entry.sql && !/^sqlite_/i.test(String(entry.name || "")))) {
-    statements.push(String(item.sql).replace(/;\\s*$/, "") + ";");
+    statements.push(String(item.sql).replace(/;\s*$/, "") + ";");
   }
   statements.push("COMMIT;", "PRAGMA foreign_keys=ON;");
-  const sql = statements.join("\\n") + "\\n";
+  const sql = statements.join("\n") + "\n";
   const bytes = new TextEncoder().encode(sql);
   if (!bytes.byteLength || bytes.byteLength > 12 * 1024 * 1024) {
     throw new Error("SQL-копия D1 превышает безопасный лимит 12 МБ. Нужен потоковый экспорт.");
@@ -622,7 +622,7 @@ async function googleDriveD1Backup(env) {
   ));
   const key = await crypto.subtle.importKey("raw", keyMaterial, { name: "AES-GCM" }, false, ["encrypt"]);
   const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, compressed);
-  const header = new TextEncoder().encode("BROASTED-D1-BACKUP-V1\\n");
+  const header = new TextEncoder().encode("BROASTED-D1-BACKUP-V1\n");
   const encrypted = new Uint8Array(header.byteLength + iv.byteLength + ciphertext.byteLength);
   encrypted.set(header, 0);
   encrypted.set(iv, header.byteLength);
@@ -641,11 +641,11 @@ async function googleDriveD1Backup(env) {
     description: "Encrypted full D1 snapshot. Tables: " + snapshot.tableCount + "; rows: " + snapshot.rowCount + "; SHA-256: " + sha256
   });
   const body = new Blob([
-    "--" + boundary + "\\r\\nContent-Type: application/json; charset=UTF-8\\r\\n\\r\\n",
+    "--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n",
     metadata,
-    "\\r\\n--" + boundary + "\\r\\nContent-Type: application/octet-stream\\r\\n\\r\\n",
+    "\r\n--" + boundary + "\r\nContent-Type: application/octet-stream\r\n\r\n",
     encrypted,
-    "\\r\\n--" + boundary + "--"
+    "\r\n--" + boundary + "--"
   ]);
   const uploaded = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,size,webViewLink", {
     method: "POST",
@@ -673,10 +673,9 @@ async function googleDriveD1Backup(env) {
     headers: { Authorization: "Bearer " + token }
   });
   const retentionPayload = await retentionResponse.json().catch(() => ({}));
-  if (!retentionResponse.ok) throw new Error("Копия сохранена и проверена, но не удалось проверить срок хранения старых копий.");
-  const oldFiles = (retentionPayload.files || []).filter(file => String(file.name || "").startsWith("BROASTED_D1_"))
-    .sort((a, b) => String(b.createdTime || "").localeCompare(String(a.createdTime || "")));
-  const cleanupErrors = [];
+  const oldFiles = retentionResponse.ok ? (retentionPayload.files || []).filter(file => String(file.name || "").startsWith("BROASTED_D1_"))
+    .sort((a, b) => String(b.createdTime || "").localeCompare(String(a.createdTime || ""))) : [];
+  const cleanupErrors = retentionResponse.ok ? [] : ["Не удалось получить список старых копий; удаление пропущено."];
   for (const old of oldFiles.slice(30)) {
     const deleted = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(old.id), {
       method: "DELETE", headers: { Authorization: "Bearer " + token }
@@ -698,8 +697,8 @@ async function googleDriveNotifyD1BackupFailure(env, error) {
   const day = new Date().toISOString().slice(0, 10);
   const notifiedKey = "google-drive:d1-backup-error-notified";
   if (await env.PHONE_BOOK.get(notifiedKey) === day) return;
-  const message = "⚠️ BROASTED: не удалось создать резервную копию D1 в Google Drive.\\n" +
-    String(error?.message || error).slice(0, 300) + "\\nПроверьте подключение Google Drive и журнал Worker.";
+  const message = "⚠️ BROASTED: не удалось создать резервную копию D1 в Google Drive.\n" +
+    String(error?.message || error).slice(0, 300) + "\nПроверьте подключение Google Drive и журнал Worker.";
   try {
     const recipients = await getAdminChatIds(env);
     for (const chatId of recipients) await telegramCall(env, "sendMessage", { chat_id: chatId, text: message, disable_web_page_preview: true });
@@ -3792,7 +3791,7 @@ export default {
         const proof = await createDeliveryProof(env, user.id, street, house, lat, lon);
         return json({ok:true,verified:true,insideZone:true,street,house,point:{lat,lon},matchedAddress:String(payload.display_name || (street+", "+house)),proof},200,allowedOrigin);
       } catch (error) {
-        const detail = String(error?.message || error || "Unknown error").replace(/[\\r\\n]/g," ").slice(0,140);
+        const detail = String(error?.message || error || "Unknown error").replace(/[\r\n]/g," ").slice(0,140);
         console.error("BROASTED map address verification failed at",verificationStage+":",detail);
         return json({ok:false,verified:false,error:"Сбой проверки ("+verificationStage+"): "+detail},503,allowedOrigin);
       }
@@ -4681,7 +4680,7 @@ export default {
           if ((!Number.isFinite(lastSuccessAt) || now - lastSuccessAt >= 24 * 60 * 60 * 1000) && now - lastAttemptAt >= 60 * 60 * 1000) {
             await env.PHONE_BOOK.put("google-drive:d1-backup-last-attempt", String(now), { expirationTtl: 7 * 86400 });
             try {
-              const backup = await googleDriveD1Backup(env);
+                const backup = await googleDriveD1Backup(env);
               await env.PHONE_BOOK.put("google-drive:d1-backup-last-error", "", { expirationTtl: 60 });
               console.log("BROASTED daily D1 backup verified:", JSON.stringify({
                 name: backup.name, sizeBytes: backup.sizeBytes, tables: backup.tableCount, rows: backup.rowCount,
