@@ -2801,7 +2801,7 @@ async function handleAdminApi(request, env, pathname) {
       await env.HISTORY_DB.prepare(
         "INSERT INTO admin_telegram_ids (telegram_id, added_at, added_by, role) VALUES (?, ?, ?, ?) ON CONFLICT(telegram_id) DO UPDATE SET role = excluded.role"
       ).bind(telegramId, new Date().toISOString(), String(user.id), role).run();
-      const label = access.owner ? String(body.label || "").trim().slice(0, 40) : "";
+      const label = (access.owner || access.role === "admin") ? String(body.label || "").trim().slice(0, 40) : "";
       if (label) await env.HISTORY_DB.prepare(
         "INSERT INTO admin_telegram_labels (telegram_id, label, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT(telegram_id) DO UPDATE SET label = excluded.label, updated_at = excluded.updated_at, updated_by = excluded.updated_by"
       ).bind(telegramId, label, new Date().toISOString(), String(user.id)).run();
