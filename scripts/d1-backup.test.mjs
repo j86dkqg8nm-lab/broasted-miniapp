@@ -70,3 +70,10 @@ test("daily D1 backup is encrypted, verified by readback, and retention runs onl
   assert.match(worker, /d1-backup-last-success/);
   assert.match(worker, /now - lastSuccessAt >= 24 \* 60 \* 60 \* 1000/);
 });
+
+test("daily scheduler detects the encrypted OAuth refresh token in D1", () => {
+  const scheduler = worker.slice(worker.indexOf("async scheduled(controller"), worker.indexOf("// Keep an off-site Excel snapshot"));
+  assert.match(scheduler, /FROM google_drive_oauth WHERE key = \?/);
+  assert.match(scheduler, /bind\("refresh-token"\)/);
+  assert.match(scheduler, /refreshTokenRow \|\| refreshTokenFallback/);
+});
