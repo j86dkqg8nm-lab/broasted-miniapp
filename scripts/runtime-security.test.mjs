@@ -1173,3 +1173,69 @@ test("ambiguous D1 checkout failures retain the idempotency claim to prevent dup
   assert.doesNotMatch(persistenceCatch, /releaseIdempotencyClaim\(\)/);
   assert.match(checkout, /localStorage|idempotencyKey/);
 });
+
+
+test("customer status notifications suppress stale events instead of replaying them", async () => {
+  const start = source.indexOf("async function notifyCustomerStatus(env, order)");
+  const end = source.indexOf("\n\n\n\nfunction customerOrderCreatedMessage", start);
+  assert.ok(start >= 0 && end > start);
+  const helperSource = source.slice(start, end);
+  let sends = 0;
+  let saves = 0;
+  const notify = new Function(
+    "telegramCall",
+    "saveOrder",
+    helperSource + "; return notifyCustomerStatus;"
+  )(
+    async () => { sends++; },
+    async () => { saves++; return true; }
+  );
+  const staleOrder = {
+    orderId: "BR-STALE-STATUS",
+    telegramId: "123456789",
+    statusHistory: [
+      { status: "cancelled", at: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString() },
+      { status: "accepted" }
+    ]
+  };
+  const result = await notify({}, staleOrder);
+  assert.equal(sends, 0);
+  assert.equal(result, true);
+  assert.equal(saves, 1);
+  assert.equal(staleOrder.statusHistory[0].notificationSuppressionReason, "event_too_old");
+  assert.equal(staleOrder.statusHistory[1].notificationSuppressionReason, "missing_or_invalid_event_time");
+  assert.ok(staleOrder.statusHistory.every(event => Boolean(event.notificationSuppressedAt)));
+});
+
+test("customer status notifications still send fresh events and persist delivery", async () => {
+  const start = source.indexOf("async function notifyCustomerStatus(env, order)");
+  const end = source.indexOf("\n\n\n\nfunction customerOrderCreatedMessage", start);
+  const helperSource = source.slice(start, end);
+  let sends = 0;
+  let saves = 0;
+  const notify = new Function(
+    "telegramCall",
+    "saveOrder",
+    helperSource + "; return notifyCustomerStatus;"
+  )(
+    async (_env, method, payload) => {
+      assert.equal(method, "sendMessage");
+      assert.match(payload.text, /Заказ: BR-FRESH-STATUS/);
+      sends++;
+    },
+    async () => { saves++; return true; }
+  );
+  const order = {
+    orderId: "BR-FRESH-STATUS",
+    telegramId: "123456789",
+    statusHistory: [
+      { status: "cancelled", at: new Date(Date.now() - 2 * 60 * 1000).toISOString() }
+    ]
+  };
+  const result = await notify({}, order);
+  assert.equal(sends, 1);
+  assert.equal(result, true);
+  assert.equal(saves, 1);
+  assert.ok(Date.parse(order.statusHistory[0].notifiedAt));
+  assert.equal(order.statusHistory[0].notificationSuppressedAt, undefined);
+});
