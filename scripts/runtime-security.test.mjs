@@ -1067,3 +1067,41 @@ test("order retention skips active and malformed orders", async () => {
   assert.equal(result.archivePending, true);
   assert.equal(archiveCalls, 0);
 });
+
+
+test("delivery address proof is signed, short-lived, and bound to the customer and exact address point", async () => {
+  const { webcrypto } = await import("node:crypto");
+  const helperStart = source.indexOf("async function createDeliveryProof(");
+  const helperEnd = source.indexOf("\nfunction hasBotBearer", helperStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const helperSource = source.slice(helperStart, helperEnd);
+  const testHmac = async (keyBytes, message) => {
+    const key = await webcrypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    return new Uint8Array(await webcrypto.subtle.sign("HMAC", key, new TextEncoder().encode(message)));
+  };
+  const testHex = bytes => [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
+  const testEqual = (left, right) => {
+    const a = new TextEncoder().encode(String(left || ""));
+    const b = new TextEncoder().encode(String(right || ""));
+    if (a.length !== b.length) return false;
+    let diff = 0; for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+    return diff === 0;
+  };
+  const helpers = new Function("crypto", "hmac", "hex", "constantTimeEqual", helperSource +
+    "; return { createDeliveryProof, verifyDeliveryProof };")(webcrypto, testHmac, testHex, testEqual);
+  const testEnv = { BOT_TOKEN: "test-secret-token" };
+  const proof = await helpers.createDeliveryProof(testEnv, "123456789", "улица Крыленко", "1", 59.893, 30.4494);
+  assert.equal(await helpers.verifyDeliveryProof(testEnv, proof, "123456789", "улица Крыленко", "1", 59.893, 30.4494), true);
+  assert.equal(await helpers.verifyDeliveryProof(testEnv, proof, "987654321", "улица Крыленко", "1", 59.893, 30.4494), false);
+  assert.equal(await helpers.verifyDeliveryProof(testEnv, proof, "123456789", "улица Крыленко", "2", 59.893, 30.4494), false);
+  assert.equal(await helpers.verifyDeliveryProof(testEnv, proof, "123456789", "улица Крыленко", "1", 59.894, 30.4494), false);
+  assert.equal(await helpers.verifyDeliveryProof(testEnv, proof.slice(0, -1) + (proof.endsWith("0") ? "1" : "0"), "123456789", "улица Крыленко", "1", 59.893, 30.4494), false);
+});
+
+test("delivery checkout requires the server-issued proof returned by both address verification routes", () => {
+  assert.match(source, /createDeliveryProof\(env, user\.id, verified\.street, verified\.house/);
+  assert.match(source, /createDeliveryProof\(env, user\.id, street, house, lat, lon\)/);
+  assert.match(source, /verifyDeliveryProof\(env, input\.deliveryProof, user\.id, street, house, lat, lon\)/);
+  assert.match(appSource, /deliveryProof:selectedDeliveryProof/);
+  assert.match(appSource, /selectedDeliveryProof=String\(data\.proof\|\|""\)/);
+});
