@@ -317,7 +317,7 @@ test("customer notification does not misclassify a persistence failure as Telegr
   const order = {
     orderId: "BR-NOTIFY-D1-FAIL",
     telegramId: "12345",
-    statusHistory: [{ status: "accepted" }]
+    statusHistory: [{ status: "accepted", at: new Date().toISOString() }]
   };
 
   await assert.rejects(
