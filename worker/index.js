@@ -580,7 +580,7 @@ async function googleDriveBuildD1Sql(env) {
   const statements = [
     "-- BROASTED D1 backup. Encrypted before upload to Google Drive.",
     "-- Restore only into a separate test database first.",
-    "PRAGMA foreign_keys=OFF;",
+    "PRAGMA defer_foreign_keys=ON;",
     "BEGIN TRANSACTION;"
   ];
   for (const table of tables) statements.push(String(table.sql).replace(/;\s*$/, "") + ";");
