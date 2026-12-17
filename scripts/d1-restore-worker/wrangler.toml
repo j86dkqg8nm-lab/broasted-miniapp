@@ -1,0 +1,13 @@
+name = "broasted-d1-restore-drill"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+RESTORE_TARGET_NAME = "BROASTED_RESTORE_DRILL"
+
+[[d1_databases]]
+binding = "RESTORE_DB"
+database_name = "BROASTED_RESTORE_DRILL"
+# Replace with the ID of a newly created, EMPTY test database.
+database_id = "REPLACE_WITH_TEMPORARY_D1_DATABASE_ID"

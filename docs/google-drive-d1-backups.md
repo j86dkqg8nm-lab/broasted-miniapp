@@ -28,12 +28,17 @@ Keep the Google OAuth client secret and Telegram bot token secure and retain the
 
 ## Restore procedure
 
-The repository includes \`scripts/d1-restore.mjs\`. It decrypts a downloaded backup, checks its AES-GCM authentication tag, optionally checks the expected SHA-256, decompresses it, validates the D1 SQL header and transaction markers, and writes a local SQL file with owner-only permissions. It never connects to Cloudflare and never executes SQL itself.
+The repository includes an offline decryptor and a separate, authenticated restore Worker:
 
-1. Download the chosen \`.sql.gz.enc\` file from **Broasted Backups** to a trusted machine.
-2. Obtain the expected SHA-256 from the successful-backup record if available. Keep secrets out of shell history and do not send them in chat.
-3. Set \`GOOGLE_CLIENT_SECRET\` and \`BOT_TOKEN\` in the local process environment using your secure secret manager.
-4. Decrypt and validate the file:
+- \`scripts/d1-restore.mjs\` decrypts and validates the downloaded backup, verifies AES-GCM authentication and (optionally) SHA-256, then writes a local SQL file with owner-only permissions.
+- \`scripts/d1-restore-worker/worker.mjs\` is a **separate utility Worker**, not the production ordering Worker. It is bound only to a newly created empty test D1 database. It applies the dump using parameterized D1 prepared statements and \`DB.batch()\`, including binary image/BLOB values without expanding them into oversized SQL text.
+- \`scripts/d1-restore-apply.mjs\` checks the authenticated Worker health endpoint, verifies the configured target name against an explicit \`--confirm-target\`, confirms that the target is empty, then uploads the SQL dump over HTTPS.
+
+### Safe isolated restore drill
+
+1. Download the chosen \`.sql.gz.enc\` file from **Broasted Backups** to a trusted machine. Obtain the expected SHA-256 from the successful-backup record if available.
+2. Set \`GOOGLE_CLIENT_SECRET\` and \`BOT_TOKEN\` in the local process environment using a secure secret manager. Never put secrets in this repository or send them in chat.
+3. Decrypt and validate the backup:
 
    \`\`\`sh
    node scripts/d1-restore.mjs \\
@@ -43,21 +48,52 @@ The repository includes \`scripts/d1-restore.mjs\`. It decrypts a downloaded bac
    \`\`\`
 
    The \`--sha256\` argument is optional when unavailable; AES-GCM authentication is still mandatory. The tool refuses to overwrite an existing output file.
-5. Create a separate temporary D1 database. Do not use the production database for a drill.
-6. Apply the SQL only to that temporary database. **Important: the Wrangler command below is a possible operator workflow, but it was not the method used in the successful drill and has not been independently validated for this backup format. Do not treat it as a tested restore procedure.**
+4. Create a **new, empty, temporary D1 database**. Do not select or reuse the production database:
 
    \`\`\`sh
-   npx wrangler d1 execute BROASTED_RESTORE_DRILL --remote --file=./broasted-restore.sql
+   npx wrangler d1 create BROASTED_RESTORE_DRILL
    \`\`\`
 
-   The successful 2026-12-17 drill used a temporary, isolated Worker with a binding to the temporary D1 database. The Worker parsed the dump's INSERT statements, converted them to parameterized prepared statements (including large BLOB/image values), and applied them with the D1 \`.batch()\` API. It did not use the Wrangler \`--file\` path. The temporary Worker/helper was removed after the drill; it is not a permanent production endpoint or a maintained restore command.
+   Copy the new database ID into \`database_id\` in \`scripts/d1-restore-worker/wrangler.toml\`. Leave \`database_name\` and \`RESTORE_TARGET_NAME\` set to \`BROASTED_RESTORE_DRILL\`.
+5. Generate a random token locally (at least 32 characters), keep it in a secure local environment variable named \`RESTORE_TOKEN\`, and set the same value as a secret on the utility Worker. Do not commit it:
 
-   If the Wrangler import rejects a statement, pragma, or large value, stop. Do not try the import against production and do not remove SQL pragmas or constraints blindly. Use an isolated restore harness that applies parameterized statements through D1's API and preserve the original dump unchanged.
-7. Verify table names, table/row counts, indexes, \`PRAGMA quick_check\` and \`PRAGMA foreign_key_check\`. Compare the results with the source database's backup metadata.
-8. Record the test date, backup filename, digest, table/row counts, and verification result. Delete the temporary database only after the record is saved.
-9. Securely delete the local plaintext SQL file after the drill. It contains application data.
+   \`\`\`sh
+   npx wrangler secret put RESTORE_TOKEN --config scripts/d1-restore-worker/wrangler.toml
+   \`\`\`
 
-**Never run the restore command against the production D1 database as a test.** A restore is a destructive replacement operation if applied to a populated target.
+6. Deploy only the separate restore utility:
+
+   \`\`\`sh
+   npx wrangler deploy --config scripts/d1-restore-worker/wrangler.toml
+   \`\`\`
+
+   Copy the HTTPS \`workers.dev\` URL from the deployment output into \`RESTORE_WORKER_URL\` in the local environment.
+7. Apply the dump. The explicit target confirmation must match the Worker's configured target name:
+
+   \`\`\`sh
+   node scripts/d1-restore-apply.mjs \\
+     --sql ./broasted-restore.sql \\
+     --confirm-target BROASTED_RESTORE_DRILL
+   \`\`\`
+
+   The tool prints the restored table and row counts, SQLite \`quick_check\`, and foreign-key verification result. The Worker refuses to start if the target is not empty. It is protected by a bearer secret and accepts only the expected BROASTED SQL snapshot format.
+8. Save the verification result, backup filename, digest, date, and counts. Then delete the temporary utility Worker and temporary D1 database:
+
+   \`\`\`sh
+   npx wrangler delete --config scripts/d1-restore-worker/wrangler.toml
+   npx wrangler d1 delete BROASTED_RESTORE_DRILL
+   \`\`\`
+
+9. Delete the local plaintext SQL file after the drill; it contains application data.
+
+### Important safety limits
+
+- **Never bind this utility Worker to the production D1 database.** The configuration contains a conspicuous placeholder database ID; the local apply tool refuses both the placeholder and the known production D1 ID, and the Worker accepts only the `BROASTED_RESTORE_DRILL` target name. Point it at a newly created temporary database.
+- The utility refuses a non-empty database. If any restore phase fails, the target may contain a partial restore: delete and recreate that temporary database before retrying. Do not retry into the partially restored target.
+- The current runner intentionally rejects dumps containing more than 999 INSERT operations rather than splitting related rows across separate transactions. This preserves deferred foreign-key checking in one D1 batch. Increase this only with a tested transaction strategy.
+- The runner uses D1 prepared statements and \`batch()\`; it does not use Wrangler's unverified \`d1 execute --file\` import path.
+- The Worker is not deployed by CI and is not connected to production. Deploy it only for a controlled restore drill, then delete it and its temporary database.
+- The restore process is destructive only to the explicitly selected temporary database. It never writes to the production database by default.
 
 ## First restore drill record
 
