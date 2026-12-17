@@ -3049,8 +3049,11 @@ async function handleAdminApi(request, env, pathname) {
       const telegramId = String(body.telegramId || "").trim();
       if (!/^\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Введите корректный Telegram ID." } };
       if (telegramId === String(env.ADMIN_CHAT_ID || "")) return { status: 400, data: { ok: false, error: "Главный владелец уже имеет полный доступ." } };
+      if (telegramId === String(user.id)) return { status: 403, data: { ok: false, error: "Нельзя назначить новую роль самому себе." } };
       const requestedRole = ["seller", "admin", "owner"].includes(body.role) ? body.role : "seller";
       if (!access.owner && requestedRole !== "seller") return { status: 403, data: { ok: false, error: "Администратор может назначать только продавцов." } };
+      const existing = await env.HISTORY_DB.prepare("SELECT role FROM admin_telegram_ids WHERE telegram_id = ?").bind(telegramId).first();
+      if (existing && !access.owner) return { status: 409, data: { ok: false, error: "Этот сотрудник уже есть в списке. Администратор не может менять существующие роли." } };
       await env.HISTORY_DB.prepare(
         "INSERT INTO admin_telegram_ids (telegram_id, added_at, added_by, role) VALUES (?, ?, ?, ?) ON CONFLICT(telegram_id) DO UPDATE SET role = excluded.role"
       ).bind(telegramId, new Date().toISOString(), String(user.id), requestedRole).run();
@@ -3068,7 +3071,10 @@ async function handleAdminApi(request, env, pathname) {
       if (!target) return { status: 404, data: { ok: false, error: "Сотрудник не найден." } };
       if (!access.owner && target.role !== "seller") return { status: 403, data: { ok: false, error: "Администратор может менять роли только продавцов." } };
       if (!access.owner && role === "owner") return { status: 403, data: { ok: false, error: "Назначать владельцев может только владелец." } };
-      await env.HISTORY_DB.prepare("UPDATE admin_telegram_ids SET role = ? WHERE telegram_id = ?").bind(role, telegramId).run();
+      const updated = access.owner
+        ? await env.HISTORY_DB.prepare("UPDATE admin_telegram_ids SET role = ? WHERE telegram_id = ? AND telegram_id <> ?").bind(role, telegramId, String(env.ADMIN_CHAT_ID || "")).run()
+        : await env.HISTORY_DB.prepare("UPDATE admin_telegram_ids SET role = ? WHERE telegram_id = ? AND role = 'seller'").bind(role, telegramId).run();
+      if (!Number(updated?.meta?.changes)) return { status: 409, data: { ok: false, error: "Роль сотрудника уже изменилась. Обновите список и повторите." } };
     } else if (body.action === "label") {
       const telegramId = String(body.telegramId || "").trim();
       if (!/^\d{5,20}$/.test(telegramId)) return { status: 400, data: { ok: false, error: "Некорректный Telegram ID." } };
@@ -3091,8 +3097,11 @@ async function handleAdminApi(request, env, pathname) {
       const target = await env.HISTORY_DB.prepare("SELECT role FROM admin_telegram_ids WHERE telegram_id = ?").bind(telegramId).first();
       if (!target) return { status: 404, data: { ok: false, error: "Сотрудник не найден." } };
       if (!access.owner && target.role !== "seller") return { status: 403, data: { ok: false, error: "Администратор может удалять только продавцов." } };
+      const deleted = access.owner
+        ? await env.HISTORY_DB.prepare("DELETE FROM admin_telegram_ids WHERE telegram_id = ? AND telegram_id <> ?").bind(telegramId, String(env.ADMIN_CHAT_ID || "")).run()
+        : await env.HISTORY_DB.prepare("DELETE FROM admin_telegram_ids WHERE telegram_id = ? AND role = 'seller'").bind(telegramId).run();
+      if (!Number(deleted?.meta?.changes)) return { status: 409, data: { ok: false, error: "Сотрудник уже изменён или больше не доступен для удаления." } };
       await env.HISTORY_DB.prepare("DELETE FROM admin_telegram_labels WHERE telegram_id = ?").bind(telegramId).run();
-      await env.HISTORY_DB.prepare("DELETE FROM admin_telegram_ids WHERE telegram_id = ?").bind(telegramId).run();
     }
     const result = await env.HISTORY_DB.prepare(
       "SELECT a.telegram_id AS telegramId, a.added_at AS addedAt, COALESCE(a.role, 'admin') AS role, COALESCE(l.label, '') AS label FROM admin_telegram_ids a LEFT JOIN admin_telegram_labels l ON l.telegram_id = a.telegram_id ORDER BY a.added_at DESC LIMIT 500"
